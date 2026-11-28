@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 import { POST } from "./route";
 import { POST as createReview } from "../../route";
+import { getReviewById, submitReview } from "@/lib/reviews/review-store";
 import { USER_ID_COOKIE_NAME, createUserIdCookieValue } from "@/lib/user-id";
 
 type NextRequestInit = NonNullable<ConstructorParameters<typeof NextRequest>[1]>;
@@ -154,4 +155,78 @@ describe("/api/reviews/[id]/report", () => {
     const res = await POST(req, makeContext("nope"));
     expect(res.status).toBe(404);
   });
+
+  it("limits reports from a client that resets its anonymous cookie", async () => {
+    let blockedReviewId = "";
+    for (let attempt = 0; attempt < 11; attempt++) {
+      const { review } = submitReview({
+        contentType: "prompt",
+        contentId: "cookie-reset-report-" + attempt,
+        userId: "rate-limit-author",
+        rating: "up",
+        content: "A distinct review for exercising anonymous report quotas.",
+      });
+      const response = await POST(
+        makeRequest("http://localhost/api/reviews/report-limit/report", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-vercel-forwarded-for": "203.0.113.50",
+            "x-forwarded-for": "198.51.100." + attempt,
+          },
+          // Omitting cookies creates a fresh identity on every request.
+          body: JSON.stringify({ reason: "spam" }),
+        }),
+        makeContext(review.id)
+      );
+      expect(response.status).toBe(attempt < 10 ? 200 : 429);
+      expect(getReviewById(review.id)?.reported).toBe(attempt < 10);
+      if (attempt === 10) {
+        blockedReviewId = review.id;
+        expect(Number(response.headers.get("Retry-After"))).toBeGreaterThan(0);
+      }
+    }
+
+    const otherClient = await POST(
+      makeRequest("http://localhost/api/reviews/report-limit/report", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-vercel-forwarded-for": "203.0.113.51",
+        },
+        body: JSON.stringify({ reason: "spam" }),
+      }),
+      makeContext(blockedReviewId)
+    );
+    expect(otherClient.status).toBe(200);
+    expect(getReviewById(blockedReviewId)?.reported).toBe(true);
+  });
+
+  it("keeps the signed user report quota across changing client IPs", async () => {
+    const cookie = USER_ID_COOKIE_NAME + "=" + createUserIdCookieValue("quota-reporter");
+    for (let attempt = 0; attempt < 11; attempt++) {
+      const { review } = submitReview({
+        contentType: "prompt",
+        contentId: "user-report-quota-" + attempt,
+        userId: "rate-limit-author",
+        rating: "up",
+        content: "A distinct review for exercising signed user report quotas.",
+      });
+      const response = await POST(
+        makeRequest("http://localhost/api/reviews/user-report-limit/report", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            cookie,
+            "x-vercel-forwarded-for": "192.0.2." + (attempt + 100),
+          },
+          body: JSON.stringify({ reason: "spam" }),
+        }),
+        makeContext(review.id)
+      );
+      expect(response.status).toBe(attempt < 10 ? 200 : 429);
+      expect(getReviewById(review.id)?.reported).toBe(attempt < 10);
+    }
+  });
+
 });

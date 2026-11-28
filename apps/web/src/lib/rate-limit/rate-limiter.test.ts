@@ -4,10 +4,14 @@ import { createRateLimiter, checkMultipleLimits } from "./rate-limiter";
 describe("rate-limiter", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.stubEnv("UPSTASH_REDIS_REST_URL", undefined);
+    vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", undefined);
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
   describe("createRateLimiter", () => {
@@ -208,4 +212,207 @@ describe("rate-limiter", () => {
       expect(result.remaining).toBe(2); // small has 2 remaining (3 - 1)
     });
   });
+
+  describe("Redis shared quotas", () => {
+    const config = { name: "test-quota", windowMs: 60_000, maxRequests: 2 };
+
+    function configureRedis() {
+      vi.stubEnv("UPSTASH_REDIS_REST_URL", "https://quota.example.test/");
+      vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", "test-token");
+    }
+
+    function redisResponse(result: unknown): Response {
+      return new Response(JSON.stringify({ result }), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    it("uses atomic authenticated requests with stable, private keys across instances", async () => {
+      configureRedis();
+      const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
+        redisResponse([1, 60_000])
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      await createRateLimiter(config).check("ip:203.0.113.42");
+      await createRateLimiter(config).check("ip:203.0.113.42");
+      await createRateLimiter({ ...config, name: "other-quota" }).check("ip:203.0.113.42");
+      await createRateLimiter(config).check("ip:203.0.113.43");
+
+      const commands = fetchMock.mock.calls.map(([, init]) =>
+        JSON.parse(String(init?.body)) as unknown[]
+      );
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe("https://quota.example.test");
+      expect(init).toMatchObject({
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test-token",
+          "Content-Type": "application/json",
+        },
+        cache: "no-store",
+        redirect: "error",
+      });
+      expect(commands[0]).toEqual([
+        "EVAL",
+        expect.any(String),
+        1,
+        expect.stringMatching(/^jfp:rate-limit:v1:[a-f0-9]{64}$/),
+        60_000,
+        "1",
+      ]);
+      expect(String(init?.body)).not.toContain("203.0.113.42");
+      expect(commands[1][3]).toBe(commands[0][3]);
+      expect(commands[2][3]).not.toBe(commands[0][3]);
+      expect(commands[3][3]).not.toBe(commands[0][3]);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("uses the shared count and Redis TTL for allowance and retry timing", async () => {
+      configureRedis();
+      vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(redisResponse([2, 3_501]))
+        .mockResolvedValueOnce(redisResponse([3, 3_500]));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const first = await createRateLimiter(config).check("client");
+      const second = await createRateLimiter(config).check("client");
+
+      expect(first).toEqual({
+        allowed: true,
+        remaining: 0,
+        resetAt: Date.now() + 3_501,
+        retryAfterSeconds: 4,
+      });
+      expect(second).toEqual({
+        allowed: false,
+        remaining: 0,
+        resetAt: Date.now() + 3_500,
+        retryAfterSeconds: 4,
+      });
+    });
+
+    it("peeks without incrementing and recognizes an absent Redis key", async () => {
+      configureRedis();
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(redisResponse([1, 1_500]))
+        .mockResolvedValueOnce(redisResponse([0, -2]));
+      vi.stubGlobal("fetch", fetchMock);
+      const limiter = createRateLimiter(config);
+
+      expect(await limiter.peek("existing")).toMatchObject({
+        allowed: true, remaining: 1, retryAfterSeconds: 2,
+      });
+      expect(await limiter.peek("missing")).toMatchObject({
+        allowed: true, remaining: 2, retryAfterSeconds: 0,
+      });
+      for (const [, init] of fetchMock.mock.calls) {
+        expect(JSON.parse(String(init?.body)).at(-1)).toBe("0");
+      }
+    });
+
+    it.each([
+      null,
+      [],
+      { error: "ERR backend failure", result: [1, 60_000] },
+      { result: "not an array" },
+      { result: [1] },
+      { result: ["1", 60_000] },
+      { result: [1, "60000"] },
+      { result: [0, 60_000] },
+      { result: [1.5, 60_000] },
+      { result: [Number.MAX_SAFE_INTEGER + 1, 60_000] },
+      { result: [1, -1] },
+      { result: [1, -2] },
+      { result: [1, 60_001] },
+    ].map((payload) => [payload] as const))("denies malformed or inconsistent backend responses: %j", async (payload) => {
+      configureRedis();
+      vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(JSON.stringify(payload))
+      ));
+      expect(await createRateLimiter(config).check("client")).toMatchObject({
+        allowed: false, remaining: 0, retryAfterSeconds: 5,
+      });
+    });
+
+    it("denies backend failures without resetting the quota through a local fallback", async () => {
+      configureRedis();
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockRejectedValueOnce(new Error("network unavailable"))
+        .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
+        .mockResolvedValueOnce(new Response("invalid JSON"))
+        .mockResolvedValueOnce(redisResponse([3, 30_000]))
+        .mockResolvedValueOnce(redisResponse([1, 60_000]));
+      vi.stubGlobal("fetch", fetchMock);
+      const limiter = createRateLimiter(config);
+
+      for (let attempt = 0; attempt < 4; attempt++) {
+        expect((await limiter.check("client")).allowed).toBe(false);
+      }
+      // Recovery is driven by the shared backend's new window.
+      expect((await limiter.check("client")).allowed).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("aborts slow backend requests and denies them within a bounded time", async () => {
+      configureRedis();
+      const signals: AbortSignal[] = [];
+      vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockImplementation((_url, init) => {
+        const signal = init?.signal;
+        if (signal) signals.push(signal);
+        return new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+      }));
+
+      const pending = createRateLimiter(config).check("client");
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(await pending).toMatchObject({ allowed: false, remaining: 0 });
+      expect(signals[0].aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each([
+      ["https://quota.example.test", undefined],
+      [undefined, "test-token"],
+      ["", ""],
+      ["not a URL", "test-token"],
+      ["http://quota.example.test", "test-token"],
+      ["https://user:password@quota.example.test", "test-token"],
+    ])("fails closed for incomplete or unsafe configuration", async (url, token) => {
+      vi.stubEnv("UPSTASH_REDIS_REST_URL", url);
+      vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", token);
+      const fetchMock = vi.fn<typeof fetch>();
+      vi.stubGlobal("fetch", fetchMock);
+      const limiter = createRateLimiter(config);
+
+      expect((await limiter.check("client")).allowed).toBe(false);
+      expect((await limiter.peek("client")).allowed).toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("retains local behavior when neither Redis setting is configured", async () => {
+      const fetchMock = vi.fn<typeof fetch>();
+      vi.stubGlobal("fetch", fetchMock);
+      const limiter = createRateLimiter(config);
+
+      expect((await limiter.check("client")).allowed).toBe(true);
+      expect((await limiter.check("client")).allowed).toBe(true);
+      expect((await limiter.check("client")).allowed).toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it("starts a new local window at the exact expiry boundary", async () => {
+    const limiter = createRateLimiter({ windowMs: 1_000, maxRequests: 1 });
+    await limiter.check("client");
+    vi.advanceTimersByTime(1_000);
+
+    expect((await limiter.peek("client")).remaining).toBe(1);
+    expect((await limiter.check("client")).allowed).toBe(true);
+  });
+
 });

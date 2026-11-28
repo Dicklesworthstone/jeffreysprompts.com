@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 import { GET, POST } from "./route";
 import { POST as createReview } from "../../route";
+import { getReviewById, submitReview } from "@/lib/reviews/review-store";
 import { USER_ID_COOKIE_NAME, createUserIdCookieValue } from "@/lib/user-id";
 
 type NextRequestInit = NonNullable<ConstructorParameters<typeof NextRequest>[1]>;
@@ -211,4 +212,78 @@ describe("/api/reviews/[id]/vote", () => {
       expect(res.status).toBe(400);
     });
   });
+
+  it("keeps the client quota when anonymous cookies are reset", async () => {
+    const { review } = submitReview({
+      contentType: "prompt",
+      contentId: "cookie-reset-votes",
+      userId: "rate-limit-author",
+      rating: "up",
+      content: "A review for exercising anonymous vote quotas.",
+    });
+
+    for (let attempt = 0; attempt < 31; attempt++) {
+      const response = await POST(
+        makeRequest("http://localhost/api/reviews/vote-limit/vote", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-vercel-forwarded-for": "203.0.113.40",
+            "x-forwarded-for": "198.51.100." + attempt,
+          },
+          // No cookie: every request receives a newly generated user ID.
+          body: JSON.stringify({ isHelpful: true }),
+        }),
+        makeContext(review.id)
+      );
+      expect(response.status).toBe(attempt < 30 ? 200 : 429);
+      if (attempt === 30) {
+        expect(Number(response.headers.get("Retry-After"))).toBeGreaterThan(0);
+      }
+    }
+
+    expect(getReviewById(review.id)?.helpfulCount).toBe(30);
+    const otherClient = await POST(
+      makeRequest("http://localhost/api/reviews/vote-limit/vote", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-vercel-forwarded-for": "203.0.113.41",
+        },
+        body: JSON.stringify({ isHelpful: true }),
+      }),
+      makeContext(review.id)
+    );
+    expect(otherClient.status).toBe(200);
+    expect(getReviewById(review.id)?.helpfulCount).toBe(31);
+  });
+
+  it("keeps the signed user quota when the client IP changes", async () => {
+    const { review } = submitReview({
+      contentType: "prompt",
+      contentId: "user-vote-quota",
+      userId: "rate-limit-author",
+      rating: "up",
+      content: "A review for exercising signed user vote quotas.",
+    });
+    const cookie = USER_ID_COOKIE_NAME + "=" + createUserIdCookieValue("quota-voter");
+
+    for (let attempt = 0; attempt < 31; attempt++) {
+      const response = await POST(
+        makeRequest("http://localhost/api/reviews/user-vote-limit/vote", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            cookie,
+            "x-vercel-forwarded-for": "192.0.2." + (attempt + 1),
+          },
+          body: JSON.stringify({ isHelpful: true }),
+        }),
+        makeContext(review.id)
+      );
+      expect(response.status).toBe(attempt < 30 ? 200 : 429);
+    }
+    expect(getReviewById(review.id)?.helpfulCount).toBe(1);
+  });
+
 });

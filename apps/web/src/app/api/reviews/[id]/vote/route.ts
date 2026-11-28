@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { getReviewById, voteReview, getVote } from "@/lib/reviews/review-store";
 import { getOrCreateUserId, getUserIdFromRequest } from "@/lib/user-id";
-import { createRateLimiter } from "@/lib/rate-limit";
+import { checkMultipleLimits, createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const reviewVoteRateLimiter = createRateLimiter({
   name: "review-vote",
@@ -79,7 +79,11 @@ export async function POST(request: NextRequest, context: RouteParams) {
 
   const { userId, cookie } = getOrCreateUserId(request);
 
-  const voteRateLimit = await reviewVoteRateLimiter.check(`user:${userId}`);
+  const voteRateLimit = await checkMultipleLimits([
+    { limiter: reviewVoteRateLimiter, key: `user:${userId}` },
+    // Resetting the anonymous cookie must not reset this client's quota.
+    { limiter: reviewVoteRateLimiter, key: `ip:${getTrustedClientIp(request)}` },
+  ]);
   if (!voteRateLimit.allowed) {
     const response = NextResponse.json(
       { error: "Too many vote requests. Please try again later." },

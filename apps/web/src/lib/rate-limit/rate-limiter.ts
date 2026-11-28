@@ -1,19 +1,14 @@
 /**
- * Rate Limiter Module
+ * Fixed-window rate limiting for API endpoints.
  *
- * Provides rate limiting for API endpoints. Currently uses in-memory storage
- * which resets on serverless function cold starts and Vercel deployments.
- *
- * LIMITATION: In-memory rate limiting on serverless platforms like Vercel
- * provides only per-instance protection. Each function instance maintains
- * its own bucket state. For stronger protection, configure Upstash Redis
- * by setting UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN env vars.
- *
- * Usage:
- *   const limiter = createRateLimiter({ windowMs: 60000, maxRequests: 10 });
- *   const result = await limiter.check(key);
- *   if (!result.allowed) return rateLimitResponse(result);
+ * Set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN to share quotas
+ * across serverless instances and deployments. Redis checks are atomic.
+ * Without either setting, bounded in-memory buckets provide local protection.
+ * Once Redis is configured, errors and incomplete configuration deny requests;
+ * falling back to a fresh local counter would let callers bypass their quota.
  */
+
+import { createHash } from "node:crypto";
 
 export interface RateLimitConfig {
   /** Time window in milliseconds */
@@ -22,7 +17,7 @@ export interface RateLimitConfig {
   maxRequests: number;
   /** Maximum number of active key buckets kept in memory */
   maxBuckets?: number;
-  /** Optional identifier for this limiter (for logging) */
+  /** Stable namespace. Instances with the same name and limits share quotas in Redis. */
   name?: string;
 }
 
@@ -70,7 +65,7 @@ class InMemoryRateLimiter {
 
   private getBucket(key: string, now: number): Bucket {
     const existing = this.buckets.get(key);
-    if (existing && now <= existing.resetAt) {
+    if (existing && now < existing.resetAt) {
       return existing;
     }
 
@@ -130,7 +125,7 @@ class InMemoryRateLimiter {
     const now = Date.now();
     const existing = this.buckets.get(key);
 
-    if (!existing || now > existing.resetAt) {
+    if (!existing || now >= existing.resetAt) {
       return {
         allowed: true,
         remaining: this.config.maxRequests,
@@ -156,19 +151,186 @@ export interface RateLimiter {
   peek(key: string): Promise<RateLimitResult>;
 }
 
+const REDIS_TIMEOUT_MS = 2_000;
+const BACKEND_RETRY_SECONDS = 5;
+
+// EVAL keeps the increment, initial expiry and TTL read indivisible. Existing
+// windows are never extended by later requests, including rejected requests.
+// A counter missing its expiry is repaired without resetting its count.
+const RATE_LIMIT_SCRIPT = [
+  "local count",
+  "if ARGV[2] == '1' then",
+  "  count = redis.call('INCR', KEYS[1])",
+  "else",
+  "  count = tonumber(redis.call('GET', KEYS[1])) or 0",
+  "end",
+  "local ttl = redis.call('PTTL', KEYS[1])",
+  "if ARGV[2] == '1' and ttl < 0 then",
+  "  redis.call('PEXPIRE', KEYS[1], ARGV[1])",
+  "  ttl = tonumber(ARGV[1])",
+  "end",
+  "return {count, ttl}",
+].join("\n");
+
+function backendUnavailable(): RateLimitResult {
+  return {
+    allowed: false,
+    remaining: 0,
+    resetAt: Date.now() + BACKEND_RETRY_SECONDS * 1000,
+    retryAfterSeconds: BACKEND_RETRY_SECONDS,
+  };
+}
+
+class RedisRateLimiter implements RateLimiter {
+  private endpoint: string | null = null;
+  private token: string;
+  private namespace: string;
+
+  constructor(
+    private config: RateLimitConfig,
+    url: string | undefined,
+    token: string | undefined
+  ) {
+    this.token = token?.trim() ?? "";
+    this.namespace = JSON.stringify([
+      config.name ?? "default",
+      config.windowMs,
+      config.maxRequests,
+    ]);
+
+    // A missing token, malformed endpoint or insecure URL is a configuration
+    // failure, never a reason to silently switch to independent local quotas.
+    if (url && this.token) {
+      try {
+        const parsed = new URL(url.trim());
+        if (
+          parsed.protocol === "https:" &&
+          !parsed.username &&
+          !parsed.password &&
+          !parsed.search &&
+          !parsed.hash
+        ) {
+          this.endpoint = parsed.toString().replace(/\/+$/, "");
+        }
+      } catch {
+        // check()/peek() fail closed until configuration is repaired.
+      }
+    }
+  }
+
+  private async execute(key: string, increment: boolean): Promise<RateLimitResult> {
+    if (!this.endpoint) return backendUnavailable();
+
+    // Fixed-size hashes keep raw client IPs, emails and visitor IDs out of Redis
+    // keys. JSON encoding prevents ambiguous namespace/identity concatenations.
+    const redisKey =
+      "jfp:rate-limit:v1:" +
+      createHash("sha256").update(JSON.stringify([this.namespace, key])).digest("hex");
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), REDIS_TIMEOUT_MS);
+
+    try {
+      const response = await fetch(this.endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + this.token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify([
+          "EVAL",
+          RATE_LIMIT_SCRIPT,
+          1,
+          redisKey,
+          this.config.windowMs,
+          increment ? "1" : "0",
+        ]),
+        signal: controller.signal,
+        cache: "no-store",
+        redirect: "error",
+      });
+      if (!response.ok) return backendUnavailable();
+
+      const payload: unknown = await response.json();
+      if (
+        !payload ||
+        typeof payload !== "object" ||
+        Array.isArray(payload) ||
+        "error" in payload ||
+        !("result" in payload) ||
+        !Array.isArray(payload.result) ||
+        payload.result.length !== 2
+      ) {
+        return backendUnavailable();
+      }
+
+      const [count, ttl] = payload.result as unknown[];
+      if (
+        typeof count !== "number" ||
+        !Number.isSafeInteger(count) ||
+        count < (increment ? 1 : 0) ||
+        typeof ttl !== "number" ||
+        !Number.isSafeInteger(ttl)
+      ) {
+        return backendUnavailable();
+      }
+
+      // PTTL = -2 means the key is absent. Only a read-only peek can legitimately
+      // return that result; a check must have created a counter and expiry.
+      if (!increment && count === 0 && ttl === -2) {
+        return {
+          allowed: true,
+          remaining: this.config.maxRequests,
+          resetAt: Date.now() + this.config.windowMs,
+          retryAfterSeconds: 0,
+        };
+      }
+      if (count === 0 || ttl < 0 || ttl > this.config.windowMs) return backendUnavailable();
+
+      return {
+        allowed: count <= this.config.maxRequests,
+        remaining: Math.max(0, this.config.maxRequests - count),
+        resetAt: Date.now() + ttl,
+        retryAfterSeconds: Math.max(1, Math.ceil(ttl / 1000)),
+      };
+    } catch {
+      // A timeout may occur after Redis has counted the attempt. Retrying the
+      // write or using a local bucket could miscount it, so deny this request.
+      return backendUnavailable();
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  check(key: string): Promise<RateLimitResult> {
+    return this.execute(key, true);
+  }
+
+  peek(key: string): Promise<RateLimitResult> {
+    return this.execute(key, false);
+  }
+}
+
 /**
- * Create a rate limiter instance.
- *
- * Returns an in-memory implementation. For persistent rate limiting
- * across serverless instances, integrate with Upstash Redis.
+ * Create a limiter with local buckets when Redis is unconfigured, or shared
+ * Redis quotas when either REST setting is present. Partially configured
+ * Redis also fails closed so a missing secret cannot disable protection.
  */
 export function createRateLimiter(config: RateLimitConfig): RateLimiter {
-  // Future: Check for UPSTASH_REDIS_REST_URL and return UpstashRateLimiter
-  // if (process.env.UPSTASH_REDIS_REST_URL) {
-  //   return new UpstashRateLimiter(config);
-  // }
+  if (
+    !Number.isSafeInteger(config.windowMs) ||
+    config.windowMs <= 0 ||
+    !Number.isSafeInteger(config.maxRequests) ||
+    config.maxRequests < 0
+  ) {
+    throw new Error("Rate limits require a positive safe-integer windowMs and nonnegative maxRequests.");
+  }
 
-  return new InMemoryRateLimiter(config);
+  const url = process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (url === undefined && token === undefined) {
+    return new InMemoryRateLimiter(config);
+  }
+  return new RedisRateLimiter(config, url, token);
 }
 
 /**

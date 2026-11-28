@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { getReviewById, reportReview } from "@/lib/reviews/review-store";
 import { getOrCreateUserId } from "@/lib/user-id";
-import { createRateLimiter } from "@/lib/rate-limit";
+import { checkMultipleLimits, createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const reviewReportRateLimiter = createRateLimiter({
   name: "review-report",
@@ -49,7 +49,11 @@ export async function POST(request: NextRequest, context: RouteParams) {
   const reason = typeof payload.reason === "string" ? payload.reason.trim() : undefined;
   const { userId, cookie } = getOrCreateUserId(request);
 
-  const reportRateLimit = await reviewReportRateLimiter.check(`user:${userId}`);
+  const reportRateLimit = await checkMultipleLimits([
+    { limiter: reviewReportRateLimiter, key: `user:${userId}` },
+    // Resetting the anonymous cookie must not reset this client's quota.
+    { limiter: reviewReportRateLimiter, key: `ip:${getTrustedClientIp(request)}` },
+  ]);
   if (!reportRateLimit.allowed) {
     const response = NextResponse.json(
       { error: "Too many report requests. Please try again later." },
