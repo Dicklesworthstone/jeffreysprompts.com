@@ -11,4 +11,5 @@ mod jsonl;
 mod schema;
 
 pub use database::*;
+pub use jsonl::{export_jsonl, import_jsonl};
 pub use schema::*;

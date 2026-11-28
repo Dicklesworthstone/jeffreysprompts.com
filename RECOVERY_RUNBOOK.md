@@ -20,7 +20,17 @@
    - Compare `record_count` + stable hash across stores.
 6. **Release lock**
 
-## Commands
-- `jfp export-jsonl` → dump SQLite to JSONL
-- `jfp import-jsonl` → rebuild SQLite from JSONL
-- `jfp db check` → runs `PRAGMA integrity_check`
+## Rust CLI commands
+
+- `jfp export-jsonl [PATH]` writes a consistent prompt snapshot to a JSONL backup.
+- `jfp import-jsonl [PATH]` validates and replaces the current prompt snapshot from that backup.
+- `jfp db check` checks SQLite integrity, foreign keys, and the full-text search index.
+- Add `--json` to receive structured results and errors.
+
+When PATH is omitted, the backup is `library/library.jsonl` under the JFP configuration directory. The commands respect `JFP_HOME`.
+
+Import replaces prompt records, including local and saved prompts; use a backup containing the full snapshot you want to restore. Invalid records, duplicate IDs, unsupported schema versions, and mismatched metadata counts are rejected before prompt data is changed. A headerless empty file is rejected; an explicit metadata header declaring zero records can restore an empty snapshot.
+
+Prompt tags, template variables, search entries, and the data-version marker are committed together. Export preserves the snapshot's data-version marker and atomically replaces the backup using a unique temporary file in the same directory. Backup destinations cannot overwrite the active database or its SQLite sidecars.
+
+These commands back up the current prompt schema. Credentials, configuration, and unrelated files are not included.

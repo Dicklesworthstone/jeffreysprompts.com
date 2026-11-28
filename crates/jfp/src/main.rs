@@ -6,6 +6,7 @@
 
 use clap::{CommandFactory, Parser, Subcommand};
 use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 mod commands;
@@ -119,6 +120,26 @@ enum Commands {
         stdout: bool,
     },
 
+    /// Export the prompt database to a JSONL backup
+    ExportJsonl {
+        /// Backup file (default: the JFP config directory's library/library.jsonl)
+        #[arg(value_name = "PATH")]
+        path: Option<PathBuf>,
+    },
+
+    /// Restore the prompt database from a validated JSONL backup
+    ImportJsonl {
+        /// Backup file; replaces the current prompt snapshot, including local prompts
+        #[arg(value_name = "PATH")]
+        path: Option<PathBuf>,
+    },
+
+    /// Inspect the local prompt database
+    Db {
+        #[command(subcommand)]
+        command: DatabaseCommand,
+    },
+
     /// Suggest prompts for a task
     Suggest {
         /// Task description
@@ -212,6 +233,12 @@ enum Commands {
 
     /// About JeffreysPrompts
     About,
+}
+
+#[derive(Subcommand, Debug)]
+enum DatabaseCommand {
+    /// Verify SQLite integrity without changing prompt contents
+    Check,
 }
 
 fn stylize(text: &str, ansi: &str, no_color: bool) -> String {
@@ -322,6 +349,25 @@ fn main() -> ExitCode {
         Commands::Export { ids, format, output_dir, stdout } => {
             commands::export::run(ids, &format, output_dir, stdout, use_json)
         }
+        Commands::ExportJsonl { path } => {
+            commands::recovery::run(
+                commands::recovery::RecoveryAction::Export(
+                    path.unwrap_or_else(commands::recovery::default_backup_path),
+                ),
+                use_json,
+            )
+        }
+        Commands::ImportJsonl { path } => {
+            commands::recovery::run(
+                commands::recovery::RecoveryAction::Import(
+                    path.unwrap_or_else(commands::recovery::default_backup_path),
+                ),
+                use_json,
+            )
+        }
+        Commands::Db { command: DatabaseCommand::Check } => {
+            commands::recovery::run(commands::recovery::RecoveryAction::Check, use_json)
+        }
         Commands::Refresh => {
             commands::refresh::run(use_json)
         }
@@ -348,7 +394,31 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{render_quick_start_help, resolve_no_color_from_sources};
+    use super::{Cli, Commands, DatabaseCommand, render_quick_start_help, resolve_no_color_from_sources};
+    use clap::Parser;
+
+    #[test]
+    fn parses_recovery_commands_and_optional_backup_paths() {
+        let cli = Cli::try_parse_from(["jfp", "export-jsonl", "backup.jsonl", "--json"])
+            .expect("export command");
+        assert!(cli.json);
+        match cli.command {
+            Some(Commands::ExportJsonl { path: Some(path) }) => {
+                assert_eq!(path, std::path::PathBuf::from("backup.jsonl"));
+            }
+            _ => panic!("expected export-jsonl"),
+        }
+
+        let cli = Cli::try_parse_from(["jfp", "import-jsonl"]).expect("import command");
+        assert!(matches!(cli.command, Some(Commands::ImportJsonl { path: None })));
+
+        let cli = Cli::try_parse_from(["jfp", "db", "check"]).expect("check command");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Db { command: DatabaseCommand::Check })
+        ));
+        assert!(Cli::try_parse_from(["jfp", "db", "unknown"]).is_err());
+    }
 
     #[test]
     fn quick_start_help_includes_core_sections() {

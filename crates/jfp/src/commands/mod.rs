@@ -12,6 +12,7 @@ pub mod interactive;
 pub mod list;
 pub mod open;
 pub mod random;
+pub mod recovery;
 pub mod refresh;
 pub mod render;
 pub mod search;
