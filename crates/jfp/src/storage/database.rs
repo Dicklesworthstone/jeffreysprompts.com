@@ -5,10 +5,12 @@
 //! - Busy timeout for lock handling
 //! - Transactions for multi-step writes
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{ensure, Result};
+use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::schema::{CREATE_SCHEMA, SCHEMA_VERSION};
@@ -96,11 +98,22 @@ impl Database {
         Ok(())
     }
 
-    /// Insert or update a prompt
+    /// Insert or update a complete prompt atomically, including its search index.
     pub fn upsert_prompt(&self, prompt: &Prompt) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        Self::upsert_prompt_in(&tx, prompt)?;
+        Self::set_meta_in(&tx, "data_version", &Utc::now().to_rfc3339())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Keep single writes, bulk imports, and registry refreshes on one write path.
+    /// The caller owns the transaction so a failed tag, variable, or FTS write
+    /// cannot leave a partially updated prompt.
+    fn upsert_prompt_in(conn: &Connection, prompt: &Prompt) -> Result<()> {
         let tags_text = prompt.tags.join(" ");
 
-        self.conn.execute(
+        conn.execute(
             r#"
             INSERT INTO prompts (id, title, content, description, category, tags_text, featured, version, author, saved_at, is_local)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -133,26 +146,26 @@ impl Database {
         )?;
 
         // Update tags (normalized)
-        self.conn.execute(
+        conn.execute(
             "DELETE FROM prompt_tags WHERE prompt_id = ?",
             params![&prompt.id],
         )?;
 
         for tag in &prompt.tags {
-            self.conn.execute(
+            conn.execute(
                 "INSERT INTO prompt_tags (prompt_id, tag) VALUES (?, ?)",
                 params![&prompt.id, tag],
             )?;
         }
 
         // Update variables
-        self.conn.execute(
+        conn.execute(
             "DELETE FROM prompt_variables WHERE prompt_id = ?",
             params![&prompt.id],
         )?;
 
         for var in &prompt.variables {
-            self.conn.execute(
+            conn.execute(
                 r#"
                 INSERT INTO prompt_variables (prompt_id, name, var_type, required, description, default_value)
                 VALUES (?, ?, ?, ?, ?, ?)
@@ -169,12 +182,12 @@ impl Database {
         }
 
         // Update FTS index
-        self.conn.execute(
+        conn.execute(
             "DELETE FROM prompts_fts WHERE id = ?",
             params![&prompt.id],
         )?;
 
-        self.conn.execute(
+        conn.execute(
             r#"
             INSERT INTO prompts_fts (id, title, description, content, tags_text)
             VALUES (?, ?, ?, ?, ?)
@@ -191,54 +204,93 @@ impl Database {
         Ok(())
     }
 
-    /// Bulk insert prompts (in a transaction)
+    /// Bulk insert complete prompts in one transaction.
     pub fn bulk_upsert_prompts(&mut self, prompts: &[Prompt]) -> Result<()> {
         let tx = self.conn.transaction()?;
+        for prompt in prompts {
+            Self::upsert_prompt_in(&tx, prompt)?;
+        }
+        Self::set_meta_in(&tx, "data_version", &Utc::now().to_rfc3339())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Reconcile an authoritative public registry snapshot.
+    ///
+    /// Local and saved prompts retain precedence. Only public IDs absent from
+    /// the snapshot are removed, preserving bundle membership for retained IDs.
+    /// The sync marker commits with the data, never ahead of a partial refresh.
+    pub fn replace_registry_prompts(
+        &mut self,
+        prompts: &[Prompt],
+        synced_at: &str,
+    ) -> Result<()> {
+        ensure!(!prompts.is_empty(), "Registry snapshot contains no prompts");
+        let incoming_ids = validate_snapshot_ids(prompts)?;
+        ensure!(
+            prompts.iter().all(|prompt| !prompt.is_local && prompt.saved_at.is_none()),
+            "Public registry snapshot contains local or saved prompt metadata"
+        );
+
+        let tx = self.conn.transaction()?;
+        let existing = {
+            let mut stmt = tx.prepare(
+                "SELECT id, (is_local != 0 OR saved_at IS NOT NULL) FROM prompts",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let protected_ids: HashSet<&str> = existing
+            .iter()
+            .filter(|(_, protected)| *protected)
+            .map(|(id, _)| id.as_str())
+            .collect();
 
         for prompt in prompts {
-            tx.execute(
-                r#"
-                INSERT INTO prompts (id, title, content, description, category, featured, version, author, saved_at, is_local)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    title = excluded.title,
-                    content = excluded.content,
-                    description = excluded.description,
-                    category = excluded.category,
-                    featured = excluded.featured,
-                    version = excluded.version,
-                    author = excluded.author,
-                    saved_at = excluded.saved_at,
-                    is_local = excluded.is_local,
-                    updated_at = datetime('now')
-                "#,
-                params![
-                    &prompt.id,
-                    &prompt.title,
-                    &prompt.content,
-                    &prompt.description,
-                    &prompt.category,
-                    prompt.featured as i32,
-                    &prompt.version,
-                    &prompt.author,
-                    &prompt.saved_at,
-                    prompt.is_local as i32,
-                ],
-            )?;
-
-            // Tags
-            tx.execute(
-                "DELETE FROM prompt_tags WHERE prompt_id = ?",
-                params![&prompt.id],
-            )?;
-            for tag in &prompt.tags {
-                tx.execute(
-                    "INSERT INTO prompt_tags (prompt_id, tag) VALUES (?, ?)",
-                    params![&prompt.id, tag],
-                )?;
+            if !protected_ids.contains(prompt.id.as_str()) {
+                Self::upsert_prompt_in(&tx, prompt)?;
+            }
+        }
+        for (id, protected) in &existing {
+            if !*protected && !incoming_ids.contains(id.as_str()) {
+                tx.execute("DELETE FROM prompts_fts WHERE id = ?", params![id])?;
+                tx.execute("DELETE FROM prompts WHERE id = ?", params![id])?;
             }
         }
 
+        Self::set_meta_in(&tx, "last_sync", synced_at)?;
+        Self::set_meta_in(&tx, "data_version", synced_at)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Restore a complete prompt snapshot and its version in one transaction.
+    ///
+    /// Unlike bulk upsert, recovery removes obsolete prompts and rebuilds FTS.
+    /// Kept prompt rows are updated in place to retain their bundle references.
+    pub fn replace_prompts(&mut self, prompts: &[Prompt], version: &str) -> Result<()> {
+        let incoming_ids = validate_snapshot_ids(prompts)?;
+        ensure!(!version.trim().is_empty(), "Snapshot version is empty");
+
+        let tx = self.conn.transaction()?;
+        let existing_ids = {
+            let mut stmt = tx.prepare("SELECT id FROM prompts")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        tx.execute("DELETE FROM prompts_fts", [])?;
+        for prompt in prompts {
+            Self::upsert_prompt_in(&tx, prompt)?;
+        }
+        for id in &existing_ids {
+            if !incoming_ids.contains(id.as_str()) {
+                tx.execute("DELETE FROM prompts WHERE id = ?", params![id])?;
+            }
+        }
+        Self::set_meta_in(&tx, "data_version", version)?;
         tx.commit()?;
         Ok(())
     }
@@ -301,7 +353,7 @@ impl Database {
         let mut stmt = self.conn.prepare(
             r#"
             SELECT name, var_type, required, description, default_value
-            FROM prompt_variables WHERE prompt_id = ?
+            FROM prompt_variables WHERE prompt_id = ? ORDER BY id
             "#,
         )?;
 
@@ -352,10 +404,35 @@ impl Database {
         let mut result = Vec::with_capacity(prompts.len());
         for mut prompt in prompts {
             prompt.tags = self.get_prompt_tags(&prompt.id)?;
+            prompt.variables = self.get_prompt_variables(&prompt.id)?;
             result.push(prompt);
         }
 
         Ok(result)
+    }
+
+    /// Capture prompt data and its version from the same SQLite snapshot.
+    /// Exporting does not advance the version of an existing store.
+    pub fn snapshot_prompts(&self) -> Result<(Vec<Prompt>, String)> {
+        let tx = self.conn.unchecked_transaction()?;
+        let prompts = self.list_prompts()?;
+        let version: Option<String> = tx
+            .query_row(
+                "SELECT value FROM registry_meta WHERE key = 'data_version'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let version = match version {
+            Some(version) => version,
+            None => {
+                let version = Utc::now().to_rfc3339();
+                Self::set_meta_in(&tx, "data_version", &version)?;
+                version
+            }
+        };
+        tx.commit()?;
+        Ok((prompts, version))
     }
 
     /// List prompts with optional filters
@@ -422,6 +499,7 @@ impl Database {
         let mut result = Vec::with_capacity(prompts.len());
         for mut prompt in prompts {
             prompt.tags = self.get_prompt_tags(&prompt.id)?;
+            prompt.variables = self.get_prompt_variables(&prompt.id)?;
             result.push(prompt);
         }
 
@@ -519,18 +597,55 @@ impl Database {
         let mut final_results = Vec::with_capacity(results.len());
         for (mut prompt, score) in results {
             prompt.tags = self.get_prompt_tags(&prompt.id)?;
+            prompt.variables = self.get_prompt_variables(&prompt.id)?;
             final_results.push((prompt, -score)); // Negate because BM25 returns negative scores
         }
 
         Ok(final_results)
     }
 
-    /// Run integrity check
+    /// Check SQLite storage, foreign keys, and the independently managed FTS index.
     pub fn integrity_check(&self) -> Result<bool> {
-        let result: String = self
-            .conn
-            .query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-        Ok(result == "ok")
+        let tx = self.conn.unchecked_transaction()?;
+        let result: String =
+            tx.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        if result != "ok" {
+            return Ok(false);
+        }
+        let foreign_key_violation = tx
+            .query_row("PRAGMA foreign_key_check", [], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if foreign_key_violation {
+            return Ok(false);
+        }
+
+        // FTS checks its index against its own content. The following queries
+        // also check that its content matches the authoritative prompt table.
+        tx.execute(
+            "INSERT INTO prompts_fts(prompts_fts) VALUES('integrity-check')",
+            [],
+        )?;
+        let search_consistent: bool = tx.query_row(
+            r#"
+            SELECT
+                (SELECT COUNT(*) FROM prompts) = (SELECT COUNT(*) FROM prompts_fts)
+                AND NOT EXISTS (
+                    SELECT id, title, description, content, tags_text FROM prompts
+                    EXCEPT
+                    SELECT id, title, description, content, tags_text FROM prompts_fts
+                )
+                AND NOT EXISTS (
+                    SELECT id, title, description, content, tags_text FROM prompts_fts
+                    EXCEPT
+                    SELECT id, title, description, content, tags_text FROM prompts
+                )
+            "#,
+            [],
+            |row| row.get(0),
+        )?;
+        tx.commit()?;
+        Ok(search_consistent)
     }
 
     /// Checkpoint WAL
@@ -552,12 +667,29 @@ impl Database {
 
     /// Set metadata value
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
-        self.conn.execute(
+        Self::set_meta_in(&self.conn, key, value)
+    }
+
+    fn set_meta_in(conn: &Connection, key: &str, value: &str) -> Result<()> {
+        conn.execute(
             "INSERT OR REPLACE INTO registry_meta (key, value) VALUES (?, ?)",
-            rusqlite::params![key, value],
+            params![key, value],
         )?;
         Ok(())
     }
+}
+
+fn validate_snapshot_ids(prompts: &[Prompt]) -> Result<HashSet<&str>> {
+    let mut ids = HashSet::with_capacity(prompts.len());
+    for prompt in prompts {
+        ensure!(!prompt.id.trim().is_empty(), "Snapshot contains an empty prompt ID");
+        ensure!(
+            ids.insert(prompt.id.as_str()),
+            "Snapshot contains duplicate prompt ID: {}",
+            prompt.id
+        );
+    }
+    Ok(ids)
 }
 
 fn var_type_to_str(vt: &VariableType) -> &'static str {
@@ -712,4 +844,235 @@ mod tests {
         assert!(tags.iter().any(|(t, c)| t == "tag2" && *c == 1));
         Ok(())
     }
+
+    fn template_prompt(id: &str, content: &str, tag: &str) -> Prompt {
+        let mut prompt = Prompt::new(id, "Template prompt", content);
+        prompt.tags = vec![tag.to_string()];
+        prompt.variables = vec![PromptVariable {
+            name: "SOURCE".to_string(),
+            var_type: VariableType::File,
+            required: true,
+            description: Some("Source to review".to_string()),
+            default: Some("src/main.rs".to_string()),
+        }];
+        prompt
+    }
+
+    #[test]
+    fn bulk_upsert_keeps_search_tags_and_variables_in_sync() -> Result<()> {
+        let mut db = Database::in_memory()?;
+        let original = template_prompt("template", "obsoleteword {{SOURCE}}", "oldtag");
+        db.bulk_upsert_prompts(&[original])?;
+
+        let updated = template_prompt("template", "replacementword {{SOURCE}}", "newtag");
+        db.bulk_upsert_prompts(&[updated.clone()])?;
+
+        let loaded = db.get_prompt("template")?.expect("updated prompt");
+        assert_eq!(loaded.content, updated.content);
+        assert_eq!(loaded.tags, updated.tags);
+        assert_eq!(loaded.variables, updated.variables);
+        assert_eq!(db.list_prompts()?[0].variables, updated.variables);
+        assert_eq!(
+            db.list_prompts_filtered(None, Some("newtag"), false)?[0].variables,
+            updated.variables
+        );
+        assert!(db.search("obsoleteword", 10)?.is_empty());
+        assert!(db.search("oldtag", 10)?.is_empty());
+        let matches = db.search("newtag", 10)?;
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].0.variables, updated.variables);
+        let tags_text: String = db.conn.query_row(
+            "SELECT tags_text FROM prompts WHERE id = 'template'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(tags_text, "newtag");
+        Ok(())
+    }
+
+    #[test]
+    fn failed_single_upsert_rolls_back_prompt_relations_and_version() -> Result<()> {
+        let db = Database::in_memory()?;
+        let original = template_prompt("existing", "originalword {{SOURCE}}", "originaltag");
+        db.upsert_prompt(&original)?;
+        db.set_meta("data_version", "before-failure")?;
+
+        let mut invalid = template_prompt("existing", "changedword", "duplicate");
+        invalid.tags.push("duplicate".to_string());
+        assert!(db.upsert_prompt(&invalid).is_err());
+
+        let loaded = db.get_prompt("existing")?.expect("original prompt");
+        assert_eq!(loaded.content, original.content);
+        assert_eq!(loaded.tags, original.tags);
+        assert_eq!(loaded.variables, original.variables);
+        assert_eq!(db.search("originalword", 10)?.len(), 1);
+        assert!(db.search("changedword", 10)?.is_empty());
+        assert_eq!(db.get_meta("data_version")?, "before-failure");
+        Ok(())
+    }
+
+    #[test]
+    fn failed_bulk_upsert_rolls_back_earlier_prompts_and_search() -> Result<()> {
+        let mut db = Database::in_memory()?;
+        let original = template_prompt("existing", "originalword", "originaltag");
+        db.upsert_prompt(&original)?;
+        db.set_meta("data_version", "before-batch")?;
+
+        let changed = template_prompt("existing", "changedword", "changedtag");
+        let mut invalid = template_prompt("new", "newword", "duplicate");
+        invalid.tags.push("duplicate".to_string());
+        assert!(db.bulk_upsert_prompts(&[changed, invalid]).is_err());
+
+        assert_eq!(db.prompt_count()?, 1);
+        assert!(db.get_prompt("new")?.is_none());
+        assert_eq!(db.get_prompt("existing")?.expect("original").content, original.content);
+        assert_eq!(db.search("originalword", 10)?.len(), 1);
+        assert!(db.search("changedword", 10)?.is_empty());
+        assert_eq!(db.get_meta("data_version")?, "before-batch");
+        Ok(())
+    }
+
+    #[test]
+    fn registry_snapshot_removes_retired_prompts_but_preserves_overrides_and_bundles() -> Result<()> {
+        let mut db = Database::in_memory()?;
+        let keep = template_prompt("keep", "originalword", "originaltag");
+        let retired = template_prompt("retired", "retiredword", "retiredtag");
+        let mut local = template_prompt("local", "localword", "localtag");
+        local.is_local = true;
+        let mut saved = template_prompt("saved", "savedword", "savedtag");
+        saved.saved_at = Some("2026-01-01T00:00:00Z".to_string());
+        let mut local_only = local.clone();
+        local_only.id = "local-only".to_string();
+        let mut saved_only = saved.clone();
+        saved_only.id = "saved-only".to_string();
+        db.bulk_upsert_prompts(&[keep, retired, local, saved, local_only, saved_only])?;
+        db.conn.execute(
+            "INSERT INTO bundles (id, title) VALUES ('bundle', 'Bundle')",
+            [],
+        )?;
+        db.conn.execute(
+            "INSERT INTO bundle_prompts (bundle_id, prompt_id) VALUES ('bundle', 'keep'), ('bundle', 'retired')",
+            [],
+        )?;
+
+        let updated = template_prompt("keep", "updatedword {{SOURCE}}", "updatedtag");
+        let fresh = template_prompt("new", "newword", "newtag");
+        let remote_local = Prompt::new("local", "Remote", "clobberedword");
+        let remote_saved = Prompt::new("saved", "Remote", "clobberedword");
+        db.replace_registry_prompts(
+            &[updated.clone(), fresh, remote_local, remote_saved],
+            "2026-02-01T00:00:00Z",
+        )?;
+
+        assert_eq!(db.prompt_count()?, 6);
+        assert!(db.get_prompt("retired")?.is_none());
+        assert!(db.search("retiredword", 10)?.is_empty());
+        assert!(db.search("originalword", 10)?.is_empty());
+        assert_eq!(db.get_prompt("keep")?.expect("kept").variables, updated.variables);
+        assert_eq!(db.get_prompt("local")?.expect("local").content, "localword");
+        assert_eq!(db.get_prompt("saved")?.expect("saved").content, "savedword");
+        assert!(db.get_prompt("local-only")?.is_some());
+        assert!(db.get_prompt("saved-only")?.is_some());
+        assert!(db.search("clobberedword", 10)?.is_empty());
+        let membership: String = db.conn.query_row(
+            "SELECT prompt_id FROM bundle_prompts WHERE bundle_id = 'bundle'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(membership, "keep");
+        assert_eq!(db.get_meta("last_sync")?, "2026-02-01T00:00:00Z");
+        assert_eq!(db.get_meta("data_version")?, "2026-02-01T00:00:00Z");
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_registry_snapshots_leave_data_and_markers_unchanged() -> Result<()> {
+        let mut db = Database::in_memory()?;
+        db.upsert_prompt(&template_prompt("existing", "originalword", "originaltag"))?;
+        db.set_meta("last_sync", "previous-sync")?;
+        db.set_meta("data_version", "previous-version")?;
+
+        let valid = Prompt::new("new", "New", "newword");
+        let blank = Prompt::new(" ", "Blank", "content");
+        let mut invalid_tags = valid.clone();
+        invalid_tags.id = "invalid".to_string();
+        invalid_tags.tags = vec!["duplicate".to_string(), "duplicate".to_string()];
+        let mut invalid_source = valid.clone();
+        invalid_source.is_local = true;
+        let cases = [
+            vec![],
+            vec![valid.clone(), valid.clone()],
+            vec![blank],
+            vec![invalid_source],
+            vec![valid.clone(), template_prompt("another", "anotherword", "tag"), invalid_tags],
+        ];
+
+        for prompts in cases {
+            assert!(db.replace_registry_prompts(&prompts, "failed-sync").is_err());
+            assert_eq!(db.prompt_count()?, 1);
+            assert_eq!(db.search("originalword", 10)?.len(), 1);
+            assert!(db.search("newword", 10)?.is_empty());
+            assert_eq!(db.get_meta("last_sync")?, "previous-sync");
+            assert_eq!(db.get_meta("data_version")?, "previous-version");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn successful_prompt_mutations_advance_data_version() -> Result<()> {
+        let mut db = Database::in_memory()?;
+        db.set_meta("data_version", "before-single")?;
+        db.upsert_prompt(&Prompt::new("one", "One", "oneword"))?;
+        assert_ne!(db.get_meta("data_version")?, "before-single");
+
+        db.set_meta("data_version", "before-bulk")?;
+        db.bulk_upsert_prompts(&[Prompt::new("two", "Two", "twoword")])?;
+        assert_ne!(db.get_meta("data_version")?, "before-bulk");
+        Ok(())
+    }
+
+
+    #[test]
+    fn integrity_check_detects_missing_stale_duplicate_and_orphaned_search_rows() -> Result<()> {
+        let db = Database::in_memory()?;
+        let prompt = template_prompt("existing", "originalword", "originaltag");
+        db.upsert_prompt(&prompt)?;
+        assert!(db.integrity_check()?);
+
+        db.conn.execute("DELETE FROM prompts_fts WHERE id = 'existing'", [])?;
+        assert!(!db.integrity_check()?);
+        db.upsert_prompt(&prompt)?;
+
+        db.conn.execute("UPDATE prompts_fts SET content = 'staleword' WHERE id = 'existing'", [])?;
+        assert!(!db.integrity_check()?);
+        db.upsert_prompt(&prompt)?;
+
+        db.conn.execute(
+            "INSERT INTO prompts_fts (id, title, description, content, tags_text) SELECT id, title, description, content, tags_text FROM prompts",
+            [],
+        )?;
+        assert!(!db.integrity_check()?);
+        db.upsert_prompt(&prompt)?;
+
+        db.conn.execute(
+            "INSERT INTO prompts_fts (id, title, content) VALUES ('orphan', 'Orphan', 'orphanword')",
+            [],
+        )?;
+        assert!(!db.integrity_check()?);
+        Ok(())
+    }
+
+    #[test]
+    fn integrity_check_detects_broken_foreign_keys() -> Result<()> {
+        let db = Database::in_memory()?;
+        db.conn.pragma_update(None, "foreign_keys", "OFF")?;
+        db.conn.execute(
+            "INSERT INTO prompt_tags (prompt_id, tag) VALUES ('missing', 'orphan')",
+            [],
+        )?;
+        db.conn.pragma_update(None, "foreign_keys", "ON")?;
+        assert!(!db.integrity_check()?);
+        Ok(())
+    }
+
 }

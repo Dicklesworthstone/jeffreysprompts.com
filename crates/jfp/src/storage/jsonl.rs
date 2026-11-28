@@ -5,11 +5,11 @@
 //! - Version markers in both stores
 //! - One-way sync only
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -39,61 +39,65 @@ pub struct MetaInfo {
 /// 2. fsync
 /// 3. Atomic rename
 pub fn export_jsonl(db: &Database, path: &Path) -> Result<usize> {
-    // Ensure parent directory exists
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+
+    // Capture both under one read transaction, including template variables.
+    let (prompts, version) = db.snapshot_prompts()?;
+    let count = prompts.len();
+    let meta = JsonlMeta {
+        meta: MetaInfo {
+            version,
+            count,
+            exported_at: Utc::now().to_rfc3339(),
+            schema_version: crate::storage::SCHEMA_VERSION,
+        },
+    };
+
+    // Unique, exclusive creation prevents concurrent exports from sharing a
+    // partial file and refuses an existing file or symlink at the temp path.
+    let mut temp_name = path
+        .file_name()
+        .context("JSONL export path must name a file")?
+        .to_os_string();
+    temp_name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    let temp_path = path.with_file_name(temp_name);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
 
-    // Get all prompts
-    let prompts = db.list_prompts()?;
-    let count = prompts.len();
-
-    // Create temp file in same directory for atomic rename
-    let temp_path = path.with_extension("jsonl.tmp");
-
     {
-        let file = File::create(&temp_path)
+        let file = options
+            .open(&temp_path)
             .with_context(|| format!("Failed to create temp file: {:?}", temp_path))?;
         let mut writer = BufWriter::new(file);
-
-        // Write metadata header
-        let meta = JsonlMeta {
-            meta: MetaInfo {
-                version: get_data_version(db),
-                count,
-                exported_at: Utc::now().to_rfc3339(),
-                schema_version: crate::storage::SCHEMA_VERSION,
-            },
-        };
         serde_json::to_writer(&mut writer, &meta)?;
         writeln!(writer)?;
-
-        // Write each prompt as a line
         for prompt in &prompts {
             serde_json::to_writer(&mut writer, prompt)?;
             writeln!(writer)?;
         }
-
-        // Flush and fsync
         writer.flush()?;
         writer.into_inner()?.sync_all()?;
     }
 
-    // Atomic rename
-    //
-    // On Windows, std::fs::rename fails if destination already exists.
-    // Remove existing file first so repeated exports succeed across platforms.
-    #[cfg(windows)]
-    if path.exists() {
-        fs::remove_file(path)
-            .with_context(|| format!("Failed to replace existing JSONL file: {:?}", path))?;
-    }
-
+    // std::fs::rename replaces an existing destination file on both Unix and
+    // Windows. Never remove the previous backup before the replacement succeeds.
     fs::rename(&temp_path, path)
         .with_context(|| format!("Failed to rename {:?} to {:?}", temp_path, path))?;
-
-    // Update version marker in DB
-    update_data_version(db)?;
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
 
     Ok(count)
 }
@@ -108,57 +112,67 @@ pub fn import_jsonl(db: &mut Database, path: &Path) -> Result<usize> {
     let reader = BufReader::new(file);
 
     let mut prompts = Vec::new();
-    let mut line_num = 0;
+    let mut metadata: Option<MetaInfo> = None;
     let mut saw_first_non_empty = false;
 
-    for line in reader.lines() {
-        line_num += 1;
+    for (index, line) in reader.lines().enumerate() {
+        let line_num = index + 1;
         let line = line.with_context(|| format!("Failed to read line {}", line_num))?;
-
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
 
-        // The first non-empty line may be metadata. Only treat it as metadata
-        // when it is an object with a top-level "_meta" key.
+        // Only a top-level _meta key on the first record is a header.
         if !saw_first_non_empty {
             saw_first_non_empty = true;
-            let parsed_first_line = serde_json::from_str::<Value>(trimmed)
+            let value = serde_json::from_str::<Value>(trimmed)
                 .with_context(|| format!("Failed to parse JSON at line {}", line_num))?;
-            if parsed_first_line.get("_meta").is_some() {
-                let _meta: JsonlMeta =
-                    serde_json::from_value(parsed_first_line).with_context(|| {
-                        format!("Failed to parse JSONL metadata at line {}", line_num)
-                    })?;
+            if value.get("_meta").is_some() {
+                let header: JsonlMeta = serde_json::from_value(value)
+                    .with_context(|| format!("Failed to parse JSONL metadata at line {}", line_num))?;
+                ensure!(
+                    header.meta.schema_version > 0
+                        && header.meta.schema_version <= crate::storage::SCHEMA_VERSION,
+                    "Unsupported JSONL schema version: {}",
+                    header.meta.schema_version
+                );
+                ensure!(
+                    !header.meta.version.trim().is_empty(),
+                    "JSONL metadata version is empty"
+                );
+                metadata = Some(header.meta);
                 continue;
             }
         }
 
-        // Parse prompt
         let prompt: Prompt = serde_json::from_str(trimmed)
             .with_context(|| format!("Failed to parse prompt at line {}", line_num))?;
         prompts.push(prompt);
     }
 
-    // Bulk import with transaction
-    db.bulk_upsert_prompts(&prompts)?;
+    // An empty file can be a truncated backup. Empty restoration must be
+    // explicit: a valid metadata header declaring zero records.
+    ensure!(
+        saw_first_non_empty,
+        "JSONL file contains no records or metadata"
+    );
+    if let Some(meta) = &metadata {
+        ensure!(
+            meta.count == prompts.len(),
+            "JSONL record count mismatch: expected {}, found {}",
+            meta.count,
+            prompts.len()
+        );
+    }
+    let version = metadata
+        .map(|meta| meta.version)
+        .unwrap_or_else(|| Utc::now().to_rfc3339());
 
-    // Update version marker
-    update_data_version(db)?;
-
+    // Snapshot validation, records, FTS rebuild, deletions, and version marker
+    // all succeed together, or the existing database remains unchanged.
+    db.replace_prompts(&prompts, &version)?;
     Ok(prompts.len())
-}
-
-/// Get current data version from DB
-fn get_data_version(db: &Database) -> String {
-    db.get_meta("data_version")
-        .unwrap_or_else(|_| Utc::now().to_rfc3339())
-}
-
-/// Update data version marker
-fn update_data_version(db: &Database) -> Result<()> {
-    db.set_meta("data_version", &Utc::now().to_rfc3339())
 }
 
 #[cfg(test)]
@@ -260,4 +274,135 @@ mod tests {
         assert_eq!(imported, 2);
         Ok(())
     }
+
+    fn metadata_line(count: usize, schema_version: i32, version: &str) -> String {
+        serde_json::json!({
+            "_meta": {
+                "count": count,
+                "schema_version": schema_version,
+                "version": version,
+                "exported_at": "2026-01-01T00:00:00Z"
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn recovery_roundtrip_preserves_templates_search_and_snapshot_version() -> Result<()> {
+        use crate::types::{PromptVariable, VariableType};
+
+        let dir = tempdir()?;
+        let path = dir.path().join("library.jsonl");
+        let mut prompt = Prompt::new("template", "Template", "reviewword {{SOURCE}}");
+        prompt.tags = vec!["templatetag".to_string()];
+        prompt.is_local = true;
+        prompt.variables = vec![PromptVariable {
+            name: "SOURCE".to_string(),
+            var_type: VariableType::File,
+            required: true,
+            description: Some("Code to review".to_string()),
+            default: Some("src/main.rs".to_string()),
+        }];
+        let db = Database::in_memory()?;
+        db.upsert_prompt(&prompt)?;
+        db.set_meta("data_version", "snapshot-v1")?;
+
+        export_jsonl(&db, &path)?;
+        export_jsonl(&db, &path)?;
+        assert_eq!(db.get_meta("data_version")?, "snapshot-v1");
+        let content = fs::read_to_string(&path)?;
+        let header: JsonlMeta = serde_json::from_str(content.lines().next().expect("header"))?;
+        assert_eq!(header.meta.version, "snapshot-v1");
+        assert_eq!(header.meta.count, 1);
+
+        let mut restored = Database::in_memory()?;
+        restored.upsert_prompt(&Prompt::new("obsolete", "Obsolete", "obsoleteword"))?;
+        assert_eq!(import_jsonl(&mut restored, &path)?, 1);
+        assert_eq!(restored.prompt_count()?, 1);
+        assert!(restored.get_prompt("obsolete")?.is_none());
+        assert!(restored.search("obsoleteword", 10)?.is_empty());
+        let loaded = restored.get_prompt("template")?.expect("restored template");
+        assert_eq!(serde_json::to_value(&loaded)?, serde_json::to_value(&prompt)?);
+        assert_eq!(restored.search("templatetag", 10)?[0].0.variables, prompt.variables);
+        assert_eq!(restored.get_meta("data_version")?, "snapshot-v1");
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_or_truncated_backups_leave_database_unchanged() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("library.jsonl");
+        let prompt = serde_json::to_string(&Prompt::new("new", "New", "newword"))?;
+        let blank = serde_json::to_string(&Prompt::new(" ", "Blank", "blankword"))?;
+        let invalid_backups = [
+            String::new(),
+            " \n\n".to_string(),
+            format!("{}\n{}\n", metadata_line(2, 2, "v1"), prompt),
+            format!("{}\n{}\n", metadata_line(1, 3, "v1"), prompt),
+            format!("{}\n{}\n", metadata_line(1, 0, "v1"), prompt),
+            format!("{}\n{}\n", metadata_line(1, 2, ""), prompt),
+            format!("{}\n{}\n", prompt, prompt),
+            format!("{}\n", blank),
+            format!("{}\n{{broken", prompt),
+        ];
+
+        let mut db = Database::in_memory()?;
+        db.upsert_prompt(&Prompt::new("existing", "Existing", "originalword"))?;
+        db.set_meta("data_version", "original-version")?;
+        for contents in invalid_backups {
+            fs::write(&path, contents)?;
+            assert!(import_jsonl(&mut db, &path).is_err());
+            assert_eq!(db.prompt_count()?, 1);
+            assert!(db.get_prompt("existing")?.is_some());
+            assert_eq!(db.search("originalword", 10)?.len(), 1);
+            assert!(db.search("newword", 10)?.is_empty());
+            assert_eq!(db.get_meta("data_version")?, "original-version");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_restore_rolls_back_records_search_and_version() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("library.jsonl");
+        let changed = Prompt::new("existing", "Changed", "changedword");
+        let mut invalid = Prompt::new("new", "New", "newword");
+        invalid.tags = vec!["duplicate".to_string(), "duplicate".to_string()];
+        fs::write(
+            &path,
+            format!(
+                "{}\n{}\n",
+                serde_json::to_string(&changed)?,
+                serde_json::to_string(&invalid)?
+            ),
+        )?;
+
+        let mut db = Database::in_memory()?;
+        db.upsert_prompt(&Prompt::new("existing", "Existing", "originalword"))?;
+        db.set_meta("data_version", "original-version")?;
+        assert!(import_jsonl(&mut db, &path).is_err());
+        assert_eq!(db.prompt_count()?, 1);
+        assert_eq!(db.get_prompt("existing")?.expect("original").title, "Existing");
+        assert_eq!(db.search("originalword", 10)?.len(), 1);
+        assert!(db.search("changedword", 10)?.is_empty());
+        assert!(db.search("newword", 10)?.is_empty());
+        assert_eq!(db.get_meta("data_version")?, "original-version");
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_empty_snapshot_clears_data_and_search_atomically() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("empty.jsonl");
+        fs::write(&path, metadata_line(0, 2, "empty-snapshot"))?;
+        let mut db = Database::in_memory()?;
+        db.upsert_prompt(&Prompt::new("existing", "Existing", "originalword"))?;
+
+        assert_eq!(import_jsonl(&mut db, &path)?, 0);
+        assert_eq!(db.prompt_count()?, 0);
+        assert!(db.search("originalword", 10)?.is_empty());
+        assert_eq!(db.get_meta("data_version")?, "empty-snapshot");
+        Ok(())
+    }
+
 }
