@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { Sparkles, ArrowRight, FileText } from "lucide-react";
+import { Sparkles, ArrowRight, FileText, Download } from "lucide-react";
 import { WorkflowBuilder } from "@/components/workflow-builder";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -14,6 +14,7 @@ import { trackHistoryView } from "@/lib/history/client";
 import { workflows, type Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
 import { generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
+import { downloadWorkflow, type WorkflowExportFormat } from "@/lib/workflow-export";
 
 export default function WorkflowsPage() {
   const [activeTab, setActiveTab] = useState<"builder" | "library">("builder");
@@ -34,7 +35,7 @@ export default function WorkflowsPage() {
           <h1 className="text-4xl font-bold mb-4">Workflow Builder</h1>
           <p className="text-neutral-600 dark:text-neutral-400 max-w-2xl mx-auto">
             Chain prompts together into powerful workflows. Add steps, customize handoff notes,
-            and export as markdown for use with any AI assistant.
+            and download markdown or SKILL.md for use with your AI assistant.
           </p>
         </motion.div>
 
@@ -106,12 +107,26 @@ interface WorkflowCardProps {
 
 function WorkflowCard({ workflow }: WorkflowCardProps) {
   const [expanded, setExpanded] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const { success, error } = useToast();
 
   useEffect(() => {
     if (!expanded) return;
     trackHistoryView({ resourceType: "workflow", resourceId: workflow.id, source: "workflow_expand" });
   }, [expanded, workflow.id]);
+
+  const handleDownload = async (format: WorkflowExportFormat) => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      await downloadWorkflow(workflow, format);
+      success("Workflow downloaded", format === "skill" ? "SKILL.md is ready to install" : "Markdown is ready to use");
+    } catch (cause) {
+      error("Export failed", cause instanceof Error ? cause.message : "Please try again");
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const handleCopy = async () => {
     const markdown = generateWorkflowMarkdown(workflow);
@@ -181,10 +196,18 @@ function WorkflowCard({ workflow }: WorkflowCardProps) {
               );
             })}
 
-            <div className="flex gap-2 pt-2">
+            <div className="flex flex-wrap gap-2 pt-2">
               <Button onClick={handleCopy} size="sm">
                 <FileText className="w-4 h-4 mr-2" />
                 Copy as Markdown
+              </Button>
+              <Button variant="outline" onClick={() => handleDownload("md")} size="sm" disabled={exporting}>
+                <Download className="w-4 h-4 mr-2" />
+                Download Markdown
+              </Button>
+              <Button variant="outline" onClick={() => handleDownload("skill")} size="sm" disabled={exporting}>
+                <Download className="w-4 h-4 mr-2" />
+                Download SKILL.md
               </Button>
             </div>
           </div>

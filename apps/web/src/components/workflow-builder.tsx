@@ -8,6 +8,7 @@ import {
   GripVertical,
   ArrowRight,
   Copy,
+  Download,
   Search,
   X,
   ChevronDown,
@@ -20,8 +21,9 @@ import { copyToClipboard } from "@/lib/clipboard";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
 import { prompts, getPrompt } from "@jeffreysprompts/core/prompts/registry";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
-import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
+import { workflows, type Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import { generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
+import { downloadWorkflow, type WorkflowExportFormat } from "@/lib/workflow-export";
 
 interface WorkflowBuilderProps {
   className?: string;
@@ -38,6 +40,7 @@ interface DraftWorkflow {
   title: string;
   description: string;
   steps: DraftStep[];
+  whenToUse?: string[];
 }
 
 const STORAGE_KEY = "jfp-workflow-draft";
@@ -55,7 +58,8 @@ const emptyDraft: DraftWorkflow = {
  * - Search and add prompts as steps
  * - Drag to reorder steps
  * - Add handoff notes between steps
- * - Export as markdown
+ * - Copy or download markdown and SKILL.md exports
+ * - Start from a curated workflow template
  * - Auto-saves to localStorage
  */
 export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
@@ -67,6 +71,7 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
 
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [exporting, setExporting] = useState(false);
   const { success, error } = useToast();
 
   // Filter prompts by search query
@@ -87,7 +92,7 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
   const addStep = useCallback(
     (prompt: Prompt) => {
       const newStep: DraftStep = {
-        id: `step-${Date.now()}`,
+        id: `step-${crypto.randomUUID()}`,
         promptId: prompt.id,
         note: "",
       };
@@ -134,21 +139,52 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
     [setDraft]
   );
 
+  const workflow = useMemo<Workflow>(() => ({
+    id: draft.title.trim().toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 100)
+      .replace(/-+$/, "") || "custom-workflow",
+    title: draft.title.trim() || "Untitled Workflow",
+    description: draft.description.trim() || "Custom workflow",
+    steps: draft.steps.map((step) => ({ ...step })),
+    whenToUse: draft.whenToUse ?? [],
+  }), [draft]);
+
+  const handleUseTemplate = useCallback((id: string) => {
+    const template = workflows.find((item) => item.id === id);
+    if (!template) return;
+    const hasDraft = draft.steps.length > 0 || draft.title.trim().length > 0 || draft.description.trim().length > 0;
+    if (hasDraft && !window.confirm("Replace your current draft with this workflow template?")) {
+      return;
+    }
+    setDraft({
+      title: template.title,
+      description: template.description,
+      steps: template.steps.map((step) => ({ ...step })),
+      whenToUse: [...template.whenToUse],
+    });
+    setShowSearch(false);
+    setSearchQuery("");
+  }, [draft, setDraft]);
+
+  const handleDownload = useCallback(async (format: WorkflowExportFormat) => {
+    if (workflow.steps.length === 0 || exporting) return;
+    setExporting(true);
+    try {
+      await downloadWorkflow(workflow, format);
+      onExport?.(workflow);
+      success("Workflow downloaded", format === "skill" ? "SKILL.md is ready to install" : "Markdown is ready to use");
+    } catch (cause) {
+      error("Export failed", cause instanceof Error ? cause.message : "Please try again");
+    } finally {
+      setExporting(false);
+    }
+  }, [workflow, exporting, onExport, success, error]);
+
   // Export workflow
   const handleExport = useCallback(async () => {
     if (draft.steps.length === 0) return;
-
-    const workflow: Workflow = {
-      id: `workflow-${Date.now()}`,
-      title: draft.title || "Untitled Workflow",
-      description: draft.description || "Custom workflow",
-      steps: draft.steps.map((s) => ({
-        id: s.id,
-        promptId: s.promptId,
-        note: s.note || "Continue with this step",
-      })),
-      whenToUse: [],
-    };
 
     onExport?.(workflow);
 
@@ -160,7 +196,7 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
       return;
     }
     error("Failed to copy", "Please try copying manually");
-  }, [draft, onExport, success, error]);
+  }, [draft, workflow, onExport, success, error]);
 
   // Clear and start fresh
   const handleClear = useCallback(() => {
@@ -171,11 +207,28 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
     <div className={cn("space-y-6", className)}>
       {/* Header */}
       <div className="space-y-4">
+        {workflows.length > 0 && (
+          <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300">
+            Start from a template
+            <select
+              value=""
+              onChange={(event) => handleUseTemplate(event.target.value)}
+              className="mt-2 w-full rounded-lg border border-neutral-200 bg-white p-2 dark:border-neutral-700 dark:bg-neutral-900"
+            >
+              <option value="" disabled>Choose a curated workflow...</option>
+              {workflows.map((template) => (
+                <option key={template.id} value={template.id}>{template.title}</option>
+              ))}
+            </select>
+          </label>
+        )}
         <input
           type="text"
           value={draft.title}
           onChange={(e) => setDraft((prev) => ({ ...prev, title: e.target.value }))}
           placeholder="Workflow title..."
+          maxLength={200}
+          aria-label="Workflow title"
           className={cn(
             "w-full text-2xl font-bold bg-transparent",
             "border-b border-transparent focus:border-neutral-300 dark:focus:border-neutral-600",
@@ -187,6 +240,8 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
           value={draft.description}
           onChange={(e) => setDraft((prev) => ({ ...prev, description: e.target.value }))}
           placeholder="Describe what this workflow accomplishes..."
+          maxLength={2000}
+          aria-label="Workflow description"
           rows={2}
           className={cn(
             "w-full text-sm bg-transparent resize-none",
@@ -303,6 +358,7 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
             <Button
               variant="outline"
               onClick={() => setShowSearch(true)}
+              disabled={draft.steps.length >= 200}
               className="w-full"
             >
               <Plus className="w-4 h-4 mr-2" />
@@ -314,10 +370,18 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
 
       {/* Export Actions */}
       {draft.steps.length > 0 && (
-        <div className="flex gap-2">
-          <Button onClick={handleExport} className="flex-1">
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={handleExport}>
             <Copy className="w-4 h-4 mr-2" />
             Copy as Markdown
+          </Button>
+          <Button variant="outline" onClick={() => handleDownload("md")} disabled={exporting}>
+            <Download className="w-4 h-4 mr-2" />
+            Download Markdown
+          </Button>
+          <Button variant="outline" onClick={() => handleDownload("skill")} disabled={exporting}>
+            <Download className="w-4 h-4 mr-2" />
+            Download SKILL.md
           </Button>
         </div>
       )}
@@ -414,6 +478,8 @@ function StepCard({ step, index, isLast, onRemove, onUpdateNote }: StepCardProps
                     value={step.note}
                     onChange={(e) => onUpdateNote(e.target.value)}
                     placeholder="Instructions for transitioning to the next step..."
+                    maxLength={4000}
+                    aria-label={`Handoff note for step ${index + 1}`}
                     rows={2}
                     className={cn(
                       "w-full mt-2 p-2 text-sm rounded-lg resize-none",

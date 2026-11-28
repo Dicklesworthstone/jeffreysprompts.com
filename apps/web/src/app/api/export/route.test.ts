@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import JSZip from "jszip";
-import { GET } from "./route";
+import { GET, POST } from "./route";
 import * as promptRegistry from "@jeffreysprompts/core/prompts/registry";
 
 vi.mock("@/lib/rate-limit", () => ({
@@ -172,5 +172,99 @@ describe("/api/export", () => {
 
     const entries = Object.keys(zip.files);
     expect(entries.some((name) => /^prompt-[a-f0-9]{8}\/SKILL\.md$/.test(name))).toBe(true);
+  });
+});
+
+
+describe("POST /api/export workflows", () => {
+  const workflow = {
+    id: "review-cycle",
+    title: "Review Cycle",
+    description: "Improve the documentation, brainstorm, then review it again.",
+    steps: [
+      { id: "first", promptId: "readme-reviser", note: "Capture the current behavior." },
+      { id: "second", promptId: "idea-wizard", note: "Use the documentation as context." },
+      { id: "third", promptId: "readme-reviser", note: "Apply the selected ideas." },
+    ],
+    whenToUse: ["When a project needs a complete review"],
+  };
+
+  function exportRequest(body: unknown) {
+    return new NextRequest("http://localhost/api/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  it("exports a complete markdown workflow in order, including repeated prompts and notes", async () => {
+    const res = await POST(exportRequest({ workflow, format: "md" }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-disposition")).toContain('filename="review-cycle.md"');
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const body = await res.text();
+    expect(body).toContain("# Review Cycle");
+    expect(body).toContain(workflow.whenToUse[0]);
+    let previousIndex = -1;
+    for (const [index, step] of workflow.steps.entries()) {
+      const prompt = promptRegistry.getPrompt(step.promptId);
+      if (!prompt) throw new Error("Expected registry fixture");
+      const position = body.indexOf(`### Step ${index + 1}: ${prompt.title}`);
+      expect(position).toBeGreaterThan(previousIndex);
+      expect(body).toContain(step.note);
+      expect(body).toContain(prompt.content);
+      previousIndex = position;
+    }
+  });
+
+  it("exports one installable SKILL.md containing the full workflow", async () => {
+    const res = await POST(exportRequest({ workflow, format: "skill" }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/markdown");
+    expect(res.headers.get("content-disposition")).toContain('filename="SKILL.md"');
+    const body = await res.text();
+    expect(body).toMatch(/^---\n/);
+    expect(body).toContain("x_jfp_kind: workflow");
+    expect(body).toContain("name: review-cycle");
+    expect(body).toContain("### Step 3:");
+    expect(body).toContain(workflow.steps[2].note);
+  });
+
+  it("rejects incomplete workflows instead of silently exporting missing steps", async () => {
+    const res = await POST(exportRequest({
+      workflow: { ...workflow, steps: [...workflow.steps, { id: "missing", promptId: "unknown-prompt", note: "" }] },
+      format: "md",
+    }));
+    expect(res.status).toBe(404);
+    expect((await res.json()).missing).toEqual(["unknown-prompt"]);
+  });
+
+  it("rejects unsafe filenames, empty workflows, duplicate step IDs, and unsupported formats", async () => {
+    const requests = [
+      { workflow: { ...workflow, id: "../../escape" }, format: "md" },
+      { workflow: { ...workflow, steps: [] }, format: "md" },
+      { workflow: { ...workflow, steps: [workflow.steps[0], workflow.steps[0]] }, format: "md" },
+      { workflow, format: "html" },
+    ];
+    for (const body of requests) {
+      const res = await POST(exportRequest(body));
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it("rejects malformed JSON", async () => {
+    const res = await POST(new NextRequest("http://localhost/api/export", {
+      method: "POST",
+      body: "{",
+    }));
+    expect(res.status).toBe(400);
+  });
+
+  it("bounds UTF-8 request bytes before parsing a custom workflow", async () => {
+    const res = await POST(exportRequest({
+      workflow: { ...workflow, description: "é".repeat(140000) },
+      format: "skill",
+    }));
+    expect(res.status).toBe(413);
   });
 });

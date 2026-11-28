@@ -51,6 +51,24 @@ vi.mock("@/lib/clipboard", () => ({
   copyToClipboard: (...args: unknown[]) => mockCopy(...args),
 }));
 
+const mockDownload = vi.fn().mockResolvedValue(undefined);
+vi.mock("@/lib/workflow-export", () => ({
+  downloadWorkflow: (...args: unknown[]) => mockDownload(...args),
+}));
+
+vi.mock("@jeffreysprompts/core/prompts/workflows", () => ({
+  workflows: [{
+    id: "review-template",
+    title: "Review Template",
+    description: "A repeatable review",
+    steps: [
+      { id: "review", promptId: "prompt-beta", note: "Review the draft" },
+      { id: "improve", promptId: "prompt-alpha", note: "Apply the review findings" },
+    ],
+    whenToUse: ["Before releasing"],
+  }],
+}));
+
 const mockSuccess = vi.fn();
 const mockError = vi.fn();
 vi.mock("@/components/ui/toast", () => ({
@@ -149,6 +167,7 @@ describe("WorkflowBuilder", () => {
     vi.clearAllMocks();
     storedDraft = null;
     mockCopy.mockResolvedValue({ success: true });
+    mockDownload.mockResolvedValue(undefined);
   });
 
   it("renders empty state", () => {
@@ -281,4 +300,77 @@ describe("WorkflowBuilder", () => {
     fireEvent.change(titleInput, { target: { value: "My Workflow" } });
     expect(titleInput).toHaveValue("My Workflow");
   });
+
+  it("loads a curated template with its ordered steps, handoff notes, and usage guidance", async () => {
+    const onExport = vi.fn();
+    render(<WorkflowBuilder onExport={onExport} />);
+    fireEvent.change(screen.getByLabelText("Start from a template"), {
+      target: { value: "review-template" },
+    });
+    expect(screen.getByPlaceholderText("Workflow title...")).toHaveValue("Review Template");
+    expect(screen.getByText("Steps (2)")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Download SKILL.md"));
+    await waitFor(() => expect(mockDownload).toHaveBeenCalled());
+    expect(mockDownload).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Review Template",
+      steps: [
+        { id: "review", promptId: "prompt-beta", note: "Review the draft" },
+        { id: "improve", promptId: "prompt-alpha", note: "Apply the review findings" },
+      ],
+      whenToUse: ["Before releasing"],
+    }), "skill");
+    await waitFor(() => expect(onExport).toHaveBeenCalled());
+  });
+
+  it("preserves the existing draft when template replacement is canceled", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      render(<WorkflowBuilder />);
+      fireEvent.change(screen.getByPlaceholderText("Workflow title..."), {
+        target: { value: "Keep my draft" },
+      });
+      fireEvent.change(screen.getByLabelText("Start from a template"), {
+        target: { value: "review-template" },
+      });
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(screen.getByPlaceholderText("Workflow title...")).toHaveValue("Keep my draft");
+      expect(screen.getByText("Steps (0)")).toBeInTheDocument();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it("downloads markdown with the edited workflow metadata", async () => {
+    render(<WorkflowBuilder />);
+    fireEvent.change(screen.getByLabelText("Start from a template"), {
+      target: { value: "review-template" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("Workflow title..."), {
+      target: { value: "My Review" },
+    });
+    fireEvent.click(screen.getByText("Download Markdown"));
+    await waitFor(() => {
+      expect(mockDownload).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "my-review", title: "My Review" }),
+        "md"
+      );
+      expect(mockSuccess).toHaveBeenCalledWith("Workflow downloaded", "Markdown is ready to use");
+    });
+  });
+
+  it("reports export failure and lets the user retry", async () => {
+    mockDownload.mockRejectedValueOnce(new Error("Some workflow prompts are unavailable"));
+    render(<WorkflowBuilder />);
+    fireEvent.change(screen.getByLabelText("Start from a template"), {
+      target: { value: "review-template" },
+    });
+    fireEvent.click(screen.getByText("Download SKILL.md"));
+    await waitFor(() => {
+      expect(mockError).toHaveBeenCalledWith("Export failed", "Some workflow prompts are unavailable");
+      expect(screen.getByText("Download SKILL.md")).not.toBeDisabled();
+    });
+    fireEvent.click(screen.getByText("Download SKILL.md"));
+    await waitFor(() => expect(mockDownload).toHaveBeenCalledTimes(2));
+  });
+
 });

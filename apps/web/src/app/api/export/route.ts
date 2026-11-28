@@ -1,9 +1,10 @@
 import JSZip from "jszip";
 import { createHash } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
-import { generatePromptMarkdown } from "@jeffreysprompts/core/export/markdown";
-import { generateSkillMd } from "@jeffreysprompts/core/export/skills";
+import { generatePromptMarkdown, generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
+import { generateSkillMd, generateWorkflowSkillMd } from "@jeffreysprompts/core/export/skills";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
@@ -11,6 +12,25 @@ import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 export const runtime = "nodejs";
 
 const MAX_IDS = 200;
+const MAX_WORKFLOW_BYTES = 256 * 1024;
+
+const workflowExportSchema = z.object({
+  format: z.enum(["md", "skill"]),
+  workflow: z.object({
+    id: z.string().min(1).max(100).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+    title: z.string().trim().min(1).max(200),
+    description: z.string().max(2000),
+    steps: z.array(z.object({
+      id: z.string().min(1).max(100),
+      promptId: z.string().min(1).max(200),
+      note: z.string().max(4000),
+    })).min(1).max(MAX_IDS).refine(
+      (steps) => new Set(steps.map((step) => step.id)).size === steps.length,
+      { message: "Workflow step IDs must be unique" }
+    ),
+    whenToUse: z.array(z.string().max(1000)).max(20),
+  }),
+});
 
 const exportRateLimiter = createRateLimiter({
   name: "export",
@@ -142,6 +162,88 @@ export async function GET(request: NextRequest) {
       "Content-Type": "application/zip",
       "Content-Disposition": `attachment; filename="skills.zip"`,
       "Cache-Control": "public, max-age=3600",
+    },
+  });
+}
+
+
+/**
+ * Export an ordered workflow as one document, preserving repeated prompts and
+ * handoff notes. Custom draft content is never placed in URLs or shared caches.
+ */
+export async function POST(request: NextRequest) {
+  const rateLimit = await exportRateLimiter.check(getTrustedClientIp(request));
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: "Too many requests", message: "Please try again later." },
+      { status: 429, headers: { "Retry-After": String(rateLimit.retryAfterSeconds) } }
+    );
+  }
+
+  let input: unknown;
+  const reader = request.body?.getReader();
+  if (!reader) {
+    return NextResponse.json(
+      { error: "bad_request", message: "A workflow export request is required" },
+      { status: 400 }
+    );
+  }
+
+  try {
+    const decoder = new TextDecoder();
+    const chunks: string[] = [];
+    let bytes = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_WORKFLOW_BYTES) {
+        await reader.cancel();
+        return NextResponse.json(
+          { error: "payload_too_large", message: "Workflow must be smaller than 256 KB" },
+          { status: 413 }
+        );
+      }
+      chunks.push(decoder.decode(value, { stream: true }));
+    }
+    chunks.push(decoder.decode());
+    input = JSON.parse(chunks.join(""));
+  } catch {
+    return NextResponse.json(
+      { error: "bad_request", message: "Request body must be valid JSON" },
+      { status: 400 }
+    );
+  } finally {
+    reader.releaseLock();
+  }
+
+  const parsed = workflowExportSchema.safeParse(input);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "bad_request", message: "Provide a valid workflow and an md or skill format" },
+      { status: 400 }
+    );
+  }
+
+  const { workflow, format } = parsed.data;
+  const missing = [...new Set(workflow.steps.map((step) => step.promptId))]
+    .filter((id) => !getPrompt(id));
+  if (missing.length > 0) {
+    return NextResponse.json(
+      { error: "not_found", message: "Some workflow prompts are unavailable", missing },
+      { status: 404 }
+    );
+  }
+
+  const content = format === "skill"
+    ? generateWorkflowSkillMd(workflow)
+    : generateWorkflowMarkdown(workflow);
+  const filename = format === "skill" ? "SKILL.md" : `${workflow.id}.md`;
+  return new NextResponse(content, {
+    headers: {
+      "Content-Type": "text/markdown; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${filename}"`,
+      "Cache-Control": "no-store",
     },
   });
 }
