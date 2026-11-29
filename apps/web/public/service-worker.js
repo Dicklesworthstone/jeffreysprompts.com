@@ -1,81 +1,248 @@
-// JeffreysPrompts Service Worker
-// Enables offline access with cached registry data
-//
-// Version is derived from /registry.manifest.json so caches rotate
-// automatically when the registry changes.  Static assets use a
-// separate, long-lived cache.
-
-const STATIC_CACHE = "jfp-static-v1";
+// Public prompt browsing stays available offline. Account, moderation, share,
+// and other personalized responses must always go through the network.
+const STATIC_CACHE = "jfp-static-v2";
 const REGISTRY_CACHE_PREFIX = "jfp-registry-";
-
 const REGISTRY_URL = "/registry.json";
 const REGISTRY_MANIFEST_URL = "/registry.manifest.json";
-
 const STATIC_PRECACHE = [
-  "/",
   "/manifest.json",
   "/icons/icon-192x192.svg",
   "/icons/icon-512x512.svg",
 ];
+const NETWORK_TIMEOUT_MS = 5000;
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+let cachedSnapshotPromise;
+let refreshPromise;
 
-/** Fetch the registry version from the manifest (network-first, cache fallback). */
-async function getRegistryVersion() {
+async function fetchWithTimeout(request, options = {}) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), NETWORK_TIMEOUT_MS);
   try {
-    const res = await fetch(REGISTRY_MANIFEST_URL, { cache: "no-store" });
-    if (res.ok) {
-      const data = await res.json();
-      if (data && typeof data.version === "string") return data.version;
-    }
-  } catch { /* network unavailable */ }
-
-  try {
-    const cached = await caches.match(REGISTRY_MANIFEST_URL);
-    if (cached) {
-      const data = await cached.json();
-      if (data && typeof data.version === "string") return data.version;
-    }
-  } catch { /* cache miss */ }
-
-  return "unknown";
-}
-
-/** Open (or create) the versioned registry cache. */
-async function openRegistryCache() {
-  const version = await getRegistryVersion();
-  const cacheName = `${REGISTRY_CACHE_PREFIX}${version}`;
-  const cache = await caches.open(cacheName);
-  return { cache, cacheName, version };
-}
-
-/** Cache-first with background revalidation for static assets. */
-async function cacheFirst(request, cacheName) {
-  const cache = await caches.open(cacheName);
-  const cached = await cache.match(request);
-  if (cached) return cached;
-  const res = await fetch(request);
-  if (res && res.ok) {
-    cache.put(request, res.clone());
+    return await fetch(request, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
   }
-  return res;
 }
 
-/** Network-first with cache fallback. */
-async function networkFirst(request, cacheName) {
-  const cache = await caches.open(cacheName);
+function canCache(response) {
+  if (!response || response.status !== 200 || response.type === "opaque") return false;
+  const control = response.headers.get("Cache-Control") || "";
+  const vary = response.headers.get("Vary") || "";
+  return !/\b(?:private|no-store)\b/i.test(control)
+    && !vary.split(",").some((value) => /^(?:\*|cookie|authorization)$/i.test(value.trim()));
+}
+
+function isStaticAsset(url) {
+  return url.origin === self.location.origin && (
+    url.pathname.startsWith("/_next/static/")
+    || url.pathname.startsWith("/icons/")
+    || (url.pathname === "/manifest.json" && !url.search)
+  );
+}
+
+function publicPath(pathname) {
+  return pathname.replace(/^\/(?:en|es|fr|de|ja|zh)(?=\/|$)/, "") || "/";
+}
+
+function isPublicPage(url) {
+  if (url.origin !== self.location.origin) return false;
+  const path = publicPath(url.pathname);
+  return path === "/"
+    || path === "/workflows"
+    || path === "/contribute"
+    || /^\/(?:prompts|bundles)(?:\/[^/]+)?\/?$/.test(path);
+}
+
+// A registry revision is usable only when BOTH files agree. Including the
+// content digest in the cache name also handles builds that reuse a version.
+async function validateSnapshot(registryResponse, manifestResponse) {
+  if (!canCache(registryResponse) || !canCache(manifestResponse)) return null;
+  const registry = await registryResponse.clone().json();
+  const manifest = await manifestResponse.clone().json();
+  if (
+    registry?.schemaVersion !== 1 || manifest?.schemaVersion !== 1
+    || typeof manifest.version !== "string" || !manifest.version
+    || !/^sha256:[a-f0-9]{64}$/.test(manifest.checksums?.registry || "")
+    || registry.version !== manifest.version || !Array.isArray(registry.prompts)
+    || !registry.prompts.every((prompt) => prompt && typeof prompt.id === "string"
+      && typeof prompt.content === "string")
+  ) return null;
+
+  const digest = await crypto.subtle.digest(
+    "SHA-256", new TextEncoder().encode(JSON.stringify(registry))
+  );
+  const checksum = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  if (manifest.checksums.registry !== `sha256:${checksum}`) return null;
+  return { registry: registryResponse, manifest: manifestResponse, version: manifest.version, checksum };
+}
+
+async function readCachedSnapshot() {
   try {
-    const res = await fetch(request);
-    if (res && res.ok) {
-      cache.put(request, res.clone());
+    const names = (await caches.keys()).filter((name) => name.startsWith(REGISTRY_CACHE_PREFIX));
+    for (const cacheName of names.reverse()) {
+      try {
+        const cache = await caches.open(cacheName);
+        const snapshot = await validateSnapshot(
+          await cache.match(REGISTRY_URL), await cache.match(REGISTRY_MANIFEST_URL)
+        );
+        if (snapshot) return { ...snapshot, cacheName };
+      } catch { /* Ignore an incomplete or corrupt snapshot; keep looking. */ }
     }
-    return res;
+  } catch { /* Cache storage may be unavailable. */ }
+  return null;
+}
+
+function getCachedSnapshot() {
+  if (!cachedSnapshotPromise) cachedSnapshotPromise = readCachedSnapshot();
+  return cachedSnapshotPromise;
+}
+
+async function pruneRegistrySnapshots(currentCacheName) {
+  try {
+    const complete = [];
+    // Cache creation order lets us retain the newest working revision and its
+    // predecessor. Ignore partial caches: another worker may still be writing.
+    for (const name of (await caches.keys()).reverse()) {
+      if (!name.startsWith(REGISTRY_CACHE_PREFIX)) continue;
+      try {
+        const cache = await caches.open(name);
+        if (await validateSnapshot(await cache.match(REGISTRY_URL), await cache.match(REGISTRY_MANIFEST_URL))) {
+          complete.push(name);
+        }
+      } catch { /* Not a complete, readable snapshot. */ }
+    }
+    if (!complete.includes(currentCacheName)) return;
+    const keep = new Set([currentCacheName, ...complete.slice(0, 2)]);
+    for (const name of complete) {
+      if (!keep.has(name)) await caches.delete(name);
+    }
+  } catch { /* Cleanup failure must never invalidate a successful refresh. */ }
+}
+
+function refreshRegistry() {
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    try {
+      const responses = await Promise.all([REGISTRY_URL, REGISTRY_MANIFEST_URL].map((url) =>
+        fetchWithTimeout(url, { cache: "no-store", credentials: "omit" })
+      ));
+      const snapshot = await validateSnapshot(responses[0], responses[1]);
+      if (!snapshot) return null;
+      const cacheName = `${REGISTRY_CACHE_PREFIX}${encodeURIComponent(snapshot.version)}-${snapshot.checksum}`;
+      try {
+        const cache = await caches.open(cacheName);
+        await cache.put(REGISTRY_URL, snapshot.registry.clone());
+        // Write the manifest last: it marks a complete snapshot.
+        await cache.put(REGISTRY_MANIFEST_URL, snapshot.manifest.clone());
+        snapshot.cacheName = cacheName;
+      } catch { /* Quota/storage errors must not hide a valid network response. */ }
+      cachedSnapshotPromise = Promise.resolve(snapshot);
+      if (snapshot.cacheName) await pruneRegistrySnapshots(snapshot.cacheName);
+      return snapshot;
+    } catch {
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
+
+async function cachePublicResponse(request, response) {
+  try {
+    const cache = await caches.open(STATIC_CACHE);
+    if (canCache(response)) await cache.put(request, response.clone());
+    else await cache.delete(request);
+  } catch { /* Browsing still works when storage is full or disabled. */ }
+}
+
+async function matchPublicResponse(request) {
+  try {
+    const cache = await caches.open(STATIC_CACHE);
+    const response = await cache.match(request);
+    return canCache(response) ? response : null;
   } catch {
-    const cached = await cache.match(request);
-    if (cached) return cached;
-    throw new Error("Network error and no cache.");
+    return null;
+  }
+}
+
+async function cacheFirstAsset(request) {
+  const cached = await matchPublicResponse(request);
+  if (cached) return cached;
+  const response = await fetchWithTimeout(request);
+  await cachePublicResponse(request,
+    !response.url || isStaticAsset(new URL(response.url)) ? response : null);
+  return response;
+}
+
+async function precacheShell() {
+  await Promise.allSettled(STATIC_PRECACHE.map((url) => cacheFirstAsset(url)));
+  const response = await fetchWithTimeout("/", { credentials: "omit" });
+  if (!canCache(response) || !response.headers.get("Content-Type")?.includes("text/html")) return;
+  if (response.url && !isPublicPage(new URL(response.url))) return;
+  await cachePublicResponse("/", response);
+
+  // The first page's scripts usually load before this worker controls the page.
+  // Cache those same-origin build assets now so the first offline revisit boots.
+  const html = await response.text();
+  const assets = new Set();
+  for (const tag of html.match(/<(?:script|link)\b[^>]*>/gi) || []) {
+    const source = tag.match(/\b(?:src|href)\s*=\s*["']([^"']+)["']/i)?.[1];
+    if (!source) continue;
+    const url = new URL(source.replace(/&amp;/g, "&"), self.location.origin);
+    if (isStaticAsset(url)) assets.add(url.href);
+    if (assets.size >= 64) break;
+  }
+  await Promise.allSettled(Array.from(assets, (url) => cacheFirstAsset(url)));
+}
+
+function offlineResponse(json = false) {
+  return new Response(json
+    ? JSON.stringify({ error: "offline", message: "No cached registry available" })
+    : "Offline", {
+    status: 503,
+    headers: { "Content-Type": json ? "application/json" : "text/plain; charset=utf-8" },
+  });
+}
+
+function registryFallback(snapshot) {
+  if (!snapshot) return offlineResponse(true);
+  // Fetch has already decoded the body; do not copy the CDN's content-encoding,
+  // content-length or ETag onto a synthesized API response.
+  return new Response(snapshot.registry.clone().body, { headers: {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Offline-Fallback": "true",
+  } });
+}
+
+async function promptApiResponse(request) {
+  try {
+    const response = await fetchWithTimeout(request);
+    if (response.status < 500) return response;
+    const snapshot = await getCachedSnapshot();
+    return snapshot ? registryFallback(snapshot) : response;
+  } catch {
+    return registryFallback(await getCachedSnapshot());
+  }
+}
+
+async function publicNavigation(request, url) {
+  try {
+    const response = await fetchWithTimeout(request);
+    if (response.status < 500) {
+      await cachePublicResponse(request,
+        !response.url || isPublicPage(new URL(response.url)) ? response : null);
+      return response;
+    }
+    const cached = await matchPublicResponse(request);
+    return cached || response;
+  } catch {
+    const locale = url.pathname.match(/^\/(en|es|fr|de|ja|zh)(?=\/|$)/)?.[1];
+    return await matchPublicResponse(request)
+      || (locale && await matchPublicResponse(`/${locale}`))
+      || await matchPublicResponse("/")
+      || offlineResponse();
   }
 }
 
@@ -84,44 +251,36 @@ async function networkFirst(request, cacheName) {
 // ---------------------------------------------------------------------------
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    (async () => {
-      // Cache registry files in versioned cache
-      const { cache: registryCache } = await openRegistryCache();
-      try {
-        await registryCache.addAll([REGISTRY_URL, REGISTRY_MANIFEST_URL]);
-      } catch { /* non-fatal: may be offline */ }
-
-      // Cache static assets in long-lived cache
-      const staticCache = await caches.open(STATIC_CACHE);
-      try {
-        await staticCache.addAll(STATIC_PRECACHE);
-      } catch { /* non-fatal */ }
-    })()
-  );
-  // NOTE: We intentionally do NOT call self.skipWaiting() here.
-  // The app's update banner (useServiceWorker hook) detects the waiting
-  // worker and lets the user choose when to activate it.
+  event.waitUntil(Promise.allSettled([refreshRegistry(), precacheShell()]));
+  // Existing pages activate an update only when the user chooses Reload.
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    (async () => {
-      // Remove stale registry caches that don't match the current version
-      const { cacheName: currentCache } = await openRegistryCache();
-      const keys = await caches.keys();
-      await Promise.all(
-        keys.map((key) => {
-          if (key.startsWith(REGISTRY_CACHE_PREFIX) && key !== currentCache) {
-            console.log("[SW] Deleting old cache:", key);
-            return caches.delete(key);
+  event.waitUntil((async () => {
+    // A waiting worker may have installed before the active worker refreshed.
+    // Select from storage again; don't purge newer data using an old selection.
+    cachedSnapshotPromise = readCachedSnapshot();
+    await cachedSnapshotPromise;
+    try {
+      for (const name of await caches.keys()) {
+        if (name.startsWith("jfp-static-") && name !== STATIC_CACHE) {
+          // Preserve public offline assets from the old worker, but discard its
+          // cached private pages and APIs. Never consult old caches on requests.
+          const oldCache = await caches.open(name);
+          for (const request of await oldCache.keys()) {
+            const url = new URL(request.url);
+            const response = await oldCache.match(request);
+            if (canCache(response) && (isStaticAsset(url)
+              || (isPublicPage(url) && response.headers.get("Content-Type")?.includes("text/html")))) {
+              if (!await matchPublicResponse(request)) await cachePublicResponse(request, response);
+            }
           }
-          return undefined;
-        })
-      );
-      await self.clients.claim();
-    })()
-  );
+          await caches.delete(name);
+        }
+      }
+    } catch { /* Cleanup is optional; never lose the working offline snapshot. */ }
+    await self.clients.claim();
+  })());
 });
 
 // ---------------------------------------------------------------------------
@@ -130,128 +289,34 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
-
-  // Only intercept GET requests
-  if (request.method !== "GET") return;
-
   const url = new URL(request.url);
+  if (request.method !== "GET" || url.origin !== self.location.origin
+    || request.cache === "no-store" || request.headers.has("Authorization")) return;
 
-  // Only handle same-origin requests
-  if (url.origin !== self.location.origin) return;
-
-  // --- API: /api/prompts  (network-first, registry.json fallback) ---
-  if (url.pathname.startsWith("/api/prompts")) {
-    event.respondWith(
-      (async () => {
-        try {
-          return await networkFirst(request, STATIC_CACHE);
-        } catch {
-          // Network failed and no exact cache hit — fall back to registry.json
-          const { cache } = await openRegistryCache();
-          const fallback = await cache.match(REGISTRY_URL);
-          if (fallback) {
-            const registry = await fallback.json();
-            return new Response(JSON.stringify(registry), {
-              headers: {
-                "Content-Type": "application/json",
-                "X-Offline-Fallback": "true",
-              },
-            });
-          }
-          return new Response(
-            JSON.stringify({ error: "offline", message: "No cached data available" }),
-            { status: 503, headers: { "Content-Type": "application/json" } }
-          );
-        }
-      })()
-    );
+  // Only the full public registry has the same shape as registry.json.
+  // Filtered/minimal requests and all other APIs remain network-only.
+  if (url.pathname === "/api/prompts" && !url.search) {
+    event.respondWith(promptApiResponse(request));
+    event.waitUntil(refreshRegistry());
     return;
   }
 
-  // --- Registry files  (stale-while-revalidate via versioned cache) ---
-  if (url.pathname === REGISTRY_URL || url.pathname === REGISTRY_MANIFEST_URL) {
-    event.respondWith(
-      (async () => {
-        const { cache } = await openRegistryCache();
-        const cached = await cache.match(request);
-
-        // Background revalidation (fire and forget)
-        const fetchPromise = fetch(request)
-          .then((res) => {
-            if (res.ok) cache.put(request, res.clone());
-            return res;
-          })
-          .catch(() => null);
-
-        if (cached) {
-          fetchPromise.catch(() => {});
-          return cached;
-        }
-
-        const networkRes = await fetchPromise;
-        if (networkRes) return networkRes;
-
-        return new Response(
-          JSON.stringify({ error: "offline", message: "Registry unavailable" }),
-          { status: 503, headers: { "Content-Type": "application/json" } }
-        );
-      })()
-    );
+  if ((url.pathname === REGISTRY_URL || url.pathname === REGISTRY_MANIFEST_URL) && !url.search) {
+    const refresh = refreshRegistry();
+    event.waitUntil(refresh);
+    event.respondWith((async () => {
+      const snapshot = await getCachedSnapshot() || await refresh;
+      if (!snapshot) return offlineResponse(true);
+      return (url.pathname === REGISTRY_URL ? snapshot.registry : snapshot.manifest).clone();
+    })());
     return;
   }
 
-  // --- Static assets  (cache-first) ---
-  if (
-    url.pathname.startsWith("/icons/") ||
-    url.pathname.startsWith("/_next/") ||
-    url.pathname === "/manifest.json" ||
-    url.pathname.endsWith(".svg") ||
-    url.pathname.endsWith(".png") ||
-    url.pathname.endsWith(".ico")
-  ) {
-    event.respondWith(
-      cacheFirst(request, STATIC_CACHE).catch(
-        () =>
-          new Response("Offline", {
-            status: 503,
-            headers: { "Content-Type": "text/plain" },
-          })
-      )
-    );
-    return;
+  if (isStaticAsset(url)) {
+    event.respondWith(cacheFirstAsset(request).catch(() => offlineResponse()));
+  } else if (request.mode === "navigate" && isPublicPage(url)) {
+    event.respondWith(publicNavigation(request, url));
   }
-
-  // --- Navigation  (network-first, cached home fallback) ---
-  if (request.mode === "navigate") {
-    event.respondWith(
-      networkFirst(request, STATIC_CACHE).catch(async () => {
-        const cache = await caches.open(STATIC_CACHE);
-        const cached = await cache.match("/");
-        return (
-          cached ??
-          new Response("<h1>Offline</h1>", {
-            status: 503,
-            headers: { "Content-Type": "text/html; charset=utf-8" },
-          })
-        );
-      })
-    );
-    return;
-  }
-
-  // --- Default: network with cache fallback ---
-  event.respondWith(
-    fetch(request).catch(async () => {
-      const cached = await caches.match(request);
-      return (
-        cached ??
-        new Response("Offline", {
-          status: 503,
-          headers: { "Content-Type": "text/plain" },
-        })
-      );
-    })
-  );
 });
 
 // ---------------------------------------------------------------------------
@@ -260,25 +325,12 @@ self.addEventListener("fetch", (event) => {
 
 self.addEventListener("message", (event) => {
   if (event.data === "skipWaiting") {
-    self.skipWaiting();
+    event.waitUntil(self.skipWaiting());
   }
 
-  if (event.data === "getVersion") {
-    getRegistryVersion()
-      .then((version) => {
-        const cacheName = `${REGISTRY_CACHE_PREFIX}${version}`;
-        event.ports[0].postMessage({ version, cacheName });
-      })
-      .catch((err) => {
-        console.error("Failed to get registry version", err);
-      });
+  if (event.data === "getVersion" && event.ports?.[0]) {
+    event.waitUntil(getCachedSnapshot().then((snapshot) => {
+      event.ports[0].postMessage({ version: snapshot?.version || "unknown", cacheName: snapshot?.cacheName || null });
+    }));
   }
 });
-
-getRegistryVersion()
-  .then((v) => {
-    console.log("[SW] Service Worker loaded, registry version:", v);
-  })
-  .catch(() => {
-    console.log("[SW] Service Worker loaded, registry version: unknown");
-  });
