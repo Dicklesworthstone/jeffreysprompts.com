@@ -24,10 +24,35 @@ import {
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { searchPrompts, buildScorerIndex } from "@jeffreysprompts/core/search";
-import { renderPrompt } from "@jeffreysprompts/core/template";
+import { renderPrompt, validatePromptVariables } from "@jeffreysprompts/core/template";
 import { loadRegistry } from "../lib/registry-loader";
 import { type Prompt } from "@jeffreysprompts/core/prompts";
+import { truncateUtf8 } from "../lib/variables";
+import { version } from "../../package.json";
+import { z } from "zod";
 import chalk from "chalk";
+
+const SearchInput = z.object({
+  query: z.string().optional(),
+  category: z.string().optional(),
+  tags: z.array(z.string()).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+}).strict();
+
+const RenderInput = z.object({
+  id: z.string().min(1),
+  variables: z.record(z.string(), z.string()).optional(),
+  context: z.string().optional(),
+}).strict();
+
+const MAX_CONTEXT_BYTES = 204800;
+
+function toolError(code: string, message: string, details: Record<string, unknown> = {}) {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify({ error: code, message, ...details }) }],
+    isError: true,
+  };
+}
 
 interface ServeOptions {
   config?: boolean;
@@ -81,7 +106,7 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
   const server = new Server(
     {
       name: "jeffreysprompts",
-      version: "1.0.0",
+      version,
     },
     {
       capabilities: {
@@ -154,12 +179,13 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
                 description: "Filter by tags",
               },
               limit: {
-                type: "number",
+                type: "integer",
                 description: "Maximum results to return (default: 5)",
                 minimum: 1,
                 maximum: 100,
               },
             },
+            additionalProperties: false,
           },
         },
         {
@@ -175,7 +201,8 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
               },
               variables: {
                 type: "object",
-                description: "Variable values to substitute (e.g., {project_name: 'my-app'})",
+                additionalProperties: { type: "string" },
+                description: "Variable values to substitute (e.g., {PROJECT_NAME: 'my-app'}). Supply file contents for file variables.",
               },
               context: {
                 type: "string",
@@ -183,6 +210,7 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
               },
             },
             required: ["id"],
+            additionalProperties: false,
           },
         },
       ],
@@ -194,17 +222,11 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
     const { name, arguments: args } = request.params;
 
     if (name === "search_prompts") {
-      const query = String(args?.query ?? "");
-      const category =
-        args?.category !== undefined && args?.category !== null
-          ? String(args.category)
-          : undefined;
-      const tags = Array.isArray(args?.tags)
-        ? args.tags.map((t) => String(t))
-        : undefined;
-      // Coerce to number and clamp to reasonable range
-      const rawLimit = Number(args?.limit);
-      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, rawLimit)) : 5;
+      const parsed = SearchInput.safeParse(args ?? {});
+      if (!parsed.success) {
+        return toolError("invalid_arguments", "Invalid search arguments", { issues: parsed.error.issues });
+      }
+      const { query = "", category, tags, limit = 5 } = parsed.data;
 
       // Get base results (support category/tag filters without a query)
       const trimmedQuery = query.trim();
@@ -258,43 +280,42 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
     }
 
     if (name === "render_prompt") {
-      const id = args?.id !== undefined && args?.id !== null ? String(args.id) : "";
-      // Coerce all variable values to strings to ensure consistent rendering
-      const rawVariables = args?.variables;
-      const variables: Record<string, string> = {};
-      if (typeof rawVariables === 'object' && rawVariables !== null && !Array.isArray(rawVariables)) {
-        for (const [key, value] of Object.entries(rawVariables as Record<string, unknown>)) {
-          variables[key] = value !== undefined && value !== null ? String(value) : "";
-        }
+      const parsed = RenderInput.safeParse(args ?? {});
+      if (!parsed.success) {
+        return toolError("invalid_arguments", "Invalid render arguments", { issues: parsed.error.issues });
       }
-      const context =
-        args?.context !== undefined && args?.context !== null
-          ? String(args.context)
-          : undefined;
-
-      if (!id) {
-        return {
-          content: [{ type: "text", text: "Error: id is required" }],
-          isError: true,
-        };
-      }
+      const { id, variables = {}, context } = parsed.data;
 
       const prompt = getPrompt(id);
       if (!prompt) {
-        return {
-          content: [{ type: "text", text: `Error: Prompt not found: ${id}` }],
-          isError: true,
-        };
+        return toolError("not_found", `Prompt not found: ${id}`);
+      }
+
+      const { missing, invalid } = validatePromptVariables(prompt, variables);
+      if (missing.length > 0) {
+        return toolError("missing_variables", `Missing required variables: ${missing.join(", ")}`, { missing });
+      }
+      if (invalid.length > 0) {
+        return toolError("invalid_variables", invalid.map((issue) => issue.message).join("; "), { invalid });
       }
 
       let rendered = renderPrompt(prompt, variables);
 
-      if (context) {
-        rendered += "\n\n---\n\n**Context:**\n" + context;
+      const boundedContext = truncateUtf8(Buffer.from(context ?? "", "utf-8"), MAX_CONTEXT_BYTES);
+      if (boundedContext.text || boundedContext.truncated) {
+        rendered += "\n\n---\n\n**Context:**\n" + boundedContext.text;
+        if (boundedContext.truncated) {
+          rendered += `\n\n[Context truncated to ${MAX_CONTEXT_BYTES} bytes]`;
+        }
       }
 
       return {
         content: [{ type: "text", text: rendered }],
+        structuredContent: {
+          id,
+          rendered,
+          ...(context ? { context: { bytes: boundedContext.bytes, truncated: boundedContext.truncated } } : {}),
+        },
       };
     }
 

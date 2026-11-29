@@ -1,16 +1,15 @@
-import { existsSync, openSync, readSync, closeSync } from "fs";
+import { existsSync, openSync, readSync, closeSync, statSync } from "fs";
 import {
   renderPrompt,
-  getMissingVariables,
+  validatePromptVariables,
   extractVariables,
-  getDynamicDefaults,
 } from "@jeffreysprompts/core/template";
 import chalk from "chalk";
 import { shouldOutputJson, writeJsonStdout, writeStdout } from "../lib/utils";
 import {
-  parseVariables,
   promptForVariable,
-  processVariableValue,
+  resolveCliTemplate,
+  truncateUtf8,
 } from "../lib/variables";
 import { resolvePromptById } from "../lib/prompt-resolution";
 
@@ -42,39 +41,35 @@ export async function renderCommand(id: string, options: RenderOptions) {
     return;
   }
 
-  const promptData = prompt;
-
-  // Parse CLI variables
-  let variables = parseVariables(process.argv);
-
-  // Inject dynamic defaults (CWD, PROJECT_NAME)
-  const defaults = getDynamicDefaults(process.cwd());
-  variables = { ...defaults, ...variables };
-
-  // Process variable values based on their types
-  const processedVars: Record<string, string> = {};
-  for (const [name, value] of Object.entries(variables)) {
-    const varDef = promptData.variables?.find((v) => v.name === name);
-    try {
-      processedVars[name] = processVariableValue(value, varDef);
-    } catch (err) {
-      if (shouldOutputJson(options)) {
-        await writeJsonStdout({ error: "variable_error", message: (err as Error).message });
-      } else {
-        console.error(chalk.red((err as Error).message));
-      }
-      process.exit(1);
+  let template: ReturnType<typeof resolveCliTemplate>;
+  try {
+    template = resolveCliTemplate(prompt);
+  } catch (err) {
+    if (shouldOutputJson(options)) {
+      await writeJsonStdout({ error: "variable_error", message: (err as Error).message });
+    } else {
+      console.error(chalk.red((err as Error).message));
     }
+    process.exit(1);
   }
-  variables = processedVars;
+  const { prompt: promptData, variables } = template;
 
   // Interactive fill mode: prompt for missing variables
   if (options.fill && promptData.variables?.length) {
     const contentVars = extractVariables(promptData.content);
-    const promptVars = promptData.variables.filter((v) => contentVars.includes(v.name));
+    const promptVars = prompt.variables!.filter((v) => contentVars.includes(v.name));
 
     for (const varDef of promptVars) {
       if (variables[varDef.name] === undefined || variables[varDef.name] === "") {
+        if (!process.stdin.isTTY) {
+          const message = "Interactive variable entry requires a terminal. Provide --VAR=value flags instead.";
+          if (shouldOutputJson(options)) {
+            await writeJsonStdout({ error: "interactive_required", message });
+          } else {
+            console.error(chalk.red(message));
+          }
+          process.exit(2);
+        }
         try {
           const value = await promptForVariable(varDef, variables[varDef.name]);
           variables[varDef.name] = value;
@@ -92,7 +87,7 @@ export async function renderCommand(id: string, options: RenderOptions) {
   }
 
   // Check for missing required variables
-  const missing = getMissingVariables(promptData, variables);
+  const { missing, invalid } = validatePromptVariables(promptData, variables);
   if (missing.length > 0) {
     if (shouldOutputJson(options)) {
       await writeJsonStdout({
@@ -111,13 +106,39 @@ export async function renderCommand(id: string, options: RenderOptions) {
     }
     process.exit(1);
   }
+  if (invalid.length > 0) {
+    const message = invalid.map((issue) => issue.message).join("; ");
+    if (shouldOutputJson(options)) {
+      await writeJsonStdout({ error: "invalid_variables", message, invalid });
+    } else {
+      console.error(chalk.red(message));
+    }
+    process.exit(2);
+  }
 
   // Handle context
-  let context = "";
-  const parsedMax = Number.parseInt(options.maxContext || String(DEFAULT_MAX_CONTEXT), 10);
-  // Cap maxContext to prevent memory exhaustion (10MB max)
+  let contextBytes: Uint8Array = new Uint8Array();
+  const parsedMax = Number(options.maxContext ?? DEFAULT_MAX_CONTEXT);
   const MAX_CONTEXT_CAP = 10_000_000;
-  const maxContext = Number.isFinite(parsedMax) ? Math.min(Math.max(0, parsedMax), MAX_CONTEXT_CAP) : DEFAULT_MAX_CONTEXT;
+  if (!Number.isSafeInteger(parsedMax) || parsedMax < 0 || parsedMax > MAX_CONTEXT_CAP) {
+    const message = `--max-context must be an integer between 0 and ${MAX_CONTEXT_CAP} bytes`;
+    if (shouldOutputJson(options)) {
+      await writeJsonStdout({ error: "invalid_max_context", message });
+    } else {
+      console.error(chalk.red(message));
+    }
+    process.exit(2);
+  }
+  if (options.stdin && options.context) {
+    const message = "Use either --stdin or --context, not both.";
+    if (shouldOutputJson(options)) {
+      await writeJsonStdout({ error: "invalid_context", message });
+    } else {
+      console.error(chalk.red(message));
+    }
+    process.exit(2);
+  }
+  const maxContext = parsedMax;
   let contextSource = "";
 
   if (options.stdin) {
@@ -125,7 +146,7 @@ export async function renderCommand(id: string, options: RenderOptions) {
     let totalBytes = 0;
     const STDIN_TIMEOUT_MS = 30000; // 30 second timeout for stdin
     // Allow slightly more than maxContext to detect truncation, but cap memory usage
-    const readLimit = maxContext + 1024;
+    const readLimit = maxContext + 1;
 
     // Create a timeout promise that rejects if stdin takes too long
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -136,8 +157,10 @@ export async function renderCommand(id: string, options: RenderOptions) {
     // Read stdin with timeout protection and size limit
     const readStdin = async () => {
       for await (const chunk of process.stdin) {
-        chunks.push(chunk);
-        totalBytes += chunk.length;
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const bounded = bytes.subarray(0, readLimit - totalBytes);
+        chunks.push(bounded);
+        totalBytes += bounded.length;
         // Early termination once we have enough data (prevents memory exhaustion)
         if (totalBytes >= readLimit) {
           break;
@@ -162,7 +185,7 @@ export async function renderCommand(id: string, options: RenderOptions) {
         clearTimeout(timeoutId);
       }
     }
-    context = Buffer.concat(chunks).toString("utf-8");
+    contextBytes = Buffer.concat(chunks, totalBytes);
     contextSource = "stdin";
   } else if (options.context) {
     if (!existsSync(options.context)) {
@@ -176,12 +199,15 @@ export async function renderCommand(id: string, options: RenderOptions) {
     
     // Read file carefully to avoid memory exhaustion
     try {
+      if (!statSync(options.context).isFile()) {
+        throw new Error("Context path is not a regular file");
+      }
       const fd = openSync(options.context, "r");
       try {
         // Read up to maxContext + 1 to detect truncation without relying on statSync size (which can be 0 for special files)
         const buffer = Buffer.alloc(maxContext + 1);
         const bytesRead = readSync(fd, buffer, 0, maxContext + 1, null);
-        context = buffer.slice(0, bytesRead).toString("utf-8");
+        contextBytes = buffer.subarray(0, bytesRead);
         contextSource = options.context;
       } finally {
         closeSync(fd);
@@ -196,22 +222,18 @@ export async function renderCommand(id: string, options: RenderOptions) {
     }
   }
 
-  let truncated = false;
-  if (context.length > maxContext) {
-    context = context.slice(0, maxContext);
-    truncated = true;
-  }
+  const { text: context, bytes, truncated } = truncateUtf8(contextBytes, maxContext);
 
   // Render the prompt with variables
   let rendered = renderPrompt(promptData, variables);
 
   // Append context if provided
-  if (context) {
+  if (context || truncated) {
     rendered += "\n\n---\n\n## Context\n\n" + context;
     if (truncated) {
       const note = contextSource === "stdin"
-        ? `[Context truncated to ${maxContext} characters]`
-        : `[Context from ${contextSource} truncated to ${maxContext} characters]`;
+        ? `[Context truncated to ${maxContext} bytes]`
+        : `[Context from ${contextSource} truncated to ${maxContext} bytes]`;
       rendered += `\n\n${note}`;
     }
   }
@@ -223,7 +245,7 @@ export async function renderCommand(id: string, options: RenderOptions) {
       title: promptData.title,
       rendered,
       variables: Object.keys(variables).length > 0 ? variables : undefined,
-      context: context ? { source: contextSource, truncated, characters: context.length } : undefined,
+      context: context || truncated ? { source: contextSource, truncated, characters: context.length, bytes } : undefined,
     }, true);
   } else {
     await writeStdout(rendered + "\n");

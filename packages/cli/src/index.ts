@@ -17,6 +17,7 @@ import { showCommand } from "./commands/show";
 import { exportCommand } from "./commands/export";
 import { renderCommand } from "./commands/render";
 import { copyCommand } from "./commands/copy";
+import { parseVariables } from "./lib/variables";
 import { suggestCommand } from "./commands/suggest";
 import { interactiveCommand } from "./commands/interactive";
 import { bundlesCommand, bundleShowCommand } from "./commands/bundles";
@@ -129,7 +130,7 @@ cli
   .option("--json", "Output JSON")
   .action(exportCommand);
 
-cli
+const renderCli = cli
   .command("render <id>", "Render prompt with variables")
   .option("--fill", "Prompt interactively for missing variables")
   .option("--context <path>", "Append file context")
@@ -138,7 +139,7 @@ cli
   .option("--json", "Output JSON")
   .action(renderCommand);
 
-cli
+const copyCli = cli
   .command("copy <id>", "Copy prompt to clipboard")
   .option("--fill", "Prompt interactively for missing variables")
   .option("--json", "Output JSON")
@@ -521,6 +522,19 @@ cli.on("command:*", (commands) => {
 
 cli.help();
 cli.version(version);
+
+// CAC must know about --VAR=value before it validates the command. Keep other
+// unknown options as errors, and let the render/copy handlers read the original
+// strings so numeric-looking values and embedded newlines survive parsing.
+for (const command of [renderCli, copyCli]) {
+  for (const name of Object.keys(parseVariables(process.argv.slice(2)))) {
+    if (!command.hasOption(name) && !cli.globalCommand.hasOption(name)) {
+      // CAC treats an explicit empty assignment as a missing value. The value
+      // is optional to CAC because our raw parser preserves the explicit '='.
+      command.option(`--${name} [value]`, "Prompt variable value");
+    }
+  }
+}
 
 // Default command (no args)
 cli.command("").action(() => {

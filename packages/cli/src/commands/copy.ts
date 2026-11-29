@@ -1,15 +1,13 @@
 import {
   renderPrompt,
-  getMissingVariables,
+  validatePromptVariables,
   extractVariables,
-  getDynamicDefaults,
 } from "@jeffreysprompts/core/template";
 import chalk from "chalk";
-import { shouldOutputJson } from "../lib/utils";
+import { shouldOutputJson, writeJsonStdout, writeStdout } from "../lib/utils";
 import {
-  parseVariables,
   promptForVariable,
-  processVariableValue,
+  resolveCliTemplate,
 } from "../lib/variables";
 import { copyToClipboard } from "../lib/clipboard";
 import { resolvePromptById } from "../lib/prompt-resolution";
@@ -19,19 +17,15 @@ interface CopyOptions {
   json?: boolean;
 }
 
-function writeJson(payload: Record<string, unknown>): void {
-  console.log(JSON.stringify(payload));
-}
-
-function writeJsonError(code: string, message: string, extra: Record<string, unknown> = {}): void {
-  writeJson({ error: true, code, message, ...extra });
+function writeJsonError(code: string, message: string, extra: Record<string, unknown> = {}): Promise<void> {
+  return writeJsonStdout({ error: true, code, message, ...extra });
 }
 
 export async function copyCommand(id: string, options: CopyOptions) {
   const resolved = await resolvePromptById(id);
   if (!resolved.prompt) {
     if (shouldOutputJson(options)) {
-      writeJsonError(resolved.error ?? "not_found", resolved.message ?? `Prompt not found: ${id}`);
+      await writeJsonError(resolved.error ?? "not_found", resolved.message ?? `Prompt not found: ${id}`);
     } else {
       console.error(chalk.red(resolved.message ?? `Prompt not found: ${id}`));
     }
@@ -39,45 +33,41 @@ export async function copyCommand(id: string, options: CopyOptions) {
     return;
   }
 
-  const prompt = resolved.prompt;
-
-  // Parse CLI variables
-  let variables = parseVariables(process.argv);
-
-  // Inject dynamic defaults (CWD, PROJECT_NAME)
-  const defaults = getDynamicDefaults(process.cwd());
-  variables = { ...defaults, ...variables };
-
-  // Process variable values based on their types
-  const processedVars: Record<string, string> = {};
-  for (const [name, value] of Object.entries(variables)) {
-    const varDef = prompt.variables?.find((v) => v.name === name);
-    try {
-      processedVars[name] = processVariableValue(value, varDef);
-    } catch (err) {
-      if (shouldOutputJson(options)) {
-        writeJsonError("variable_error", (err as Error).message);
-      } else {
-        console.error(chalk.red((err as Error).message));
-      }
-      process.exit(1);
+  let template: ReturnType<typeof resolveCliTemplate>;
+  try {
+    template = resolveCliTemplate(resolved.prompt);
+  } catch (err) {
+    if (shouldOutputJson(options)) {
+      await writeJsonError("variable_error", (err as Error).message);
+    } else {
+      console.error(chalk.red((err as Error).message));
     }
+    process.exit(1);
   }
-  variables = processedVars;
+  const { prompt, variables } = template;
 
   // Interactive fill mode: prompt for missing variables
   if (options.fill && prompt.variables?.length) {
     const contentVars = extractVariables(prompt.content);
-    const promptVars = prompt.variables.filter((v) => contentVars.includes(v.name));
+    const promptVars = resolved.prompt.variables!.filter((v) => contentVars.includes(v.name));
 
     for (const varDef of promptVars) {
       if (variables[varDef.name] === undefined || variables[varDef.name] === "") {
+        if (!process.stdin.isTTY) {
+          const message = "Interactive variable entry requires a terminal. Provide --VAR=value flags instead.";
+          if (shouldOutputJson(options)) {
+            await writeJsonError("interactive_required", message);
+          } else {
+            console.error(chalk.red(message));
+          }
+          process.exit(2);
+        }
         try {
           const value = await promptForVariable(varDef, variables[varDef.name]);
           variables[varDef.name] = value;
         } catch {
           if (shouldOutputJson(options)) {
-            writeJsonError("cancelled", "User cancelled input");
+            await writeJsonError("cancelled", "User cancelled input");
           } else {
             console.error(chalk.yellow("\nCancelled."));
           }
@@ -88,10 +78,10 @@ export async function copyCommand(id: string, options: CopyOptions) {
   }
 
   // Check for missing required variables
-  const missing = getMissingVariables(prompt, variables);
+  const { missing, invalid } = validatePromptVariables(prompt, variables);
   if (missing.length > 0) {
     if (shouldOutputJson(options)) {
-      writeJsonError("missing_variables", `Missing required variables: ${missing.join(", ")}`, {
+      await writeJsonError("missing_variables", `Missing required variables: ${missing.join(", ")}`, {
         missing,
         hint: options.fill
           ? "Required variables cannot be empty"
@@ -105,6 +95,15 @@ export async function copyCommand(id: string, options: CopyOptions) {
     }
     process.exit(1);
   }
+  if (invalid.length > 0) {
+    const message = invalid.map((issue) => issue.message).join("; ");
+    if (shouldOutputJson(options)) {
+      await writeJsonError("invalid_variables", message, { invalid });
+    } else {
+      console.error(chalk.red(message));
+    }
+    process.exit(2);
+  }
 
   // Render the prompt
   const rendered = renderPrompt(prompt, variables);
@@ -114,20 +113,20 @@ export async function copyCommand(id: string, options: CopyOptions) {
 
   if (shouldOutputJson(options)) {
     if (success) {
-      console.log(JSON.stringify({
+      await writeJsonStdout({
         success: true,
         id: prompt.id,
         title: prompt.title,
         characters: rendered.length,
         message: `Copied "${prompt.title}" to clipboard`,
-      }));
+      });
     } else {
-      console.log(JSON.stringify({
+      await writeJsonStdout({
         success: false,
         error: "clipboard_failed",
         message: "Failed to copy to clipboard - no clipboard tool available",
         fallback: rendered,
-      }));
+      });
       process.exit(1);
     }
   } else {
@@ -136,8 +135,7 @@ export async function copyCommand(id: string, options: CopyOptions) {
       console.log(chalk.dim(`  ${rendered.length} characters`));
     } else {
       console.error(chalk.yellow("Clipboard tool not found. Outputting to stdout:"));
-      console.log();
-      console.log(rendered);
+      await writeStdout("\n" + rendered + "\n");
     }
   }
 }

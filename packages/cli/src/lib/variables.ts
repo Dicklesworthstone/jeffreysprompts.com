@@ -5,7 +5,8 @@
 
 import { existsSync, readFileSync, statSync, openSync, readSync, closeSync } from "fs";
 import { input, select, editor } from "@inquirer/prompts";
-import type { PromptVariable } from "@jeffreysprompts/core/prompts/types";
+import type { Prompt, PromptVariable } from "@jeffreysprompts/core/prompts/types";
+import { getDynamicDefaults } from "@jeffreysprompts/core/template";
 
 // Max file size for 'file' type variables (100KB)
 export const MAX_FILE_VAR_SIZE = 102400;
@@ -15,17 +16,69 @@ export const MAX_FILE_VAR_SIZE = 102400;
  * Matches variable names used by prompts, including letters, numbers, and underscores.
  */
 export function parseVariables(args: string[]): Record<string, string> {
-  const vars: Record<string, string> = {};
+  const vars: Record<string, string> = Object.create(null);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
+    if (arg === "--") break;
     // Match --VAR=value format
-    let match = arg.match(/^--([a-zA-Z0-9_]+)=(.*)$/);
+    const match = arg.match(/^--([a-zA-Z0-9_]+)=([\s\S]*)$/);
     if (match) {
       vars[match[1]] = match[2];
       continue;
     }
   }
   return vars;
+}
+
+const TEMPLATE_OPTIONS = new Set(["context", "stdin", "fill", "json", "help", "version"]);
+
+/**
+ * Resolve explicit variables and authored defaults before processing file values.
+ * Dynamic defaults are a fallback; they must not replace a prompt's own default.
+ */
+export function resolveCliTemplate(
+  prompt: Prompt,
+  args = process.argv,
+  cwd = process.cwd()
+): { prompt: Prompt; variables: Record<string, string> } {
+  const values: Record<string, string> = Object.assign(Object.create(null), getDynamicDefaults(cwd));
+  for (const variable of prompt.variables ?? []) {
+    if (variable.default !== undefined) values[variable.name] = variable.default;
+  }
+  for (const [name, value] of Object.entries(parseVariables(args))) {
+    if (TEMPLATE_OPTIONS.has(name)) continue;
+    const definition = prompt.variables?.find((variable) => variable.name === name);
+    if (value !== "" || definition?.default === undefined) values[name] = value;
+  }
+  const variables = Object.fromEntries(
+    Object.entries(values).map(([name, value]) => [
+      name,
+      processVariableValue(value, prompt.variables?.find((variable) => variable.name === name)),
+    ])
+  );
+  return {
+    // Defaults have already been resolved and file defaults have become content.
+    // Removing them prevents empty files from reverting to their path strings.
+    prompt: {
+      ...prompt,
+      variables: prompt.variables?.map((variable) => ({ ...variable, default: undefined })),
+    },
+    variables,
+  };
+}
+
+/** Decode a bounded UTF-8 prefix without fabricating a partial final character. */
+export function truncateUtf8(input: Uint8Array, maxBytes: number): {
+  text: string;
+  bytes: number;
+  truncated: boolean;
+} {
+  const truncated = input.byteLength > maxBytes;
+  const prefix = input.subarray(0, maxBytes);
+  // Streaming decoding leaves an incomplete final code point buffered. Only do
+  // that when truncating; an actual malformed file must keep its replacement text.
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(prefix, { stream: truncated });
+  return { text, bytes: Buffer.byteLength(text, "utf-8"), truncated };
 }
 
 /**
@@ -46,11 +99,9 @@ export function readFileVariable(path: string, varName: string): string {
     // Read only the bytes we need - prevents memory exhaustion from large files
     const fd = openSync(path, "r");
     try {
-      const buffer = Buffer.allocUnsafe(MAX_FILE_VAR_SIZE);
-      const bytesRead = readSync(fd, buffer, 0, MAX_FILE_VAR_SIZE, 0);
-      const truncatedBuffer = buffer.subarray(0, bytesRead);
-      // Decode, replacing any incomplete multi-byte sequences at the end
-      const content = truncatedBuffer.toString("utf-8").replace(/\uFFFD/g, "");
+      const buffer = Buffer.allocUnsafe(MAX_FILE_VAR_SIZE + 1);
+      const bytesRead = readSync(fd, buffer, 0, buffer.length, 0);
+      const { text: content } = truncateUtf8(buffer.subarray(0, bytesRead), MAX_FILE_VAR_SIZE);
       return content + `\n\n[File truncated to ${MAX_FILE_VAR_SIZE} bytes from ${stats.size} bytes]`;
     } finally {
       closeSync(fd);

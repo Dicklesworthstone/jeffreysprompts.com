@@ -12,6 +12,7 @@ import {
   parseVariables,
   readFileVariable,
   processVariableValue,
+  truncateUtf8,
   MAX_FILE_VAR_SIZE,
 } from "../../src/lib/variables";
 import type { PromptVariable } from "@jeffreysprompts/core/prompts/types";
@@ -111,6 +112,18 @@ describe("parseVariables", () => {
     const result = parseVariables(["--TITLE=My Great Project"]);
     expect(result).toEqual({ TITLE: "My Great Project" });
   });
+
+  it("preserves multiline values and stops at the option terminator", () => {
+    expect(parseVariables(["--TEXT=one\ntwo=three", "--", "--IGNORED=value"]))
+      .toEqual({ TEXT: "one\ntwo=three" });
+  });
+
+  it("keeps prototype-like names as ordinary own values", () => {
+    const variables = parseVariables(["--__proto__=literal", "--constructor=constructor-value"]);
+    expect(Object.hasOwn(variables, "__proto__")).toBe(true);
+    expect(variables.__proto__).toBe("literal");
+    expect(variables.constructor).toBe("constructor-value");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -175,6 +188,13 @@ describe("readFileVariable", () => {
     expect(result).toBe("small file");
   });
 
+  it("does not split UTF-8 or delete genuine replacement characters when truncating", () => {
+    const filePath = join(TEST_DIR, "unicode-boundary.txt");
+    const prefix = "�" + "a".repeat(MAX_FILE_VAR_SIZE - 5);
+    writeFileSync(filePath, prefix + "🚀end");
+    expect(readFileVariable(filePath, "FILE").split("\n\n[File truncated")[0]).toBe(prefix);
+  });
+
   it("includes variable name in error messages", () => {
     try {
       readFileVariable(join(TEST_DIR, "nope.txt"), "MY_FILE");
@@ -182,6 +202,13 @@ describe("readFileVariable", () => {
     } catch (e) {
       expect((e as Error).message).toContain("MY_FILE");
     }
+  });
+});
+
+describe("truncateUtf8", () => {
+  it("preserves complete code points within a byte budget", () => {
+    expect(truncateUtf8(Buffer.from("a🚀z"), 4)).toEqual({ text: "a", bytes: 1, truncated: true });
+    expect(truncateUtf8(Buffer.from("a🚀"), 5)).toEqual({ text: "a🚀", bytes: 5, truncated: false });
   });
 });
 
