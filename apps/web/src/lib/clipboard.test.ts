@@ -3,7 +3,7 @@
  * Exercises the Clipboard API path and the textarea fallback.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { copyToClipboard } from "./clipboard";
+import { copyToClipboard, copyTextPromiseToClipboard } from "./clipboard";
 
 describe("copyToClipboard", () => {
   let origClipboard: Clipboard;
@@ -15,6 +15,7 @@ describe("copyToClipboard", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     Object.defineProperty(navigator, "clipboard", {
       value: origClipboard,
@@ -173,5 +174,41 @@ describe("copyToClipboard", () => {
 
     expect(result.success).toBe(true);
     expect(writeText).toHaveBeenCalledWith(multiline);
+  });
+
+  it("starts asynchronous clipboard writes before export text resolves", async () => {
+    let resolveText!: (value: string) => void;
+    const text = new Promise<string>((resolve) => { resolveText = resolve; });
+    let writtenBlob!: Promise<Blob>;
+    vi.stubGlobal("ClipboardItem", class {
+      constructor(items: Record<string, Promise<Blob>>) { writtenBlob = items["text/plain"]; }
+    });
+    const write = vi.fn(async () => { await writtenBlob; });
+    Object.defineProperty(navigator, "clipboard", { value: { write }, configurable: true });
+
+    const operation = copyTextPromiseToClipboard(text);
+    expect(write).toHaveBeenCalledTimes(1);
+    resolveText("compiled café prompt");
+    expect((await operation).success).toBe(true);
+    expect(await (await writtenBlob).text()).toBe("compiled café prompt");
+  });
+
+  it("propagates export errors instead of copying a stale or empty value", async () => {
+    vi.stubGlobal("ClipboardItem", class {});
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", {
+      value: { write: vi.fn().mockRejectedValue(new Error("export failed")), writeText }, configurable: true,
+    });
+    await expect(copyTextPromiseToClipboard(Promise.reject(new Error("export unavailable"))))
+      .rejects.toThrow("export unavailable");
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("falls back to text copying when promise-backed clipboard writes are unsupported", async () => {
+    vi.stubGlobal("ClipboardItem", undefined);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    expect((await copyTextPromiseToClipboard(Promise.resolve("rendered prompt"))).success).toBe(true);
+    expect(writeText).toHaveBeenCalledWith("rendered prompt");
   });
 });

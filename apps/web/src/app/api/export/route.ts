@@ -4,7 +4,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
 import { generatePromptMarkdown, generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
-import { generateSkillMd, generateWorkflowSkillMd } from "@jeffreysprompts/core/export/skills";
+import { generateInstallOneLiner, generateSkillMd, generateWorkflowSkillMd } from "@jeffreysprompts/core/export/skills";
+import { renderPrompt, validatePromptVariables } from "@jeffreysprompts/core/template";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
@@ -12,7 +13,17 @@ import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 export const runtime = "nodejs";
 
 const MAX_IDS = 200;
-const MAX_WORKFLOW_BYTES = 256 * 1024;
+const MAX_EXPORT_BYTES = 256 * 1024;
+
+const promptExportSchema = z.object({
+  promptId: z.string().min(1).max(200),
+  format: z.enum(["md", "skill", "install"]),
+  variables: z.record(
+    z.string().min(1).max(100).regex(/^[A-Za-z0-9_]+$/),
+    z.string().max(200 * 1024)
+  ).default({}),
+  context: z.string().max(200 * 1024).default(""),
+}).strict();
 
 const workflowExportSchema = z.object({
   format: z.enum(["md", "skill"]),
@@ -30,7 +41,9 @@ const workflowExportSchema = z.object({
     ),
     whenToUse: z.array(z.string().max(1000)).max(20),
   }),
-});
+}).strict();
+
+const exportSchema = z.union([promptExportSchema, workflowExportSchema]);
 
 const exportRateLimiter = createRateLimiter({
   name: "export",
@@ -168,8 +181,8 @@ export async function GET(request: NextRequest) {
 
 
 /**
- * Export an ordered workflow as one document, preserving repeated prompts and
- * handoff notes. Custom draft content is never placed in URLs or shared caches.
+ * Export a compiled prompt or an ordered workflow as one document. Custom
+ * variables, context and draft content never enter URLs or shared caches.
  */
 export async function POST(request: NextRequest) {
   const rateLimit = await exportRateLimiter.check(getTrustedClientIp(request));
@@ -184,7 +197,7 @@ export async function POST(request: NextRequest) {
   const reader = request.body?.getReader();
   if (!reader) {
     return NextResponse.json(
-      { error: "bad_request", message: "A workflow export request is required" },
+      { error: "bad_request", message: "A prompt or workflow export request is required" },
       { status: 400 }
     );
   }
@@ -197,10 +210,10 @@ export async function POST(request: NextRequest) {
       const { value, done } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > MAX_WORKFLOW_BYTES) {
+      if (bytes > MAX_EXPORT_BYTES) {
         await reader.cancel();
         return NextResponse.json(
-          { error: "payload_too_large", message: "Workflow must be smaller than 256 KB" },
+          { error: "payload_too_large", message: "Export request must be smaller than 256 KB" },
           { status: 413 }
         );
       }
@@ -217,12 +230,55 @@ export async function POST(request: NextRequest) {
     reader.releaseLock();
   }
 
-  const parsed = workflowExportSchema.safeParse(input);
+  const parsed = exportSchema.safeParse(input);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "bad_request", message: "Provide a valid workflow and an md or skill format" },
+      { error: "bad_request", message: "Provide a valid prompt or workflow and export format" },
       { status: 400 }
     );
+  }
+
+  if ("promptId" in parsed.data) {
+    const { promptId, format, variables, context } = parsed.data;
+    const prompt = getPrompt(promptId);
+    if (!prompt) {
+      return NextResponse.json(
+        { error: "not_found", message: "Prompt not found" },
+        { status: 404 }
+      );
+    }
+
+    const validation = validatePromptVariables(prompt, variables);
+    if (validation.missing.length || validation.invalid.length) {
+      return NextResponse.json(
+        {
+          error: "invalid_variables",
+          message: "Complete the required fields and select valid options before exporting.",
+          ...validation,
+        },
+        { status: 400, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    let rendered = renderPrompt(prompt, variables);
+    if (context.trim()) rendered += `\n\n---\n\n**Context:**\n${context}`;
+    const compiled = { ...prompt, content: rendered };
+    const content = format === "install"
+      ? generateInstallOneLiner(compiled)
+      : format === "skill"
+        ? generateSkillMd(compiled)
+        : generatePromptMarkdown(compiled);
+    const safeId = safeIdForFilename(prompt.id);
+    const filename = format === "install" ? `${safeId}.sh`
+      : format === "skill" ? `${safeId}.SKILL.md` : `${safeId}.md`;
+    return new NextResponse(content, {
+      headers: {
+        "Content-Type": format === "install"
+          ? "text/x-shellscript; charset=utf-8" : "text/markdown; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${filename}"`,
+        "Cache-Control": "no-store",
+      },
+    });
   }
 
   const { workflow, format } = parsed.data;

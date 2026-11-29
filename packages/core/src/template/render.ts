@@ -16,11 +16,13 @@ function applyVariableDefaults(
       .map((v) => [v.name, String(v.default)])
   );
   
-  const merged = { ...defaults };
+  // Variable names are data, including names such as "constructor". Never
+  // resolve an unfilled placeholder through Object.prototype.
+  const merged: Record<string, string> = Object.assign(Object.create(null), defaults);
   for (const [k, v] of Object.entries(vars)) {
-    if (v !== undefined && v !== "") {
+    if (typeof v === "string" && v !== "") {
       merged[k] = v;
-    } else if (v === "" && defaults[k] === undefined) {
+    } else if (v === "" && !Object.hasOwn(defaults, k)) {
       merged[k] = v;
     }
   }
@@ -58,17 +60,42 @@ export function getMissingVariables(
   prompt: Prompt,
   vars: Record<string, string>
 ): string[] {
+  const values = applyVariableDefaults(prompt, vars);
   const required = (prompt.variables ?? [])
     .filter((v) => v.required)
     .map((v) => v.name);
 
   return required.filter((name) => {
-    const value = vars[name];
-    const hasValue = value !== undefined && value !== "";
-    const defaultValue = getDefaultValue(prompt, name);
-    const hasDefault = defaultValue !== undefined && defaultValue !== "";
-    return !hasValue && !hasDefault;
+    const value = values[name];
+    return value === undefined || value.trim() === "";
   });
+}
+
+/** Validate the same effective values used by previews and exported prompts. */
+export function validatePromptVariables(
+  prompt: Prompt,
+  vars: Record<string, string>
+): { missing: string[]; invalid: Array<{ name: string; message: string }> } {
+  const values = applyVariableDefaults(prompt, vars);
+  const invalid: Array<{ name: string; message: string }> = [];
+
+  for (const variable of prompt.variables ?? []) {
+    const value = values[variable.name];
+    if (
+      variable.type === "select" &&
+      variable.options?.length &&
+      value !== undefined &&
+      value !== "" &&
+      !variable.options.includes(value)
+    ) {
+      invalid.push({
+        name: variable.name,
+        message: `${variable.label}: choose one of ${variable.options.join(", ")}`,
+      });
+    }
+  }
+
+  return { missing: getMissingVariables(prompt, vars), invalid };
 }
 
 /**

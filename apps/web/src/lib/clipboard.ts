@@ -15,6 +15,27 @@ export interface CopyResult {
 }
 
 /**
+ * Start a clipboard write during the click gesture while export text is loading.
+ * Safari requires this promise-backed ClipboardItem instead of writeText after
+ * awaiting a network request. Export failures still propagate to the caller.
+ */
+export async function copyTextPromiseToClipboard(text: Promise<string>): Promise<CopyResult> {
+  if (typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function") {
+    const blob = text.then((value) => new Blob([value], { type: "text/plain" }));
+    // Some older implementations reject the item before consuming its promise.
+    // The original text promise is awaited below, so export errors still surface.
+    void blob.catch(() => {});
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+      return { success: true };
+    } catch {
+      // Continue through the existing browser fallback if the write was denied.
+    }
+  }
+  return copyToClipboard(await text);
+}
+
+/**
  * Copy text to clipboard with iOS Safari fallback
  *
  * @param text - The text to copy to clipboard

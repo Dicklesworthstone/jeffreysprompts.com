@@ -51,12 +51,14 @@ import { useLocalStorage } from "@/hooks/useLocalStorage";
 import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 import { trackHistoryView } from "@/lib/history/client";
-import { copyToClipboard } from "@/lib/clipboard";
+import { copyToClipboard, copyTextPromiseToClipboard } from "@/lib/clipboard";
+import { exportPrompt } from "@/lib/prompt-export";
 import {
   renderPrompt,
   extractVariables,
   formatVariableName,
   getVariablePlaceholder,
+  validatePromptVariables,
 } from "@jeffreysprompts/core/template";
 import type { Prompt, PromptVariable } from "@jeffreysprompts/core/prompts/types";
 import { RatingButton, RatingDisplay } from "@/components/ratings";
@@ -79,6 +81,7 @@ export function PromptDetailModal({
   const isMobile = useIsMobile();
   const { success, error } = useToast();
   const [copied, setCopied] = useState(false);
+  const [installing, setInstalling] = useState(false);
   const [context, setContext] = useState("");
   const copiedResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prefersReducedMotion = useReducedMotion();
@@ -122,19 +125,26 @@ export function PromptDetailModal({
   const renderedContent = useMemo(() => {
     if (!prompt) return "";
     
-    // Inject placeholders for dynamic variables that are usually provided by the environment
-    const dynamicDefaults = {
-      CWD: "(your-current-directory)",
-      PROJECT_NAME: "(your-project-name)",
-      GIT_BRANCH: "(your-git-branch)",
-    };
-
-    let content = renderPrompt(prompt, { ...dynamicDefaults, ...variableValues });
+    let content = renderPrompt(prompt, variableValues);
     if (context.trim()) {
       content += `\n\n---\n\n**Context:**\n${context}`;
     }
     return content;
   }, [prompt, variableValues, context]);
+
+  const validateDraft = useCallback(() => {
+    if (!prompt) return false;
+    const { missing, invalid } = validatePromptVariables(prompt, variableValues);
+    if (!missing.length && !invalid.length) return true;
+    const labels = missing.map((name) =>
+      prompt.variables?.find((variable) => variable.name === name)?.label ?? name
+    );
+    error("Complete the prompt", [
+      labels.length ? `Required: ${labels.join(", ")}.` : "",
+      ...invalid.map((issue) => issue.message),
+    ].filter(Boolean).join(" "));
+    return false;
+  }, [prompt, variableValues, error]);
 
   // Update a single variable value
   const updateVariable = useCallback(
@@ -154,6 +164,7 @@ export function PromptDetailModal({
 
   // Copy to clipboard
   const handleCopy = useCallback(async () => {
+    if (!validateDraft()) return;
     const result = await copyToClipboard(renderedContent);
 
     if (result.success) {
@@ -179,19 +190,16 @@ export function PromptDetailModal({
     } else {
       error("Failed to copy", "Please try again");
     }
-  }, [renderedContent, prompt, success, error]);
+  }, [renderedContent, prompt, success, error, validateDraft]);
 
   // Generate install command and copy
   const handleInstall = useCallback(async () => {
-    if (!prompt) return;
+    if (!prompt || installing || !validateDraft()) return;
+    setInstalling(true);
     try {
-      const baseUrl = typeof window !== "undefined"
-        ? window.location.origin
-        : "https://jeffreysprompts.com";
-      const params = new URLSearchParams({ ids: prompt.id });
-      const url = `${baseUrl}/install.sh?${params.toString()}`;
-      const command = `curl -fsSL "${url}" | bash`;
-      const result = await copyToClipboard(command);
+      const result = await copyTextPromiseToClipboard(
+        exportPrompt(prompt.id, "install", variableValues, context)
+      );
 
       if (result.success) {
         success("Install command copied", `Paste in terminal to install "${prompt.title}"`);
@@ -199,14 +207,16 @@ export function PromptDetailModal({
       } else {
         error("Failed to copy", "Please try again");
       }
-    } catch {
-      error("Failed to copy", "Please try again");
+    } catch (cause) {
+      error("Install export failed", cause instanceof Error ? cause.message : "Please try again");
+    } finally {
+      setInstalling(false);
     }
-  }, [prompt, success, error]);
+  }, [prompt, variableValues, context, installing, validateDraft, success, error]);
 
   // Download as markdown
   const handleDownload = useCallback(() => {
-    if (!prompt) return;
+    if (!prompt || !validateDraft()) return;
 
     const blob = new Blob([renderedContent], { type: "text/markdown" });
     const url = URL.createObjectURL(blob);
@@ -226,7 +236,7 @@ export function PromptDetailModal({
     }
     success("Downloaded", `${prompt.id}.md`);
     trackEvent("export", { id: prompt.id, format: "md", source: "modal" });
-  }, [prompt, renderedContent, success]);
+  }, [prompt, renderedContent, success, validateDraft]);
 
   useEffect(() => {
     if (open && prompt) {
@@ -327,7 +337,7 @@ export function PromptDetailModal({
                     id={`var-${variable.name}`}
                     value={variableValues[variable.name] ?? variable.default ?? ""}
                     onChange={(e) => updateVariable(variable.name, e.target.value)}
-                    placeholder={getVariablePlaceholder(variable.name, variable.type)}
+                    placeholder={variable.default ?? getVariablePlaceholder(variable.name, variable.type)}
                     className="h-24 bg-white dark:bg-neutral-950/50 border-neutral-200 dark:border-neutral-800 focus:ring-indigo-500/30"
                   />
                 ) : variable.type === "select" && variable.options?.length ? (
@@ -351,7 +361,7 @@ export function PromptDetailModal({
                     id={`var-${variable.name}`}
                     value={variableValues[variable.name] ?? variable.default ?? ""}
                     onChange={(e) => updateVariable(variable.name, e.target.value)}
-                    placeholder={getVariablePlaceholder(variable.name, variable.type)}
+                    placeholder={variable.default ?? getVariablePlaceholder(variable.name, variable.type)}
                     className="h-11 bg-white dark:bg-neutral-950/50 border-neutral-200 dark:border-neutral-800 focus:ring-indigo-500/30"
                   />
                 )}
@@ -509,6 +519,7 @@ export function PromptDetailModal({
             <Button
               variant="outline"
               onClick={handleInstall}
+              disabled={installing}
               className="h-12 font-bold rounded-xl flex-1 border-2"
             >
               <Terminal className="w-4 h-4 mr-2" />

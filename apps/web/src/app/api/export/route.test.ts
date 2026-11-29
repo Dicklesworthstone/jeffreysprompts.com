@@ -3,11 +3,12 @@
  * @module api/export/route.test
  */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import JSZip from "jszip";
 import { GET, POST } from "./route";
 import * as promptRegistry from "@jeffreysprompts/core/prompts/registry";
+import { spawnSync } from "node:child_process";
 
 vi.mock("@/lib/rate-limit", () => ({
   createRateLimiter: () => ({
@@ -264,6 +265,90 @@ describe("POST /api/export workflows", () => {
     const res = await POST(exportRequest({
       workflow: { ...workflow, description: "é".repeat(140000) },
       format: "skill",
+    }));
+    expect(res.status).toBe(413);
+  });
+});
+
+describe("POST /api/export compiled prompts", () => {
+  beforeEach(() => {
+    const originalGetPrompt = promptRegistry.getPrompt;
+    const base = originalGetPrompt("idea-wizard")!;
+    vi.spyOn(promptRegistry, "getPrompt").mockImplementation((id) => id === "compiled-prompt"
+      ? {
+        ...base,
+        id,
+        content: "Review {{APP}} for {{ENV}}.",
+        variables: [
+          { name: "APP", label: "Application", type: "text", required: true },
+          { name: "ENV", label: "Environment", type: "select", options: ["staging", "production"], default: "staging" },
+        ],
+      }
+      : originalGetPrompt(id));
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  function exportRequest(body: unknown) {
+    return new NextRequest("http://localhost/api/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  it.each(["md", "skill", "install"])("preserves filled variables and private context in %s exports", async (format) => {
+    const context = "Customer-specific details: café 🚀";
+    const res = await POST(exportRequest({
+      promptId: "compiled-prompt", format, variables: { APP: "Demo", ENV: "" }, context,
+    }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const content = await res.text();
+    expect(content).toContain("Review Demo for staging.");
+    expect(content).toContain(`**Context:**\n${context}`);
+    expect(content).not.toContain("{{APP}}");
+    expect(content).not.toContain("{{ENV}}");
+  });
+
+  it("rejects incomplete required values and invalid select choices", async () => {
+    const res = await POST(exportRequest({
+      promptId: "compiled-prompt", format: "skill", variables: { APP: "  ", ENV: "invalid" },
+    }));
+    expect(res.status).toBe(400);
+    const data = await res.json();
+    expect(data.error).toBe("invalid_variables");
+    expect(data.missing).toEqual(["APP"]);
+    expect(data.invalid[0].name).toBe("ENV");
+  });
+
+  it("quotes shell input and avoids heredoc collisions in install exports", async () => {
+    const context = "$(printf unexpected)\n`printf unexpected`\n$HOME\nJFP_SKILL\nJFP_SKILL_1\n\"quoted\"";
+    const res = await POST(exportRequest({
+      promptId: "compiled-prompt", format: "install", variables: { APP: "Demo" }, context,
+    }));
+    expect(res.status).toBe(200);
+    const script = await res.text();
+    expect(script).toContain("<< 'JFP_SKILL_2'");
+    expect(script).toContain(context);
+    const parsed = spawnSync("bash", ["-n"], { input: script, encoding: "utf8" });
+    expect(parsed.status, parsed.stderr).toBe(0);
+  });
+
+  it("rejects malformed variables, unsupported formats and missing prompts", async () => {
+    for (const body of [
+      { promptId: "compiled-prompt", format: "skill", variables: { APP: 12 } },
+      { promptId: "compiled-prompt", format: "skill", variables: ["Demo"] },
+      { promptId: "compiled-prompt", format: "html" },
+    ]) {
+      expect((await POST(exportRequest(body))).status).toBe(400);
+    }
+    expect((await POST(exportRequest({ promptId: "missing", format: "skill" }))).status).toBe(404);
+  });
+
+  it("bounds prompt export bytes before parsing Unicode context", async () => {
+    const res = await POST(exportRequest({
+      promptId: "compiled-prompt", format: "skill", variables: { APP: "Demo" }, context: "🚀".repeat(70000),
     }));
     expect(res.status).toBe(413);
   });

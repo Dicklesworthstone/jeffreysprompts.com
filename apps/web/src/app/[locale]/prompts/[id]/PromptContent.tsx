@@ -31,6 +31,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/components/ui/toast";
 import { ReportDialog } from "@/components/reporting/ReportDialog";
@@ -47,8 +48,10 @@ import {
   extractVariables,
   formatVariableName,
   getVariablePlaceholder,
+  validatePromptVariables,
 } from "@jeffreysprompts/core/template";
-import { copyToClipboard } from "@/lib/clipboard";
+import { copyToClipboard, copyTextPromiseToClipboard } from "@/lib/clipboard";
+import { exportPrompt } from "@/lib/prompt-export";
 import { localizeHref } from "@/i18n/config";
 import type { Prompt, PromptVariable } from "@jeffreysprompts/core/prompts/types";
 
@@ -76,6 +79,7 @@ export function PromptContent({ prompt }: PromptContentProps) {
   const locale = useLocale();
   const { success, error } = useToast();
   const [copied, setCopied] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [context, setContext] = useState("");
   const [ratingSummary, setRatingSummary] = useState<RatingSummary | null>(null);
   const [userRating, setUserRating] = useState<RatingValue | null>(null);
@@ -115,6 +119,19 @@ export function PromptContent({ prompt }: PromptContentProps) {
     }
     return content;
   }, [prompt, variableValues, context]);
+
+  const validateDraft = useCallback(() => {
+    const { missing, invalid } = validatePromptVariables(prompt, variableValues);
+    if (!missing.length && !invalid.length) return true;
+    const labels = missing.map((name) =>
+      prompt.variables?.find((variable) => variable.name === name)?.label ?? name
+    );
+    error("Complete the prompt", [
+      labels.length ? `Required: ${labels.join(", ")}.` : "",
+      ...invalid.map((issue) => issue.message),
+    ].filter(Boolean).join(" "));
+    return false;
+  }, [prompt, variableValues, error]);
 
   useEffect(() => {
     trackEvent("prompt_view", { id: prompt.id, source: "prompt_page" });
@@ -175,7 +192,8 @@ export function PromptContent({ prompt }: PromptContentProps) {
 
     const loadExistingShare = async () => {
       try {
-        const response = await fetch("/api/share/mine", {
+        const params = new URLSearchParams({ contentType: "prompt", contentId: prompt.id, limit: "100" });
+        const response = await fetch(`/api/share/mine?${params}`, {
           cache: "no-store",
           signal: controller.signal,
         });
@@ -229,6 +247,7 @@ export function PromptContent({ prompt }: PromptContentProps) {
   }, []);
 
   const handleCopy = useCallback(async () => {
+    if (!validateDraft()) return;
     try {
       const result = await copyToClipboard(renderedContent);
       if (result.success) {
@@ -248,36 +267,34 @@ export function PromptContent({ prompt }: PromptContentProps) {
     } catch {
       error("Failed to copy to clipboard");
     }
-  }, [renderedContent, prompt.id, success, error]);
+  }, [renderedContent, prompt.id, success, error, validateDraft]);
 
   const handleInstall = useCallback(async () => {
-    const baseUrl = typeof window !== "undefined"
-      ? window.location.origin
-      : "https://jeffreysprompts.com";
-    const params = new URLSearchParams({ ids: prompt.id });
-    const url = `${baseUrl}/install.sh?${params.toString()}`;
-    const command = `curl -fsSL "${url}" | bash`;
+    if (exporting || !validateDraft()) return;
+    setExporting(true);
     try {
-      const result = await copyToClipboard(command);
+      const result = await copyTextPromiseToClipboard(
+        exportPrompt(prompt.id, "install", variableValues, context)
+      );
       if (result.success) {
         success("Install command copied - paste in terminal");
         trackEvent("skill_install", { id: prompt.id, source: "prompt_page" });
       } else {
         error("Failed to copy install command");
       }
-    } catch {
-      error("Failed to copy install command");
+    } catch (cause) {
+      error("Install export failed", cause instanceof Error ? cause.message : "Please try again");
+    } finally {
+      setExporting(false);
     }
-  }, [prompt.id, success, error]);
+  }, [prompt.id, variableValues, context, exporting, validateDraft, success, error]);
 
   const handleDownload = useCallback(async () => {
+    if (exporting || !validateDraft()) return;
+    setExporting(true);
     try {
-      const response = await fetch(`/api/skills/${encodeURIComponent(prompt.id)}`);
-      if (!response.ok) {
-        error("Download failed", "Could not fetch SKILL.md");
-        return;
-      }
-      const blob = await response.blob();
+      const content = await exportPrompt(prompt.id, "skill", variableValues, context);
+      const blob = new Blob([content], { type: "text/markdown; charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -290,14 +307,16 @@ export function PromptContent({ prompt }: PromptContentProps) {
         if (a.parentNode) {
           a.parentNode.removeChild(a);
         }
-        URL.revokeObjectURL(url);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
       success("Downloaded SKILL.md");
       trackEvent("export", { id: prompt.id, format: "skill" });
-    } catch {
-      error("Download failed", "Please try again");
+    } catch (cause) {
+      error("Download failed", cause instanceof Error ? cause.message : "Please try again");
+    } finally {
+      setExporting(false);
     }
-  }, [prompt.id, success, error]);
+  }, [prompt.id, variableValues, context, exporting, validateDraft, success, error]);
 
   const updateVariable = useCallback(
     (name: string, value: string) => {
@@ -450,22 +469,36 @@ export function PromptContent({ prompt }: PromptContentProps) {
                 {variable.type === "multiline" ? (
                   <Textarea
                     id={variable.name}
-                    value={variableValues[variable.name] ?? ""}
+                    value={variableValues[variable.name] ?? variable.default ?? ""}
                     onChange={(e) =>
                       updateVariable(variable.name, e.target.value)
                     }
-                    placeholder={getVariablePlaceholder(variable.name, variable.type)}
+                    placeholder={variable.default ?? getVariablePlaceholder(variable.name, variable.type)}
                     rows={3}
                   />
+                ) : variable.type === "select" && variable.options?.length ? (
+                  <Select
+                    value={variableValues[variable.name] ?? variable.default ?? ""}
+                    onValueChange={(value) => updateVariable(variable.name, value)}
+                  >
+                    <SelectTrigger id={variable.name}>
+                      <SelectValue placeholder="Select an option" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {variable.options.map((option) => (
+                        <SelectItem key={option} value={option}>{option}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 ) : (
                   <Input
                     id={variable.name}
                     type="text"
-                    value={variableValues[variable.name] ?? ""}
+                    value={variableValues[variable.name] ?? variable.default ?? ""}
                     onChange={(e) =>
                       updateVariable(variable.name, e.target.value)
                     }
-                    placeholder={getVariablePlaceholder(variable.name, variable.type)}
+                    placeholder={variable.default ?? getVariablePlaceholder(variable.name, variable.type)}
                   />
                 )}
               </div>
@@ -511,6 +544,7 @@ export function PromptContent({ prompt }: PromptContentProps) {
               variant="outline"
               size="sm"
               onClick={handleInstall}
+              disabled={exporting}
               className="gap-2"
             >
               <Terminal className="h-4 w-4" />
@@ -520,6 +554,7 @@ export function PromptContent({ prompt }: PromptContentProps) {
               variant="outline"
               size="sm"
               onClick={handleDownload}
+              disabled={exporting}
               className="gap-2"
             >
               <Download className="h-4 w-4" />

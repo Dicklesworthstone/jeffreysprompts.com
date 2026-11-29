@@ -10,6 +10,7 @@ import {
   extractVariables,
   getMissingVariables,
   getDefaultValue,
+  validatePromptVariables,
 } from "../../src/template/render";
 import {
   getDynamicDefaults,
@@ -113,6 +114,21 @@ describe("renderPrompt", () => {
     const result = renderPrompt(prompt, { X: "hello" });
     expect(result).toBe("hello and hello again");
   });
+
+  it("never substitutes inherited object properties", () => {
+    const prompt = makePrompt("{{constructor}} {{toString}} {{__proto__}}");
+    expect(renderPrompt(prompt)).toBe(prompt.content);
+    expect(renderPrompt(prompt, JSON.parse('{"__proto__":"literal","constructor":"value"}')))
+      .toBe("value {{toString}} literal");
+  });
+
+  it("uses authored defaults when a field is left empty", () => {
+    const prompt = makePrompt("{{NAME}}", [
+      { name: "NAME", label: "Name", type: "text", default: "Default", required: true },
+    ]);
+    expect(renderPrompt(prompt, { NAME: "" })).toBe("Default");
+    expect(getMissingVariables(prompt, { NAME: "" })).toEqual([]);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -214,6 +230,37 @@ describe("getMissingVariables", () => {
   it("returns empty for prompts with no variables", () => {
     const prompt = makePrompt("No variables");
     expect(getMissingVariables(prompt, {})).toEqual([]);
+  });
+
+  it("requires meaningful values and does not accept inherited properties", () => {
+    const prompt = makePrompt("{{NAME}} {{constructor}}", [
+      { name: "NAME", label: "Name", type: "text", required: true, default: "Default" },
+      { name: "constructor", label: "Constructor", type: "text", required: true },
+    ]);
+    expect(getMissingVariables(prompt, { NAME: " \n\t" })).toEqual(["NAME", "constructor"]);
+  });
+});
+
+describe("validatePromptVariables", () => {
+  const prompt = makePrompt("Deploy {{APP}} to {{ENV}}", [
+    { name: "APP", label: "Application", type: "text", required: true },
+    { name: "ENV", label: "Environment", type: "select", options: ["staging", "production"], default: "staging" },
+  ]);
+
+  it("reports missing required fields and invalid select choices together", () => {
+    const result = validatePromptVariables(prompt, { ENV: "prod" });
+    expect(result.missing).toEqual(["APP"]);
+    expect(result.invalid).toEqual([
+      { name: "ENV", message: "Environment: choose one of staging, production" },
+    ]);
+  });
+
+  it("validates defaults and explicit options using the rendered values", () => {
+    expect(validatePromptVariables(prompt, { APP: "Demo", ENV: "" }))
+      .toEqual({ missing: [], invalid: [] });
+    expect(renderPrompt(prompt, { APP: "Demo", ENV: "" })).toBe("Deploy Demo to staging");
+    expect(validatePromptVariables(prompt, { APP: "Demo", ENV: "production" }))
+      .toEqual({ missing: [], invalid: [] });
   });
 });
 

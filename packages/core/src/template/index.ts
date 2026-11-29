@@ -8,6 +8,7 @@ export {
   renderPrompt,
   extractVariables,
   getMissingVariables,
+  validatePromptVariables,
   getDefaultValue,
 } from "./render";
 

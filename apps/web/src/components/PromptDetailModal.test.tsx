@@ -4,7 +4,7 @@
  * Verifies rendering, copy, download, close behavior, variable extraction,
  * and context appending.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { PromptDetailModal } from "./PromptDetailModal";
@@ -33,14 +33,6 @@ vi.mock("@/hooks/useIsMobile", () => ({
   useIsMobile: () => false,
 }));
 
-// Simpler useLocalStorage mock using module-level state
-let localStorageState: Record<string, string> = {};
-vi.mock("@/hooks/useLocalStorage", () => ({
-  useLocalStorage: (_key: string, initial: unknown) => {
-    return [initial, vi.fn()];
-  },
-}));
-
 vi.mock("@/lib/analytics", () => ({
   trackEvent: vi.fn(),
 }));
@@ -52,6 +44,7 @@ vi.mock("@/lib/history/client", () => ({
 const mockCopyToClipboard = vi.fn().mockResolvedValue({ success: true });
 vi.mock("@/lib/clipboard", () => ({
   copyToClipboard: (...args: unknown[]) => mockCopyToClipboard(...args),
+  copyTextPromiseToClipboard: async (text: Promise<string>) => mockCopyToClipboard(await text),
 }));
 
 vi.mock("@/components/ratings", () => ({
@@ -67,10 +60,11 @@ vi.mock("@/components/CostBadge", () => ({
   CostBadge: ({ tokens }: { tokens: number }) => <span data-testid="cost-badge">{tokens} tokens cost</span>,
 }));
 
+const mockError = vi.fn();
 vi.mock("@/components/ui/toast", () => ({
   useToast: () => ({
     success: vi.fn(),
-    error: vi.fn(),
+    error: (...args: unknown[]) => mockError(...args),
   }),
 }));
 
@@ -116,8 +110,10 @@ const promptWithVars: Prompt = {
 describe("PromptDetailModal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    localStorageState = {};
+    window.localStorage.clear();
   });
+
+  afterEach(() => vi.restoreAllMocks());
 
   it("returns null when prompt is null", () => {
     const { container } = render(
@@ -223,12 +219,15 @@ describe("PromptDetailModal", () => {
       expect(mockCopyToClipboard).toHaveBeenCalledTimes(1);
     });
 
-    // Verify it copied the rendered content (with dynamic defaults injected)
+    // Optional unfilled variables remain visible instead of invented values.
     const copiedText = mockCopyToClipboard.mock.calls[0][0] as string;
-    expect(copiedText).toContain("Run all tests");
+    expect(copiedText).toBe(basePrompt.content);
   });
 
   it("copies install command when terminal install clicked", async () => {
+    const script = "mkdir -p skill && cat > skill/SKILL.md << 'END'\nRendered prompt\nEND";
+    const fetchExport = vi.fn().mockResolvedValue(new Response(script));
+    globalThis.fetch = fetchExport;
     render(
       <PromptDetailModal prompt={basePrompt} open={true} onClose={vi.fn()} />
     );
@@ -241,8 +240,69 @@ describe("PromptDetailModal", () => {
     });
 
     const copiedText = mockCopyToClipboard.mock.calls[0][0] as string;
-    expect(copiedText).toContain("curl -fsSL");
-    expect(copiedText).toContain("test-prompt");
+    expect(copiedText).toBe(script);
+    expect(fetchExport).toHaveBeenCalledWith("/api/export", expect.objectContaining({
+      method: "POST",
+      cache: "no-store",
+      body: JSON.stringify({ promptId: "test-prompt", format: "install", variables: {}, context: "" }),
+    }));
+  });
+
+  it("uses authored defaults in both inputs and preview", () => {
+    const prompt = {
+      ...basePrompt,
+      variables: [{ name: "PROJECT_NAME", label: "Project", type: "text" as const, default: "Authored default" }],
+    };
+    render(<PromptDetailModal prompt={prompt} open={true} onClose={vi.fn()} />);
+    expect(screen.getByLabelText("Project")).toHaveValue("Authored default");
+    expect(screen.getByText("Run all tests in Authored default with coverage enabled.")).toBeInTheDocument();
+  });
+
+  it("validates required fields before copy, install or download", () => {
+    render(<PromptDetailModal prompt={promptWithVars} open={true} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy Final Prompt" }));
+    fireEvent.click(screen.getByRole("button", { name: "Terminal Install" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save .md File" }));
+    expect(mockCopyToClipboard).not.toHaveBeenCalled();
+    expect(mockError).toHaveBeenCalledTimes(3);
+    expect(mockError).toHaveBeenCalledWith("Complete the prompt", expect.stringContaining("Application Name"));
+  });
+
+  it("keeps filled variables and context in copy, download and install", async () => {
+    const user = userEvent.setup();
+    const script = "compiled install command";
+    const fetchExport = vi.fn().mockResolvedValue(new Response(script));
+    globalThis.fetch = fetchExport;
+    const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:prompt");
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<PromptDetailModal prompt={promptWithVars} open={true} onClose={vi.fn()} />);
+    await user.type(screen.getByLabelText(/Application Name/), "Demo");
+    await user.type(screen.getByLabelText(/Additional Context/), "Private project context");
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy Final Prompt" }));
+    await waitFor(() => expect(mockCopyToClipboard).toHaveBeenCalled());
+    const preview = mockCopyToClipboard.mock.calls[0][0] as string;
+    expect(preview).toContain("Deploy Demo");
+    expect(preview).toContain("**Context:**\nPrivate project context");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save .md File" }));
+    const download = createUrl.mock.calls[0][0] as Blob;
+    expect(await download.text()).toBe(preview);
+
+    fireEvent.click(screen.getByRole("button", { name: "Terminal Install" }));
+    await waitFor(() => expect(mockCopyToClipboard).toHaveBeenCalledWith(script));
+    const body = JSON.parse(fetchExport.mock.calls[0][1].body);
+    expect(body.variables.APP_NAME).toBe("Demo");
+    expect(body.context).toBe("Private project context");
+  });
+
+  it("reports export errors without copying an unrendered fallback", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ message: "Export unavailable" }), { status: 503 }));
+    render(<PromptDetailModal prompt={basePrompt} open={true} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Terminal Install" }));
+    await waitFor(() => expect(mockError).toHaveBeenCalledWith("Install export failed", "Export unavailable"));
+    expect(mockCopyToClipboard).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Terminal Install" })).toBeEnabled();
   });
 
   it("when to use and tips sections render when present", () => {
