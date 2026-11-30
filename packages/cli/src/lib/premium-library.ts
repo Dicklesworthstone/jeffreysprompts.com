@@ -75,9 +75,7 @@ async function readPages(client: ApiClient, endpoint: string, key: "prompts" | "
 
 function normalizeLibraryPrompt(value: unknown): SyncedPrompt {
   if (!isRecord(value)) invalid("Library contains an invalid prompt.");
-  // Premium prompt template metadata is nested; preserve it for offline rendering.
-  const metadata = isRecord(value.metadata) ? value.metadata : {};
-  const prompt = normalizeSyncedPrompt({ ...metadata, ...value });
+  const prompt = normalizeSyncedPrompt(value);
   if (!prompt || !prompt.sources) {
     invalid("Library prompt content or source membership is invalid. Update the server and retry.");
   }
@@ -141,9 +139,8 @@ export async function loadPremiumLibrary(options: {
     const content = detail ?? existing ?? publicById.get(id);
     if (!content) invalid(`Saved prompt ${id} is not in the public catalog. Run 'jfp refresh' and retry.`);
     const sources: LibrarySource[] = [...(existing?.sources ?? []), "saved"];
-    const metadata = "metadata" in content && isRecord(content.metadata) ? content.metadata : {};
     const prompt = normalizeSyncedPrompt({
-      ...metadata, ...content, id, saved_at: entry.savedAt, sources,
+      ...content, id, saved_at: entry.savedAt, sources,
     });
     if (!prompt) invalid(`Saved prompt ${id} has invalid or missing content.`);
     byId.set(id, prompt);

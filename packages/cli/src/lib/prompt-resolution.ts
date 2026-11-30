@@ -1,15 +1,8 @@
-import {
-  PromptChangeSchema,
-  PromptDifficultySchema,
-  PromptVariableSchema,
-  type Prompt,
-  type PromptChange,
-  type PromptVariable,
-} from "@jeffreysprompts/core/prompts";
+import type { Prompt } from "@jeffreysprompts/core/prompts";
 import type { LoadedRegistry } from "./registry-loader";
 import { ApiClient, isAuthError, isNotFoundError } from "./api-client";
 import { loadCredentials } from "./credentials";
-import { getLibraryAccount, getOfflinePromptAsPrompt, normalizePromptCategory } from "./offline";
+import { getLibraryAccount, getOfflinePromptAsPrompt, normalizeSyncedPrompt, toOfflineLibraryPrompt } from "./offline";
 import { loadRegistry } from "./registry-loader";
 
 type PromptSource = "local" | "offline" | "api";
@@ -33,124 +26,13 @@ interface ResolvedPrompt {
   message?: string;
 }
 
-interface PromptPayload {
-  id: string;
-  title?: string;
-  description?: string;
-  content?: string;
-  category?: string;
-  tags?: string[];
-  author?: string;
-  twitter?: string;
-  version?: string;
-  featured?: boolean;
-  difficulty?: string;
-  estimatedTokens?: number;
-  estimated_tokens?: number;
-  created?: string;
-  created_at?: string;
-  saved_at?: string;
-  updatedAt?: string;
-  updated_at?: string;
-  variables?: unknown;
-  whenToUse?: string[];
-  when_to_use?: string[];
-  tips?: string[];
-  examples?: string[];
-  changelog?: unknown;
-}
-
-function readStringArray(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const strings = value.filter((item): item is string => typeof item === "string");
-  return strings.length > 0 ? strings : [];
-}
-
-function readVariables(value: unknown): PromptVariable[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-
-  const variables: PromptVariable[] = [];
-  for (const item of value) {
-    const result = PromptVariableSchema.safeParse(item);
-    if (result.success) {
-      variables.push(result.data);
-    }
-  }
-
-  return variables.length > 0 ? variables : undefined;
-}
-
-function readChangelog(value: unknown): PromptChange[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-
-  const changelog: PromptChange[] = [];
-  for (const item of value) {
-    const result = PromptChangeSchema.safeParse(item);
-    if (result.success) {
-      changelog.push(result.data);
-    }
-  }
-
-  return changelog.length > 0 ? changelog : undefined;
-}
-
-function readDifficulty(value: unknown): Prompt["difficulty"] | undefined {
-  const result = PromptDifficultySchema.safeParse(value);
-  return result.success ? result.data : undefined;
-}
-
-function toIsoDate(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value.split("T")[0] : undefined;
-}
-
-function extractPromptPayload(payload: unknown): PromptPayload | null {
-  if (!payload || typeof payload !== "object") return null;
+function readDetail(payload: unknown): Record<string, unknown> | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
   const data = payload as Record<string, unknown>;
-  if (typeof data.prompt === "object" && data.prompt !== null) {
-    return data.prompt as PromptPayload;
-  }
-  if (typeof data.id === "string") {
-    return data as unknown as PromptPayload;
-  }
-  return null;
-}
-
-function buildPromptFromPayload(payload: PromptPayload): Prompt | null {
-  if (!payload.content || typeof payload.content !== "string") return null;
-
-  const rawCreated =
-    payload.created ||
-    payload.created_at ||
-    payload.saved_at ||
-    payload.updated_at ||
-    new Date().toISOString();
-
-  return {
-    id: payload.id,
-    title: payload.title ?? payload.id,
-    description: payload.description ?? "",
-    content: payload.content,
-    category: normalizePromptCategory(payload.category),
-    tags: readStringArray(payload.tags) ?? [],
-    author: payload.author ?? "",
-    twitter: payload.twitter,
-    version: payload.version ?? "1.0.0",
-    created: rawCreated.split("T")[0],
-    updatedAt: toIsoDate(payload.updatedAt ?? payload.updated_at),
-    featured: typeof payload.featured === "boolean" ? payload.featured : undefined,
-    difficulty: readDifficulty(payload.difficulty),
-    estimatedTokens:
-      typeof payload.estimatedTokens === "number"
-        ? payload.estimatedTokens
-        : typeof payload.estimated_tokens === "number"
-          ? payload.estimated_tokens
-          : undefined,
-    variables: readVariables(payload.variables),
-    whenToUse: readStringArray(payload.whenToUse) ?? readStringArray(payload.when_to_use),
-    tips: readStringArray(payload.tips),
-    examples: readStringArray(payload.examples),
-    changelog: readChangelog(payload.changelog),
-  };
+  if (!("prompt" in data)) return data;
+  return data.prompt && typeof data.prompt === "object" && !Array.isArray(data.prompt)
+    ? data.prompt as Record<string, unknown>
+    : null;
 }
 
 function isPremiumError(response: { status: number; error?: string }): boolean {
@@ -213,21 +95,23 @@ export async function resolvePromptById(
     };
   }
 
-  const payload = extractPromptPayload(response.data);
-  if (!payload) {
-    return {
-      error: "invalid_response",
-      message: "Prompt response payload is invalid.",
-    };
+  const detail = readDetail(response.data);
+  if (!detail || detail.id !== promptId) {
+    return { error: "invalid_response", message: "The server did not return the requested prompt." };
   }
-
-  const prompt = buildPromptFromPayload(payload);
+  if (typeof detail.content !== "string" || !detail.content.trim()) {
+    return { error: "prompt_content_missing", message: "Prompt content is unavailable." };
+  }
+  const prompt = normalizeSyncedPrompt({
+    ...detail,
+    title: detail.title ?? promptId,
+    // Older detail endpoints do not supply a timestamp. Listing/sync still
+    // require the server's timestamps to validate complete downloads.
+    saved_at: detail.saved_at ?? detail.updatedAt ?? detail.updated_at ?? detail.createdAt
+      ?? detail.created_at ?? detail.created ?? new Date().toISOString(),
+  });
   if (!prompt) {
-    return {
-      error: "prompt_content_missing",
-      message: "Prompt content is unavailable.",
-    };
+    return { error: "invalid_response", message: "The server returned invalid prompt metadata or template definitions." };
   }
-
-  return { prompt, source: "api" };
+  return { prompt: toOfflineLibraryPrompt(prompt), source: "api" };
 }

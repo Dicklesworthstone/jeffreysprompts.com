@@ -50,6 +50,7 @@ function fixture() {
       bookmark("saved-private", savedDetail("saved-private")),
     ],
     expectedToken: "integration-token",
+    detail: undefined as Record<string, unknown> | undefined,
     requests: [] as { path: string; method: string; page: number; body?: unknown }[],
     savedPage: undefined as undefined | ((page: number) => Response),
     saveStatus: 201,
@@ -66,6 +67,9 @@ function fixture() {
       state.requests.push(entry);
       if (request.headers.get("authorization") !== `Bearer ${state.expectedToken}`) {
         return Response.json({ error: "Missing token" }, { status: 401 });
+      }
+      if (state.detail && url.pathname === "/api/cli/prompts/live-template" && request.method === "GET") {
+        return Response.json({ ok: true, data: { prompt: state.detail } });
       }
       if (url.pathname === "/api/cli/saved" && request.method === "POST") {
         entry.body = await request.json();
@@ -113,6 +117,43 @@ function fixture() {
 const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
 
 describe("premium library commands through the executable and canonical HTTP API", () => {
+  it("renders and bookmarks an online-only private template before the first sync", async () => {
+    const test = fixture();
+    try {
+      const metadata = {
+        variables: [{ name: "MODE", label: "Mode", type: "select", required: true, options: ["deep", "quick"] }],
+        tips: ["Check the result."], difficulty: "advanced",
+      };
+      const detail = { ...savedDetail("live-template"), content: "Review mode {{MODE}}", metadata, version: 3 };
+      test.state.detail = detail;
+      const shown = await test.run("show", "live-template");
+      expect(shown.payload).toMatchObject({ ...metadata, created: "2026-01-11", version: "3" });
+      const missing = await test.run("render", "live-template");
+      expect(missing.payload).toMatchObject({ error: "missing_variables", missing: ["MODE"] });
+      const invalid = await test.run("render", "live-template", "--MODE=other");
+      expect(invalid.payload.error).toBe("invalid_variables");
+      expect((await test.run("render", "live-template", "--MODE=deep")).payload.rendered).toBe("Review mode deep");
+
+      test.state.detail = { ...detail, metadata: { variables: [{ name: "MODE", type: "select", options: 1 }] } };
+      expect((await test.run("render", "live-template")).payload.error).toBe("invalid_response");
+      expect((await test.run("save", "live-template")).payload.code).toBe("invalid_response");
+      test.state.detail = { ...detail, id: "another-template" };
+      expect((await test.run("show", "live-template")).payload.code).toBe("invalid_response");
+      expect(test.state.requests.some((r) => r.method === "POST")).toBe(false);
+
+      test.state.detail = detail;
+      expect((await test.run("save", "live-template")).payload).toMatchObject({
+        saved: true, prompt_id: "live-template", offline_cached: true,
+      });
+      expect(test.state.requests.filter((r) => r.method === "POST").map((r) => r.body)).toEqual([{ promptId: "live-template" }]);
+      expect(test.state.requests.every((r) => r.path === "/api/cli/prompts/live-template" || r.path === "/api/cli/saved")).toBe(true);
+      test.server.stop(true);
+      expect((await test.run("render", "live-template", "--MODE=quick")).payload.rendered).toBe("Review mode quick");
+    } finally {
+      test.server.stop(true);
+    }
+  }, 30000);
+
   it("hydrates all pages and public bookmarks, then keeps mine, saved and pack scopes distinct online and offline", async () => {
     const test = fixture();
     try {

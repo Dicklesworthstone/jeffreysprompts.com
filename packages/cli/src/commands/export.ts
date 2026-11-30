@@ -72,6 +72,7 @@ export async function exportCommand(
   // Load registry dynamically (SWR pattern)
   const registry = await loadRegistry(env);
   
+  const failed: { id: string; error: string }[] = [];
   let promptsToExport = [...registry.prompts];
   let selectedWorkflow: ReturnType<typeof resolveWorkflow> | undefined;
   if (workflowId !== undefined) {
@@ -111,6 +112,10 @@ export async function exportCommand(
     // Filter prompts by ID list
     const foundPrompts = [];
     for (const id of bundleName ? new Set(ids) : ids) {
+      if (!options.stdout && !bundleName && !isSafeSkillId(id)) {
+        failed.push({ id, error: "Unsafe prompt id for filename" });
+        continue;
+      }
       const resolved = await resolvePromptById(id, { env, registry });
       if (!resolved.prompt) {
         if (jsonOutput) {
@@ -145,8 +150,6 @@ export async function exportCommand(
   }
 
   const results: Array<{ id: string; file?: string; content?: string }> = [];
-
-  const failed: { id: string; error: string }[] = [];
 
   const documents = selectedWorkflow
     ? [{

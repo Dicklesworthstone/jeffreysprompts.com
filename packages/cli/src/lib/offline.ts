@@ -90,7 +90,16 @@ function normalizeStrings(value: unknown): string[] | undefined {
 /** Normalize API responses and cached records with the same validation rules. */
 export function normalizeSyncedPrompt(value: unknown): SyncedPrompt | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const candidate = value as Record<string, unknown>;
+  const record = value as Record<string, unknown>;
+  if (record.metadata != null && (typeof record.metadata !== "object" || Array.isArray(record.metadata))) return null;
+  // The premium detail, library and bookmark endpoints all carry template fields
+  // inside metadata. Historical snapshots and public prompts use top-level fields.
+  const metadata = (record.metadata ?? {}) as Record<string, unknown>;
+  const candidate = { ...record };
+  for (const key of ["variables", "whenToUse", "when_to_use", "tips", "examples", "changelog",
+    "difficulty", "estimatedTokens", "estimated_tokens", "featured", "twitter", "author"]) {
+    if (candidate[key] == null) candidate[key] = metadata[key];
+  }
 
   if (typeof candidate.id !== "string" || !SAFE_SYNCED_PROMPT_ID.test(candidate.id)) {
     return null;
@@ -135,7 +144,9 @@ export function normalizeSyncedPrompt(value: unknown): SyncedPrompt | null {
     tags: normalizeStrings(candidate.tags),
     author: normalizeOptionalString(candidate.author),
     twitter: normalizeOptionalString(candidate.twitter),
-    version: normalizeOptionalString(candidate.version),
+    version: typeof candidate.version === "number" && Number.isSafeInteger(candidate.version) && candidate.version >= 0
+      ? String(candidate.version)
+      : normalizeOptionalString(candidate.version),
     created:
       normalizeOptionalString(candidate.created) ??
       normalizeOptionalString(candidate.created_at) ??

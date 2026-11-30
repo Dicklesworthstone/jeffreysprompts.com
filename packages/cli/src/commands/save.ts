@@ -15,7 +15,7 @@ import {
 } from "../lib/api-client";
 import { isLoggedIn, getCurrentUser } from "../lib/credentials";
 import { shouldOutputJson, atomicWriteFileSync } from "../lib/utils";
-import { loadRegistry } from "../lib/registry-loader";
+import { resolvePromptById } from "../lib/prompt-resolution";
 import {
   readOfflineLibrarySnapshot,
   writeOfflineLibrarySnapshot,
@@ -98,15 +98,15 @@ export async function saveCommand(
   promptId: string,
   options: SaveOptions = {}
 ): Promise<void> {
-  // Step 1: Check if prompt exists in local registry (dynamic)
-  const registry = await loadRegistry();
-  const prompt = registry.prompts.find((p) => p.id === promptId);
+  const account = await getLibraryAccount();
+  const resolved = await resolvePromptById(promptId);
+  const prompt = resolved.prompt;
 
   if (!prompt) {
     if (shouldOutputJson(options)) {
-      writeJsonError("not_found", `Prompt not found: ${promptId}`);
+      writeJsonError(resolved.error ?? "not_found", resolved.message ?? `Prompt not found: ${promptId}`);
     } else {
-      console.error(chalk.red(`Prompt not found: ${promptId}`));
+      console.error(chalk.red(resolved.message ?? `Prompt not found: ${promptId}`));
     }
     process.exit(1);
   }
@@ -139,6 +139,13 @@ export async function saveCommand(
     process.exit(1);
   }
 
+  if (!account || account !== await getLibraryAccount()) {
+    const message = "The signed-in account changed while resolving the prompt. Retry the save.";
+    if (shouldOutputJson(options)) writeJsonError("account_changed", message);
+    else console.error(chalk.yellow(message));
+    process.exit(1);
+  }
+
   // Serialize the remote mutation as well as the cache write with full syncs.
   // Locking only the write would let a sync publish an older remote snapshot
   // after this command had successfully saved and cached the prompt.
@@ -156,7 +163,6 @@ export async function saveCommand(
   let offlineCached = false;
   let cacheWarning: string | undefined;
   try {
-    const account = await getLibraryAccount();
     response = await new ApiClient().post<SaveResponse | SaveErrorResponse>(
       "/cli/saved",
       { promptId }
