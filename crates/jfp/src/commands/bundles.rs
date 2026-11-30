@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use serde::Serialize;
 
-use crate::registry::{CatalogBundle, bundled_bundles};
+use crate::types::CatalogBundle;
 use crate::storage::Database;
 
 #[derive(Serialize)]
@@ -42,8 +42,10 @@ struct BundlePrompt {
     title: String,
 }
 
-fn prompt_title_map(use_json: bool) -> Result<HashMap<String, String>, ExitCode> {
-    Database::open_catalog().and_then(|db| db.prompt_titles()).map_err(|e| {
+type BundleCatalog = (Vec<CatalogBundle>, HashMap<String, String>);
+
+fn load_bundles(use_json: bool) -> Result<BundleCatalog, ExitCode> {
+    Database::open_catalog().and_then(|db| db.catalog_bundles()).map_err(|e| {
         if use_json {
             println!("{}", serde_json::json!({"error": "database_error", "message": e.to_string()}));
         } else {
@@ -96,11 +98,11 @@ fn build_bundle_output(
 
 /// List all available bundles
 pub fn list_bundles(use_json: bool) -> ExitCode {
-    let titles_by_id = match prompt_title_map(use_json) {
-        Ok(titles) => titles,
+    let (catalog, titles_by_id) = match load_bundles(use_json) {
+        Ok(data) => data,
         Err(code) => return code,
     };
-    let bundles: Vec<BundleSummary> = bundled_bundles()
+    let bundles: Vec<BundleSummary> = catalog
         .iter()
         .map(|bundle| build_bundle_summary(bundle, &titles_by_id))
         .collect();
@@ -139,11 +141,11 @@ pub fn list_bundles(use_json: bool) -> ExitCode {
 
 /// Show details for a specific bundle
 pub fn show_bundle(id: &str, use_json: bool) -> ExitCode {
-    let titles_by_id = match prompt_title_map(use_json) {
-        Ok(titles) => titles,
+    let (catalog, titles_by_id) = match load_bundles(use_json) {
+        Ok(data) => data,
         Err(code) => return code,
     };
-    let Some(bundle) = bundled_bundles().iter().find(|bundle| bundle.id == id) else {
+    let Some(bundle) = catalog.iter().find(|bundle| bundle.id == id) else {
         if use_json {
             println!("{}", serde_json::json!({ "error": "not_found", "id": id }));
         } else {
@@ -182,6 +184,7 @@ pub fn show_bundle(id: &str, use_json: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry::bundled_bundles;
     use std::collections::HashSet;
 
     fn embedded_titles() -> HashMap<String, String> {

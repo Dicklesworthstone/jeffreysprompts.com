@@ -6,7 +6,8 @@ use anyhow::Result;
 use chrono::Utc;
 use serde::Serialize;
 
-use crate::registry::{DEFAULT_REGISTRY_URL, RegistryResponse, fetch_registry};
+use crate::registry::{DEFAULT_REGISTRY_URL, fetch_registry};
+use crate::types::RegistryResponse;
 use crate::storage::Database;
 
 #[derive(Serialize)]
@@ -94,7 +95,7 @@ mod tests {
         let server = thread::spawn(move || {
             let mut requests = Vec::new();
             for (status, body) in [
-                ("200 OK", r#"{"prompts":[{"id":"new","title":"New","content":"newword"}]}"#),
+                ("200 OK", r#"{"prompts":[{"id":"new","title":"New","content":"newword"}],"bundles":[{"id":"release","title":"Release","promptIds":["new"]}]}"#),
                 ("304 Not Modified", ""),
                 ("200 OK", r#"{"prompts":[]}"#),
                 ("503 Service Unavailable", ""),
@@ -111,6 +112,9 @@ mod tests {
         let mut db = Database::in_memory()?;
         db.upsert_prompt(&Prompt::new("retired", "Retired", "retiredword"))?;
         assert_eq!(refresh(&mut db, &url)?.source, "remote");
+        let (bundles, titles) = db.catalog_bundles()?;
+        assert_eq!(bundles[0].id, "release");
+        assert_eq!(titles[&bundles[0].prompt_ids[0]], "New");
         assert!(db.search("retiredword", 10)?.is_empty());
         let version = db.get_meta("data_version")?;
         assert_eq!(refresh(&mut db, &url)?.source, "cache");
@@ -130,7 +134,7 @@ mod tests {
         let url = DEFAULT_REGISTRY_URL;
         let prompt = Prompt::new("keep", "Keep", "keepword");
         let state = db.registry_state(url)?;
-        let snapshot = RegistryResponse::Snapshot { prompts: vec![prompt.clone()], etag: Some("v1".into()) };
+        let snapshot = RegistryResponse::Snapshot { prompts: vec![prompt.clone()], bundles: vec![], etag: Some("v1".into()) };
         db.apply_registry_response(url, &state, snapshot, "v1-data")?;
         let installed = db.registry_state(url)?;
         assert!(db.registry_state("https://other.example/registry")?.etag.is_none());

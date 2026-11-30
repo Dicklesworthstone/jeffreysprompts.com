@@ -6,21 +6,9 @@ use anyhow::{Context, Result, ensure};
 use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, ETAG, IF_NONE_MATCH, USER_AGENT};
 use reqwest::StatusCode;
-use serde::Deserialize;
-
-use crate::types::Prompt;
+use crate::types::{RegistryPayload, RegistryResponse};
 
 pub const DEFAULT_REGISTRY_URL: &str = "https://jeffreysprompts.com/api/prompts";
-
-#[derive(Deserialize)]
-struct RegistryPayload {
-    prompts: Vec<Prompt>,
-}
-
-pub enum RegistryResponse {
-    Snapshot { prompts: Vec<Prompt>, etag: Option<String> },
-    NotModified,
-}
 
 pub fn fetch_registry(url: &str, etag: Option<&str>) -> Result<RegistryResponse> {
     let client = Client::builder()
@@ -44,5 +32,5 @@ pub fn fetch_registry(url: &str, etag: Option<&str>) -> Result<RegistryResponse>
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
     let payload: RegistryPayload = response.json().context("Failed to parse registry JSON")?;
-    Ok(RegistryResponse::Snapshot { prompts: payload.prompts, etag })
+    Ok(RegistryResponse::Snapshot { prompts: payload.prompts, bundles: payload.bundles, etag })
 }

@@ -15,6 +15,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::schema::{CREATE_SCHEMA, SCHEMA_VERSION};
 use crate::types::{Prompt, PromptVariable, VariableType};
+use crate::types::CatalogBundle;
 
 /// Identity of the installed catalog when an HTTP refresh starts.
 #[derive(Debug, PartialEq, Eq)]
@@ -285,7 +286,8 @@ impl Database {
     fn read_registry_state(conn: &Connection, url: &str) -> Result<RegistryState> {
         // Read the validator and data version from the same SQLite snapshot.
         Ok(conn.query_row(
-            "SELECT version, CASE WHEN version = snapshot_version AND source = ?1 AND ?1 != '' THEN etag END
+            "SELECT version, CASE WHEN version = snapshot_version AND source = ?1 AND ?1 != ''
+                 AND EXISTS (SELECT 1 FROM registry_meta WHERE key = 'registry_bundle_ids') THEN etag END
              FROM (SELECT
                  (SELECT value FROM registry_meta WHERE key = 'data_version') AS version,
                  (SELECT value FROM registry_meta WHERE key = 'registry_http_version') AS snapshot_version,
@@ -300,10 +302,10 @@ impl Database {
         &mut self,
         url: &str,
         expected: &RegistryState,
-        response: crate::registry::RegistryResponse,
+        response: crate::types::RegistryResponse,
         synced_at: &str,
     ) -> Result<usize> {
-        use crate::registry::RegistryResponse;
+        use crate::types::RegistryResponse;
 
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         ensure!(Self::read_registry_state(&tx, url)? == *expected,
@@ -312,8 +314,9 @@ impl Database {
             RegistryResponse::NotModified => {
                 ensure!(expected.etag.is_some(), "Cannot revalidate an unknown registry snapshot");
             }
-            RegistryResponse::Snapshot { prompts, etag } => {
+            RegistryResponse::Snapshot { prompts, bundles, etag } => {
                 Self::replace_registry_rows(&tx, &prompts)?;
+                Self::replace_registry_bundles(&tx, &prompts, &bundles)?;
                 Self::set_meta_in(&tx, "data_version", synced_at)?;
                 Self::set_meta_in(&tx, "registry_http_version", synced_at)?;
                 Self::set_meta_in(&tx, "registry_http_source", url)?;
@@ -330,8 +333,8 @@ impl Database {
     fn replace_registry_prompts(&mut self, prompts: &[Prompt], synced_at: &str) -> Result<()> {
         let url = crate::registry::DEFAULT_REGISTRY_URL;
         let state = self.registry_state(url)?;
-        self.apply_registry_response(url, &state, crate::registry::RegistryResponse::Snapshot {
-            prompts: prompts.to_vec(), etag: None,
+        self.apply_registry_response(url, &state, crate::types::RegistryResponse::Snapshot {
+            prompts: prompts.to_vec(), bundles: Vec::new(), etag: None,
         }, synced_at)?;
         Ok(())
     }
@@ -375,6 +378,64 @@ impl Database {
         Ok(())
     }
 
+    // Keep the publisher's order, and replace only groups owned by the previous
+    // public snapshot. Foreign keys enforce the same membership in SQLite.
+    fn replace_registry_bundles(conn: &Connection, prompts: &[Prompt], bundles: &[CatalogBundle]) -> Result<()> {
+        let prompt_ids: HashSet<&str> = prompts.iter().map(|p| p.id.as_str()).collect();
+        Self::clear_registry_bundles(conn)?;
+        let mut ids = Vec::with_capacity(bundles.len());
+        for bundle in bundles {
+            ensure!(!bundle.id.trim().is_empty() && !bundle.title.trim().is_empty(),
+                "Registry contains a bundle without an ID or title");
+            conn.execute("INSERT INTO bundles (id, title, description) VALUES (?, ?, ?)",
+                params![bundle.id, bundle.title, bundle.description])?;
+            for (position, id) in bundle.prompt_ids.iter().enumerate() {
+                ensure!(prompt_ids.contains(id.as_str()), "Bundle {} references unknown prompt {}", bundle.id, id);
+                conn.execute("INSERT INTO bundle_prompts (bundle_id, prompt_id, position) VALUES (?, ?, ?)",
+                    params![bundle.id, id, position])?;
+            }
+            ids.push(&bundle.id);
+        }
+        Self::set_meta_in(conn, "registry_bundle_ids", &serde_json::to_string(&ids)?)
+    }
+
+    fn clear_registry_bundles(conn: &Connection) -> Result<()> {
+        conn.execute("DELETE FROM bundles WHERE id IN (
+            SELECT j.value FROM registry_meta m, json_each(m.value) j WHERE m.key = 'registry_bundle_ids'
+        )", [])?;
+        conn.execute("DELETE FROM registry_meta WHERE key = 'registry_bundle_ids'", [])?;
+        Ok(())
+    }
+
+    pub fn catalog_bundles(&self) -> Result<(Vec<CatalogBundle>, HashMap<String, String>)> {
+        let tx = self.conn.unchecked_transaction()?;
+        let ids: Option<String> = tx.query_row("SELECT value FROM registry_meta WHERE key = 'registry_bundle_ids'",
+            [], |row| row.get(0)).optional()?;
+        let bundles = if let Some(ids) = ids {
+            let mut stmt = tx.prepare("SELECT b.id, b.title, b.description, p.prompt_id
+                FROM json_each(?1) j JOIN bundles b ON b.id = j.value
+                LEFT JOIN bundle_prompts p ON p.bundle_id = b.id
+                ORDER BY j.key, p.position")?;
+            let mut rows = stmt.query([ids])?;
+            let mut bundles = Vec::<CatalogBundle>::new();
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                if bundles.last().is_none_or(|b| b.id != id) {
+                    bundles.push(CatalogBundle { id, title: row.get(1)?, description: row.get(2)?, prompt_ids: vec![] });
+                }
+                if let Some(member) = row.get::<_, Option<String>>(3)? {
+                    bundles.last_mut().expect("bundle for current row").prompt_ids.push(member);
+                }
+            }
+            bundles
+        } else {
+            crate::registry::bundled_bundles().to_vec()
+        };
+        let titles = self.prompt_titles()?;
+        tx.commit()?;
+        Ok((bundles, titles))
+    }
+
     /// Restore a complete prompt snapshot and its version in one transaction.
     ///
     /// Unlike bulk upsert, recovery removes obsolete prompts and rebuilds FTS.
@@ -401,6 +462,7 @@ impl Database {
         }
         Self::set_meta_in(&tx, "catalog_initialized", "1")?;
         // Restoring a snapshot (even one with the same version) invalidates its HTTP identity.
+        Self::clear_registry_bundles(&tx)?;
         tx.execute("DELETE FROM registry_meta WHERE key = 'registry_http_version'", [])?;
         Self::set_meta_in(&tx, "data_version", version)?;
         tx.commit()?;
@@ -834,6 +896,39 @@ fn str_to_var_type(s: &str) -> VariableType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_refresh_preserves_published_order_and_rolls_back_invalid_members() -> Result<()> {
+        use crate::registry::DEFAULT_REGISTRY_URL;
+        use crate::types::{CatalogBundle, RegistryResponse};
+
+        let mut db = Database::in_memory()?;
+        let make_group = |id: &str, members: &[&str]| CatalogBundle {
+            id: id.into(), title: id.to_uppercase(), description: None,
+            prompt_ids: members.iter().map(|id| id.to_string()).collect(),
+        };
+        let snapshot = |title: &str, bundles| RegistryResponse::Snapshot {
+            prompts: vec![Prompt::new("one", title, "first body"), Prompt::new("two", "Second", "second body")],
+            bundles, etag: Some(title.into()),
+        };
+        let url = DEFAULT_REGISTRY_URL;
+        let state = db.registry_state(url)?;
+        db.apply_registry_response(url, &state, snapshot("First", vec![
+            make_group("z", &["two", "one"]), make_group("a", &["one"]),
+        ]), "initial")?;
+        let state = db.registry_state(url)?;
+        for invalid in [vec![make_group("bad", &["missing"])], vec![make_group("bad", &["one", "one"])]] {
+            assert!(db.apply_registry_response(url, &state, snapshot("Changed", invalid), "broken").is_err());
+            let (groups, titles) = db.catalog_bundles()?;
+            assert_eq!(groups.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), ["z", "a"]);
+            assert_eq!(groups[0].prompt_ids, ["two", "one"]);
+            assert_eq!(titles["one"], "First");
+            assert_eq!(db.registry_state(url)?, state);
+        }
+        db.apply_registry_response(url, &state, snapshot("Changed", vec![]), "empty-groups")?;
+        assert!(db.catalog_bundles()?.0.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn catalog_seed_is_complete_searchable_and_repeatable() -> Result<()> {

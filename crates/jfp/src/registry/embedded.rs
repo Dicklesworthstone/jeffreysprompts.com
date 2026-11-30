@@ -3,26 +3,9 @@
 
 use std::sync::LazyLock;
 
-use serde::Deserialize;
+use crate::types::{CatalogBundle, Prompt, RegistryPayload};
 
-use crate::types::Prompt;
-
-#[derive(Deserialize)]
-pub struct CatalogBundle {
-    pub id: String,
-    pub title: String,
-    pub description: Option<String>,
-    #[serde(rename = "promptIds")]
-    pub prompt_ids: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct Catalog {
-    prompts: Vec<Prompt>,
-    bundles: Vec<CatalogBundle>,
-}
-
-static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
+static CATALOG: LazyLock<RegistryPayload> = LazyLock::new(|| {
     serde_json::from_str(include_str!("catalog.json")).expect("valid embedded public catalog")
 });
 

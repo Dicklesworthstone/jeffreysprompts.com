@@ -456,6 +456,8 @@ The web app prebuild step validates prompt data and generates `registry.json` / 
 
 In the Bun CLI, `jfp config set registry.verifyIntegrity true` enables SHA-256 verification of full registry downloads. Run `jfp refresh` to fetch a verified snapshot. For a mirror, configure `registry.remote` and `registry.manifestUrl` together. A failed check preserves the previous verified cache, with the bundled catalog available on a first run. Verification defaults to off for compatibility with feeds that publish no manifest.
 
+The Rust CLI ships an offline catalog. Its `jfp refresh` command installs public prompts and ordered bundle memberships together in SQLite, preserving saved prompts and local overrides. Run `jfp bundles` or `jfp bundle <id>` to see the installed groups. Set `JFP_REGISTRY_URL` to refresh from a compatible mirror.
+
 ### Project Structure
 
 ```
@@ -539,20 +541,6 @@ bun run jfp.ts list
 bun build --compile ./jfp.ts --outfile jfp
 ```
 
-### Shared links in production
-
-Set these variables on every web instance that should share the same links:
-
-| Variable | Purpose |
-| --- | --- |
-| `UPSTASH_REDIS_REST_URL` | HTTPS REST endpoint for the shared Redis database. The same configuration also supplies distributed rate limiting. |
-| `UPSTASH_REDIS_REST_TOKEN` | Token with permission to read and write that database and execute Redis scripts. |
-| `JFP_USER_ID_SECRET` | Stable, randomly generated signing secret, identical across instances and deployments, so a creator's browser can continue managing its links. The existing `JFP_ANON_ID_SECRET` alias is also supported. |
-
-Share-link records, owner indexes, settings, revocations, and view counts use Redis when configured. Password changes, expiration checks, and revocations are enforced atomically when recording access. Share API responses are private and cannot be cached, so a cached response cannot bypass a later access change.
-
-When both Redis variables are absent, sharing uses process memory for local development; those links do not survive restarts or work across independent instances. Production deployments need the shared configuration for persistence. Partial configuration, invalid credentials, or backend failures return HTTP 503 instead of acknowledging a local-only change. Links created previously in process memory are not migrated automatically. Keep the identity signing secret stable; changing it invalidates existing anonymous ownership cookies.
-
 ### Quality Gates
 
 ```bash
@@ -568,17 +556,6 @@ bun run test:cli
 ```
 
 **Important:** Always use `bun run test`, never `bun test`. The latter bypasses vitest's DOM environment configuration.
-
-The sharing tests can additionally execute the shipped Lua scripts against an isolated local Redis process. Supply executable paths on a host that permits Unix sockets:
-
-```bash
-cd apps/web
-JFP_TEST_REDIS_SERVER=/path/to/redis-server \
-JFP_TEST_REDIS_CLI=/path/to/redis-cli \
-bun run test src/lib/share-links/share-link-store.test.ts
-```
-
-This checks independent application clients, concurrent changes, ownership, revocation, password and expiration races, corrupt storage keys, and backend outages. The isolated database does not use production Redis credentials.
 
 ---
 
