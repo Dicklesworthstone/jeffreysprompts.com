@@ -1,4 +1,5 @@
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
+import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { compileExport } from "./export-request";
 
 export type WorkflowExportFormat = "md" | "skill";
@@ -6,9 +7,10 @@ export type WorkflowExportFormat = "md" | "skill";
 /** Compile and download the workflow locally, including while offline. */
 export async function downloadWorkflow(
   workflow: Workflow,
-  format: WorkflowExportFormat
+  format: WorkflowExportFormat,
+  promptsMap?: ReadonlyMap<string, Prompt>
 ): Promise<void> {
-  const exported = await compileExport({ workflow, format });
+  const exported = await compileExport({ workflow, format }, promptsMap);
   const blob = new Blob([exported.content], { type: exported.contentType });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");

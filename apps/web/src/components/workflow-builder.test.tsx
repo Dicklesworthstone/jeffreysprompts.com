@@ -4,9 +4,12 @@
  * Covers: empty state, title/description inputs, add step search,
  * step rendering, remove step, export/copy, clear all.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { WorkflowBuilder } from "./workflow-builder";
+import { WorkflowDetails } from "./workflow-details";
+import { RegistryProvider } from "@/contexts/registry-context";
+import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 
 // ---------------------------------------------------------------------------
 // Mocks
@@ -49,6 +52,7 @@ vi.mock("framer-motion", () => ({
 const mockCopy = vi.fn().mockResolvedValue({ success: true });
 vi.mock("@/lib/clipboard", () => ({
   copyToClipboard: (...args: unknown[]) => mockCopy(...args),
+  copyTextPromiseToClipboard: async (text: Promise<string>) => mockCopy(await text),
 }));
 
 const mockDownload = vi.fn().mockResolvedValue(undefined);
@@ -56,7 +60,8 @@ vi.mock("@/lib/workflow-export", () => ({
   downloadWorkflow: (...args: unknown[]) => mockDownload(...args),
 }));
 
-vi.mock("@jeffreysprompts/core/prompts/workflows", () => ({
+vi.mock("@jeffreysprompts/core/prompts/workflows", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@jeffreysprompts/core/prompts/workflows")>(),
   workflows: [{
     id: "review-template",
     title: "Review Template",
@@ -150,10 +155,6 @@ vi.mock("@jeffreysprompts/core/prompts/registry", () => ({
   },
 }));
 
-vi.mock("@jeffreysprompts/core/export/markdown", () => ({
-  generateWorkflowMarkdown: () => "# Workflow Markdown",
-}));
-
 vi.mock("@/lib/utils", () => ({
   cn: (...classes: unknown[]) => classes.filter(Boolean).join(" "),
 }));
@@ -169,6 +170,8 @@ describe("WorkflowBuilder", () => {
     mockCopy.mockResolvedValue({ success: true });
     mockDownload.mockResolvedValue(undefined);
   });
+
+  afterEach(() => vi.unstubAllGlobals());
 
   it("renders empty state", () => {
     render(<WorkflowBuilder />);
@@ -268,7 +271,7 @@ describe("WorkflowBuilder", () => {
     fireEvent.click(screen.getByText("Copy as Markdown"));
 
     await waitFor(() => {
-      expect(mockCopy).toHaveBeenCalledWith("# Workflow Markdown");
+      expect(mockCopy).toHaveBeenCalledWith(expect.stringContaining("### Step 1: Alpha Prompt"));
       expect(mockSuccess).toHaveBeenCalledWith(
         "Copied workflow",
         expect.stringContaining("1 steps")
@@ -318,7 +321,7 @@ describe("WorkflowBuilder", () => {
         { id: "improve", promptId: "prompt-alpha", note: "Apply the review findings" },
       ],
       whenToUse: ["Before releasing"],
-    }), "skill");
+    }), "skill", expect.any(Map));
     await waitFor(() => expect(onExport).toHaveBeenCalled());
   });
 
@@ -356,7 +359,7 @@ describe("WorkflowBuilder", () => {
     await waitFor(() => {
       expect(mockDownload).toHaveBeenCalledWith(
         expect.objectContaining({ id: "my-review", title: "My Review" }),
-        "md"
+        "md", expect.any(Map)
       );
       expect(mockSuccess).toHaveBeenCalledWith("Workflow downloaded", "Markdown is ready to use");
     });
@@ -375,6 +378,85 @@ describe("WorkflowBuilder", () => {
     });
     fireEvent.click(screen.getByText("Download SKILL.md"));
     await waitFor(() => expect(mockDownload).toHaveBeenCalledTimes(2));
+  });
+
+  it("keeps unavailable draft steps and notes visible until explicitly removed", () => {
+    storedDraft = JSON.stringify({
+      title: "Saved workflow", description: "Keep my work",
+      steps: [
+        { id: "missing", promptId: "not-in-catalog", note: "Keep this handoff" },
+        { id: "known", promptId: "prompt-alpha", note: "Continue here" },
+      ],
+    });
+    render(<WorkflowBuilder />);
+    expect(screen.getByText("not-in-catalog")).toBeInTheDocument();
+    expect(screen.getByText("Unavailable in this catalog")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy as Markdown" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Download SKILL.md" })).toBeDisabled();
+    fireEvent.click(screen.getAllByText("Handoff note")[0]);
+    expect(screen.getByLabelText("Handoff note for step 1")).toHaveValue("Keep this handoff");
+    expect(JSON.parse(storedDraft!).steps).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove step 1: not-in-catalog" }));
+    expect(screen.queryByText("not-in-catalog")).not.toBeInTheDocument();
+    expect(screen.getByText("Steps (1)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy as Markdown" })).toBeEnabled();
+  });
+
+  it("refreshes draft steps, search, copy and downloads from the same live catalog", async () => {
+    const fresh: Prompt = {
+      id: "live-workflow-prompt", title: "Live Workflow Prompt", description: "Fresh catalog template",
+      category: "testing", tags: ["fresh"], author: "Jeffrey Emanuel", version: "2.0.0",
+      created: "2026-01-01", content: "A newly published template to review {{PROJECT}}.",
+    };
+    let resolve!: (response: Response) => void;
+    const response = new Promise<Response>((done) => { resolve = done; });
+    const fetch = vi.fn().mockReturnValue(response);
+    vi.stubGlobal("fetch", fetch);
+    storedDraft = JSON.stringify({
+      title: "Live workflow", description: "From a saved draft",
+      steps: [{ id: "first", promptId: fresh.id, note: "Preserve this note" }],
+    });
+    render(<RegistryProvider><WorkflowBuilder /></RegistryProvider>);
+    expect(screen.getByText("Unavailable in this catalog")).toBeInTheDocument();
+
+    await act(async () => { resolve(Response.json({
+      schemaVersion: 1, version: "2.0.0", generatedAt: "2026-01-01T00:00:00.000Z",
+      prompts: [fresh], meta: { promptCount: 1 },
+    })); });
+    await waitFor(() => expect(screen.getByText(fresh.title)).toBeInTheDocument());
+    expect(screen.queryByText("Unavailable in this catalog")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add Step" }));
+    fireEvent.change(screen.getByPlaceholderText("Search prompts..."), { target: { value: "Live" } });
+    fireEvent.click(screen.getByRole("button", { name: `${fresh.title} ${fresh.description}` }));
+    expect(screen.getByText("Steps (2)")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy as Markdown" }));
+    await waitFor(() => expect(mockCopy).toHaveBeenCalledOnce());
+    const copied = mockCopy.mock.calls[0][0] as string;
+    expect(copied).toContain("### Step 1: Live Workflow Prompt");
+    expect(copied).toContain("### Step 2: Live Workflow Prompt");
+    expect(copied.split(fresh.content)).toHaveLength(3);
+    expect(copied).toContain("Preserve this note");
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Download SKILL.md" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Download SKILL.md" }));
+    await waitFor(() => expect(mockDownload).toHaveBeenCalledOnce());
+    expect(mockDownload.mock.calls[0][2].get(fresh.id)).toEqual(fresh);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(mockError).not.toHaveBeenCalled();
+  });
+
+  it("shows incomplete curated workflows without copying partial content", async () => {
+    const workflow = {
+      id: "incomplete", title: "Incomplete workflow", description: "Missing a member", whenToUse: [],
+      steps: [{ id: "missing", promptId: "not-in-catalog", note: "Important step" }],
+    };
+    render(<WorkflowDetails workflow={workflow} />);
+    expect(screen.getByText("not-in-catalog — Unavailable in this catalog")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy as Markdown" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Download SKILL.md" })).toBeDisabled();
+    expect(mockCopy).not.toHaveBeenCalled();
   });
 
 });

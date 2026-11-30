@@ -17,12 +17,12 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
-import { copyToClipboard } from "@/lib/clipboard";
+import { copyTextPromiseToClipboard } from "@/lib/clipboard";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
-import { prompts, getPrompt } from "@jeffreysprompts/core/prompts/registry";
+import { useRegistry } from "@/contexts/registry-context";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { workflows, type Workflow } from "@jeffreysprompts/core/prompts/workflows";
-import { generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
+import { compileExport } from "@/lib/export-request";
 import { downloadWorkflow, type WorkflowExportFormat } from "@/lib/workflow-export";
 
 interface WorkflowBuilderProps {
@@ -63,6 +63,7 @@ const emptyDraft: DraftWorkflow = {
  * - Auto-saves to localStorage
  */
 export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
+  const { prompts, promptsMap } = useRegistry();
   const [draft, setDraft, clearDraft] = useLocalStorage<DraftWorkflow>(
     STORAGE_KEY,
     emptyDraft,
@@ -86,7 +87,7 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
           p.id.toLowerCase().includes(query)
       )
       .slice(0, 8);
-  }, [searchQuery]);
+  }, [searchQuery, prompts]);
 
   // Add a step
   const addStep = useCallback(
@@ -151,6 +152,8 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
     whenToUse: draft.whenToUse ?? [],
   }), [draft]);
 
+  const hasUnavailableSteps = draft.steps.some((step) => !promptsMap.has(step.promptId));
+
   const handleUseTemplate = useCallback((id: string) => {
     const template = workflows.find((item) => item.id === id);
     if (!template) return;
@@ -172,7 +175,7 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
     if (workflow.steps.length === 0 || exporting) return;
     setExporting(true);
     try {
-      await downloadWorkflow(workflow, format);
+      await downloadWorkflow(workflow, format, promptsMap);
       onExport?.(workflow);
       success("Workflow downloaded", format === "skill" ? "SKILL.md is ready to install" : "Markdown is ready to use");
     } catch (cause) {
@@ -180,23 +183,28 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
     } finally {
       setExporting(false);
     }
-  }, [workflow, exporting, onExport, success, error]);
+  }, [workflow, promptsMap, exporting, onExport, success, error]);
 
   // Export workflow
   const handleExport = useCallback(async () => {
-    if (draft.steps.length === 0) return;
-
-    onExport?.(workflow);
-
-    // Generate markdown for clipboard
-    const markdown = generateWorkflowMarkdown(workflow);
-    const result = await copyToClipboard(markdown);
-    if (result.success) {
-      success("Copied workflow", `${draft.steps.length} steps copied to clipboard`);
-      return;
+    if (workflow.steps.length === 0 || exporting) return;
+    setExporting(true);
+    try {
+      const result = await copyTextPromiseToClipboard(
+        compileExport({ workflow, format: "md" }, promptsMap).then((document) => document.content)
+      );
+      if (result.success) {
+        onExport?.(workflow);
+        success("Copied workflow", `${workflow.steps.length} steps copied to clipboard`);
+      } else {
+        error("Failed to copy", "Please try copying manually");
+      }
+    } catch (cause) {
+      error("Export failed", cause instanceof Error ? cause.message : "Please try again");
+    } finally {
+      setExporting(false);
     }
-    error("Failed to copy", "Please try copying manually");
-  }, [draft, workflow, onExport, success, error]);
+  }, [workflow, promptsMap, exporting, onExport, success, error]);
 
   // Clear and start fresh
   const handleClear = useCallback(() => {
@@ -282,6 +290,7 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
               <StepCard
                 key={step.id}
                 step={step}
+                prompt={promptsMap.get(step.promptId)}
                 index={index}
                 isLast={index === draft.steps.length - 1}
                 onRemove={() => removeStep(step.id)}
@@ -369,17 +378,23 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
       </AnimatePresence>
 
       {/* Export Actions */}
+      {hasUnavailableSteps && (
+        <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
+          Some steps are unavailable in this catalog. Your draft and notes are saved.
+          Remove those steps or wait for the catalog to refresh before exporting.
+        </p>
+      )}
       {draft.steps.length > 0 && (
         <div className="flex flex-wrap gap-2">
-          <Button onClick={handleExport}>
+          <Button onClick={handleExport} disabled={exporting || hasUnavailableSteps}>
             <Copy className="w-4 h-4 mr-2" />
             Copy as Markdown
           </Button>
-          <Button variant="outline" onClick={() => handleDownload("md")} disabled={exporting}>
+          <Button variant="outline" onClick={() => handleDownload("md")} disabled={exporting || hasUnavailableSteps}>
             <Download className="w-4 h-4 mr-2" />
             Download Markdown
           </Button>
-          <Button variant="outline" onClick={() => handleDownload("skill")} disabled={exporting}>
+          <Button variant="outline" onClick={() => handleDownload("skill")} disabled={exporting || hasUnavailableSteps}>
             <Download className="w-4 h-4 mr-2" />
             Download SKILL.md
           </Button>
@@ -391,19 +406,15 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
 
 interface StepCardProps {
   step: DraftStep;
+  prompt: Prompt | undefined;
   index: number;
   isLast: boolean;
   onRemove: () => void;
   onUpdateNote: (note: string) => void;
 }
 
-function StepCard({ step, index, isLast, onRemove, onUpdateNote }: StepCardProps) {
+function StepCard({ step, prompt, index, isLast, onRemove, onUpdateNote }: StepCardProps) {
   const [noteExpanded, setNoteExpanded] = useState(false);
-  const prompt = getPrompt(step.promptId);
-
-  if (!prompt) {
-    return null;
-  }
 
   return (
     <Reorder.Item
@@ -438,14 +449,15 @@ function StepCard({ step, index, isLast, onRemove, onUpdateNote }: StepCardProps
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h4 className="font-medium text-neutral-900 dark:text-neutral-100">
-                  {prompt.title}
+                  {prompt?.title ?? step.promptId}
                 </h4>
                 <Badge variant="secondary" className="mt-1">
-                  {prompt.category}
+                  {prompt?.category ?? "Unavailable in this catalog"}
                 </Badge>
               </div>
               <button
                 onClick={onRemove}
+                aria-label={`Remove step ${index + 1}: ${prompt?.title ?? step.promptId}`}
                 className="text-neutral-400 hover:text-red-500 transition-colors"
               >
                 <Trash2 className="w-4 h-4" />
