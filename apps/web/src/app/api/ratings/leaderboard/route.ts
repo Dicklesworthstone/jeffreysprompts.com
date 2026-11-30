@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { getRatingSummary, type RatingSummary } from "@/lib/ratings/rating-store";
+import { getRatingSummaries, RatingStoreUnavailableError, type RatingSummary } from "@/lib/ratings/rating-store";
 import { prompts } from "@jeffreysprompts/core/prompts/registry";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 
@@ -34,11 +34,17 @@ export async function GET(request: NextRequest) {
   // Get ratings for all prompts
   const promptsWithRatings: LeaderboardEntry[] = [];
 
-  for (const prompt of prompts) {
-    const rating = getRatingSummary({ contentType: "prompt", contentId: prompt.id });
-    if (rating.total >= minVotes) {
-      promptsWithRatings.push({ prompt, rating });
+  try {
+    const ratings = await getRatingSummaries(prompts.map((prompt) => ({ contentType: "prompt", contentId: prompt.id })));
+    for (const [index, prompt] of prompts.entries()) {
+      const rating = ratings[index];
+      if (rating.total >= minVotes) promptsWithRatings.push({ prompt, rating });
     }
+  } catch (error) {
+    if (!(error instanceof RatingStoreUnavailableError)) throw error;
+    return NextResponse.json({ error: error.message }, {
+      status: 503, headers: { "Retry-After": "5", "Cache-Control": "no-store" },
+    });
   }
 
   // Sort by approval rate (descending), then by total votes (descending) as tiebreaker

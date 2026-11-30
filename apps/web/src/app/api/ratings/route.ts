@@ -4,6 +4,7 @@ import {
   getRatingSummary,
   getUserRating,
   isRatingContentType,
+  RatingStoreUnavailableError,
   submitRating,
 } from "@/lib/ratings/rating-store";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
@@ -19,6 +20,13 @@ const ratingRateLimiter = createRateLimiter({
 
 function normalizeText(value: string) {
   return value.trim();
+}
+
+function unavailableResponse() {
+  return NextResponse.json(
+    { error: new RatingStoreUnavailableError().message },
+    { status: 503, headers: { "Retry-After": "5", "Cache-Control": "no-store" } }
+  );
 }
 
 export async function GET(request: NextRequest) {
@@ -39,12 +47,21 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Invalid content id." }, { status: 400 });
   }
 
-  const summary = getRatingSummary({ contentType, contentId });
-  const userRating = userId ? getUserRating({ contentType, contentId, userId }) : null;
+  let summary;
+  let userRating;
+  try {
+    [summary, userRating] = await Promise.all([
+      getRatingSummary({ contentType, contentId }),
+      userId ? getUserRating({ contentType, contentId, userId }) : null,
+    ]);
+  } catch (error) {
+    if (error instanceof RatingStoreUnavailableError) return unavailableResponse();
+    throw error;
+  }
 
   // If a signed user ID cookie is present, the response includes user-specific data
   const cacheControl = userId
-    ? "private, max-age=30"
+    ? "private, no-store"
     : "public, s-maxage=30, stale-while-revalidate=60";
 
   return NextResponse.json(
@@ -55,6 +72,7 @@ export async function GET(request: NextRequest) {
     {
       headers: {
         "Cache-Control": cacheControl,
+        Vary: "Cookie",
       },
     }
   );
@@ -63,6 +81,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const clientIp = getTrustedClientIp(request);
   const rateLimit = await ratingRateLimiter.check(clientIp);
+  if (rateLimit.backendUnavailable) return unavailableResponse();
   if (!rateLimit.allowed) {
     return NextResponse.json(
       { error: "Too many requests. Please try again later." },
@@ -78,6 +97,10 @@ export async function POST(request: NextRequest) {
   try {
     payload = (await request.json()) as Record<string, unknown>;
   } catch {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
+
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
@@ -105,18 +128,19 @@ export async function POST(request: NextRequest) {
   }
 
   const { userId, cookie } = getOrCreateUserId(request);
-  const result = submitRating({
-    contentType,
-    contentId,
-    userId,
-    value: value === "up" ? "up" : "down",
-  });
+  let result;
+  try {
+    result = await submitRating({ contentType, contentId, userId, value });
+  } catch (error) {
+    if (error instanceof RatingStoreUnavailableError) return unavailableResponse();
+    throw error;
+  }
 
   const response = NextResponse.json({
     success: true,
     rating: result.rating,
     summary: result.summary,
-  });
+  }, { headers: { "Cache-Control": "no-store" } });
 
   if (cookie) {
     response.cookies.set(cookie.name, cookie.value, cookie.options);

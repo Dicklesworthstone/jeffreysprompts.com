@@ -510,6 +510,18 @@ The Next.js app exposes more than just prompt listing endpoints. Current route g
 
 Those APIs back public browsing features plus internal/admin workflows that live in the same monorepo.
 
+Ratings, share links, and request quotas use shared Redis storage when both
+`UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are configured. Ratings keep
+one vote per visitor and content item, and update votes and totals atomically
+across server instances. Summary and leaderboard reads batch their requests;
+prompt, bundle, and workflow summaries use the corresponding catalog.
+
+With neither Redis setting present, ratings and shares use process-local storage
+for development. Once either setting is present, incomplete configuration or a
+backend outage returns a temporary-unavailable response instead of accepting a
+vote into a separate local store. Persistent deployments should configure both
+settings and retain the Redis database across app deployments.
+
 ---
 
 ## Development

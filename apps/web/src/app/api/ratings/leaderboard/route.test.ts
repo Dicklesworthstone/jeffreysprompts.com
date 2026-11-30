@@ -2,38 +2,19 @@
  * Unit tests for /api/ratings/leaderboard route (GET)
  * @module api/ratings/leaderboard/route.test
  *
- * Uses real core/prompts registry — no mocking of prompt data.
- * Only the rating-store is mocked (provides synthetic rating data for real prompt IDs).
+ * Uses the real prompt registry and rating store. Backend failures alone are simulated.
  */
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { GET } from "./route";
 import { prompts } from "@jeffreysprompts/core/prompts/registry";
+import * as ratingStore from "@/lib/ratings/rating-store";
 
 // Use real prompt IDs from the registry
 const PROMPT_IDS = prompts.map((p) => p.id);
 const HIGH_RATED_ID = PROMPT_IDS[0]; // Will get 100% approval
 const MED_RATED_ID = PROMPT_IDS[1];  // Will get 70% approval
-
-// ---------------------------------------------------------------------------
-// Mock only the rating store — prompts come from the real registry
-// ---------------------------------------------------------------------------
-
-vi.mock("@/lib/ratings/rating-store", () => ({
-  getRatingSummary: ({ contentId }: { contentType: string; contentId: string }) => {
-    // Inline data keyed by real prompt IDs
-    const ratings: Record<string, { upvotes: number; downvotes: number; total: number; approvalRate: number }> = {
-      [PROMPT_IDS[0]]: { upvotes: 10, downvotes: 0, total: 10, approvalRate: 100 },
-      [PROMPT_IDS[1]]: { upvotes: 7, downvotes: 3, total: 10, approvalRate: 70 },
-      [PROMPT_IDS[2]]: { upvotes: 0, downvotes: 0, total: 0, approvalRate: 0 },
-    };
-    const r = ratings[contentId];
-    return r
-      ? { contentType: "prompt", contentId, ...r, lastUpdated: null }
-      : { contentType: "prompt", contentId, upvotes: 0, downvotes: 0, total: 0, approvalRate: 0, lastUpdated: null };
-  },
-}));
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -48,9 +29,15 @@ function makeRequest(url: string): NextRequest {
 // ---------------------------------------------------------------------------
 
 describe("/api/ratings/leaderboard GET", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+  beforeEach(async () => {
+    (globalThis as unknown as Record<string, unknown>)["__jfp_rating_store__"] = undefined;
+    for (let index = 0; index < 10; index++) {
+      await ratingStore.submitRating({ contentType: "prompt", contentId: HIGH_RATED_ID, userId: `reader-${index}`, value: "up" });
+      await ratingStore.submitRating({ contentType: "prompt", contentId: MED_RATED_ID, userId: `reader-${index}`, value: index < 7 ? "up" : "down" });
+    }
   });
+
+  afterEach(() => vi.restoreAllMocks());
 
   it("returns leaderboard sorted by approval rate", async () => {
     const res = await GET(makeRequest("http://localhost/api/ratings/leaderboard"));
@@ -130,5 +117,28 @@ describe("/api/ratings/leaderboard GET", () => {
     expect(entry.rating).toBeDefined();
     expect(entry.rating.approvalRate).toBe(100);
     expect(entry.rating.total).toBe(10);
+  });
+
+  it("reads the catalog in one batch and uses vote totals to break approval ties", async () => {
+    await ratingStore.submitRating({ contentType: "prompt", contentId: PROMPT_IDS[2], userId: "reader", value: "up" });
+    const batch = vi.spyOn(ratingStore, "getRatingSummaries");
+    const response = await GET(makeRequest("http://localhost/api/ratings/leaderboard"));
+    const data = await response.json();
+    expect(data.entries.map((entry: { prompt: { id: string } }) => entry.prompt.id)).toEqual([
+      HIGH_RATED_ID, PROMPT_IDS[2], MED_RATED_ID,
+    ]);
+    expect(batch).toHaveBeenCalledTimes(1);
+    expect(batch).toHaveBeenCalledWith(prompts.map((prompt) => ({ contentType: "prompt", contentId: prompt.id })));
+  });
+
+  it("returns an uncached retryable 503 instead of reporting an empty leaderboard on backend failure", async () => {
+    vi.spyOn(ratingStore, "getRatingSummaries").mockRejectedValue(new ratingStore.RatingStoreUnavailableError());
+    const response = await GET(makeRequest("http://localhost/api/ratings/leaderboard"));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.headers.get("Retry-After")).toBe("5");
+    const data = await response.json();
+    expect(data.error).toContain("temporarily unavailable");
+    expect(data.entries).toBeUndefined();
   });
 });

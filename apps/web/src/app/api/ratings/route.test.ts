@@ -1,7 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { GET, POST } from "./route";
 import { USER_ID_COOKIE_NAME, createUserIdCookieValue } from "@/lib/user-id";
+import * as ratingStore from "@/lib/ratings/rating-store";
 
 type NextRequestInit = NonNullable<ConstructorParameters<typeof NextRequest>[1]>;
 
@@ -39,6 +40,12 @@ function makeRequest(url: string, init?: NextRequestInit): NextRequest {
 }
 
 describe("ratings API route", () => {
+  beforeEach(() => {
+    (globalThis as unknown as Record<string, unknown>)["__jfp_rating_store__"] = undefined;
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
   it("returns validation errors for missing contentType/contentId", async () => {
     const request = makeRequest("http://localhost/api/ratings?contentId=missing-type");
     const response = await GET(request);
@@ -82,6 +89,8 @@ describe("ratings API route", () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toContain("private");
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
+    expect(response.headers.get("Vary")).toBe("Cookie");
   });
 
   it("rejects invalid JSON bodies", async () => {
@@ -95,6 +104,51 @@ describe("ratings API route", () => {
 
     expect(response.status).toBe(400);
     expect(payload.error).toBe("Invalid JSON body.");
+  });
+
+  it.each([null, [], "not an object", 42, true])("rejects non-object JSON body %j without creating a vote", async (body) => {
+    const submit = vi.spyOn(ratingStore, "submitRating");
+    const request = makeRequest("http://localhost/api/ratings", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const response = await POST(request);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "Invalid JSON body." });
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("returns an uncached retryable error when the summary backend fails", async () => {
+    vi.spyOn(ratingStore, "getRatingSummary").mockRejectedValue(new ratingStore.RatingStoreUnavailableError());
+    const response = await GET(makeRequest("http://localhost/api/ratings?contentType=prompt&contentId=idea-wizard"));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.headers.get("Retry-After")).toBe("5");
+    const body = await response.json();
+    expect(body.error).toContain("temporarily unavailable");
+    expect(body.summary).toBeUndefined();
+  });
+
+  it("does not disguise a failed per-user read as an unrated visitor", async () => {
+    vi.spyOn(ratingStore, "getUserRating").mockRejectedValue(new ratingStore.RatingStoreUnavailableError());
+    const response = await GET(makeRequest("http://localhost/api/ratings?contentType=prompt&contentId=idea-wizard", {
+      headers: { cookie: `${USER_ID_COOKIE_NAME}=${createUserIdCookieValue("reader")}` },
+    }));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect((await response.json()).userRating).toBeUndefined();
+  });
+
+  it("does not acknowledge or issue an identity cookie for an unpersisted vote", async () => {
+    vi.spyOn(ratingStore, "submitRating").mockRejectedValue(new ratingStore.RatingStoreUnavailableError());
+    const response = await POST(makeRequest("http://localhost/api/ratings", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ contentType: "prompt", contentId: "idea-wizard", value: "up" }),
+    }));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.headers.get("Retry-After")).toBe("5");
+    expect(response.headers.get("Set-Cookie")).toBeNull();
+    expect((await response.json()).success).toBeUndefined();
   });
 
   it("accepts rating submissions and updates summary", async () => {
@@ -116,6 +170,7 @@ describe("ratings API route", () => {
     const submitPayload = await submitResponse.json();
 
     expect(submitResponse.status).toBe(200);
+    expect(submitResponse.headers.get("Cache-Control")).toBe("no-store");
     expect(submitPayload.success).toBe(true);
     expect(submitPayload.summary.total).toBe(1);
 

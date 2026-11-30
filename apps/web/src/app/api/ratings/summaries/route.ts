@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { getRatingSummary, type RatingSummary, type RatingContentType } from "@/lib/ratings/rating-store";
+import { getRatingSummaries, RatingStoreUnavailableError, type RatingSummary, type RatingContentType } from "@/lib/ratings/rating-store";
 import { prompts } from "@jeffreysprompts/core/prompts/registry";
+import { bundles } from "@jeffreysprompts/core/prompts/bundles";
+import { workflows } from "@jeffreysprompts/core/prompts/workflows";
 
 export interface RatingSummariesResponse {
   summaries: Record<string, RatingSummary>;
@@ -34,18 +36,25 @@ export async function GET(request: NextRequest) {
   let contentIds: string[] = [];
   if (contentType === "prompt") {
     contentIds = prompts.map((p) => p.id);
+  } else if (contentType === "bundle") {
+    contentIds = bundles.map((bundle) => bundle.id);
+  } else if (contentType === "workflow") {
+    contentIds = workflows.map((workflow) => workflow.id);
   }
-  // For other types, we'd need to import those registries
-  // For now, we only support prompts
 
   // Fetch summaries for all content items
   const summaries: Record<string, RatingSummary> = {};
-  for (const contentId of contentIds) {
-    const summary = getRatingSummary({ contentType, contentId });
-    // Only include items with at least one vote
-    if (summary.total > 0) {
-      summaries[contentId] = summary;
+  try {
+    const ratings = await getRatingSummaries(contentIds.map((contentId) => ({ contentType, contentId })));
+    for (const summary of ratings) {
+      // Only include items with at least one vote
+      if (summary.total > 0) summaries[summary.contentId] = summary;
     }
+  } catch (error) {
+    if (!(error instanceof RatingStoreUnavailableError)) throw error;
+    return NextResponse.json({ error: error.message }, {
+      status: 503, headers: { "Retry-After": "5", "Cache-Control": "no-store" },
+    });
   }
 
   return NextResponse.json(
