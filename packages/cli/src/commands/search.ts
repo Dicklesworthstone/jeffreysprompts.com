@@ -7,7 +7,7 @@
  * - --mine: Search only personal prompts (requires auth)
  * - --saved: Search only saved prompts (requires auth)
  * - --all: Search everything (public + personal, default for premium users)
- * - --local: Search only local registry (default for free/unauthenticated users)
+ * - --local: Search cached, local, and bundled prompts without network access
  */
 
 import { searchPrompts, buildScorerIndex, type ScorerIndex } from "@jeffreysprompts/core/search";
@@ -240,25 +240,36 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
     process.exit(1);
   }
 
-  // Load registry dynamically
-  const registry = await loadRegistry();
+  const searchMine = options.mine === true;
+  const searchSaved = options.saved === true;
+  const wantsLocalOnly = options.local === true;
+  const searchAllExplicit = options.all === true;
+
+  if (wantsLocalOnly && (searchMine || searchSaved || searchAllExplicit)) {
+    const message = "--local cannot be combined with --mine, --saved, or --all.";
+    if (shouldOutputJson(options)) {
+      await writeJsonError("invalid_scope", message);
+    } else {
+      console.error(chalk.red(message));
+    }
+    process.exit(1);
+  }
+
+  // Explicit local search must not refresh credentials or registry caches.
+  const registry = await loadRegistry(process.env, { offline: wantsLocalOnly });
   const prompts = registry.prompts;
   
   // Build lookup map and search index
   const promptsMap = new Map(prompts.map((p) => [p.id, p]));
   const searchIndex = buildScorerIndex(prompts);
 
-  const loggedIn = await isLoggedIn();
+  const loggedIn = wantsLocalOnly ? false : await isLoggedIn();
   const creds = loggedIn ? await loadCredentials() : null;
   const hasEnvToken = Boolean(process.env.JFP_TOKEN);
   const isPremium = creds?.tier === "premium";
   const canAttemptPersonalSearch = isPremium || hasEnvToken;
 
   // Determine search mode
-  const searchMine = options.mine === true;
-  const searchSaved = options.saved === true;
-  const wantsLocalOnly = options.local === true;
-  const searchAllExplicit = options.all === true;
   const searchAll = searchAllExplicit || (isPremium && !searchMine && !searchSaved && !wantsLocalOnly);
 
   // If user requests personal search without being logged in
@@ -416,7 +427,7 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
     console.log();
   }
 
-  if (!loggedIn) {
+  if (!loggedIn && !wantsLocalOnly) {
     console.log(chalk.dim("Tip: Log in with 'jfp login' to search your personal prompts too"));
   }
 }

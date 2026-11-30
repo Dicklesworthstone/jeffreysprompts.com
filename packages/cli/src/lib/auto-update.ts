@@ -67,7 +67,12 @@ export function checkForUpdatesInBackground(): void {
   // Never run update checks in non-interactive contexts. This avoids spawning
   // background processes during tests/CI and prevents hanging piped/JSON runs.
   // Humans still get update notifications in normal TTY usage.
-  if (process.argv.includes("--json") || process.argv.includes("serve") || !process.stdout.isTTY) {
+  if (
+    process.argv.includes("--json") ||
+    process.argv.includes("--local") ||
+    process.argv.includes("serve") ||
+    !process.stdout.isTTY
+  ) {
     return;
   }
 

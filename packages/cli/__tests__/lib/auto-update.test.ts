@@ -6,7 +6,8 @@
  * Uses real config with temp JFP_HOME - minimal mocking.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
+import * as childProcess from "child_process";
 import { mkdirSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -74,6 +75,28 @@ describe("checkForUpdates", () => {
 });
 
 describe("checkForUpdatesInBackground", () => {
+  it("does not start an update process for local-only search in a terminal", async () => {
+    const stdoutDescriptor = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+    process.argv = [process.execPath, "jfp.ts", "search", "idea", "--local"];
+    const spawn = spyOn(childProcess, "spawn").mockImplementation(() => {
+      throw new Error("Unexpected background process");
+    });
+
+    try {
+      const { checkForUpdatesInBackground } = await import("../../src/lib/auto-update");
+      checkForUpdatesInBackground();
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      spawn.mockRestore();
+      if (stdoutDescriptor) {
+        Object.defineProperty(process.stdout, "isTTY", stdoutDescriptor);
+      } else {
+        Reflect.deleteProperty(process.stdout, "isTTY");
+      }
+    }
+  });
+
   it("does not throw in non-TTY environment", async () => {
     // Add --json flag to prevent spawning background process
     process.argv = [...process.argv, "--json"];

@@ -111,7 +111,7 @@ cli
   .option("--mine", "Search only your personal prompts")
   .option("--saved", "Search only your saved prompts")
   .option("--all", "Search everything (public + personal)")
-  .option("--local", "Search only local registry")
+  .option("--local", "Search cached and local prompts without network access")
   .option("--json", "Output JSON")
   .action(searchCommand);
 

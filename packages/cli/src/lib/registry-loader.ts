@@ -32,6 +32,11 @@ export interface LoadedRegistry {
   notModified?: boolean;
 }
 
+interface RegistryLoadOptions {
+  /** Use only on-disk and embedded prompts; never fetch or revalidate. */
+  offline?: boolean;
+}
+
 interface RegistryPayloadLike {
   prompts: Prompt[];
   bundles?: Bundle[];
@@ -279,7 +284,10 @@ async function fetchRegistry(
  * 2. Fetch fresh data in background
  * 3. Fall back to bundled data if no cache and fetch fails
  */
-export async function loadRegistry(env = process.env): Promise<LoadedRegistry> {
+export async function loadRegistry(
+  env = process.env,
+  options: RegistryLoadOptions = {}
+): Promise<LoadedRegistry> {
   const config = loadConfig(env);
   const { cachedPayload, cachedMeta } = readRegistryCache(config.registry);
   const cachedPromptValidation = validatePromptArray(cachedPayload?.prompts);
@@ -295,7 +303,7 @@ export async function loadRegistry(env = process.env): Promise<LoadedRegistry> {
   const packPrompts = readCachedPackPrompts(env);
 
   if (cachedPrompts?.length) {
-    if (!isCacheFresh(cachedMeta, config.registry.cacheTtl) && config.registry.autoRefresh) {
+    if (!options.offline && !isCacheFresh(cachedMeta, config.registry.cacheTtl) && config.registry.autoRefresh) {
       void refreshRegistry(env).catch(() => undefined);
     }
     return {
@@ -304,6 +312,16 @@ export async function loadRegistry(env = process.env): Promise<LoadedRegistry> {
       workflows: cachedWorkflows,
       meta: cachedMeta,
       source: "cache",
+    };
+  }
+
+  if (options.offline) {
+    return {
+      prompts: composePromptSources(bundledPrompts, packPrompts, offlinePrompts, localPrompts),
+      bundles: bundledBundles,
+      workflows: bundledWorkflows,
+      meta: null,
+      source: "bundled",
     };
   }
 
