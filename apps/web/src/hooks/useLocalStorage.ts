@@ -41,34 +41,35 @@ export function useLocalStorage<T>(
   options: { debounceMs?: number } = {}
 ): [T, (value: T | ((prev: T) => T)) => void, () => void] {
   const { debounceMs = 300 } = options;
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingWrite = useRef<{
+    key: string;
+    timer: ReturnType<typeof setTimeout>;
+    write: () => void;
+  } | null>(null);
   const initialValueRef = useRef<T>(initialValue);
   const latestValueRef: MutableRefObject<T> = useRef<T>(initialValue);
-  const latestSerializedRef = useRef<string | null>(null);
   const latestKeyRef = useRef<string>(key);
   const hasLatestValueRef = useRef(false);
-  const prevKeyRef = useRef<string>(key);
   const listenersRef = useRef(new Set<() => void>());
 
-  // Flush pending writes when switching keys
+  const finishPending = useCallback((pendingKey: string, persist: boolean) => {
+    const pending = pendingWrite.current;
+    if (!pending || pending.key !== pendingKey) return;
+    clearTimeout(pending.timer);
+    pendingWrite.current = null;
+    if (persist) pending.write();
+  }, []);
+
   useEffect(() => {
-    const oldKey = prevKeyRef.current;
-    if (oldKey !== key && debounceRef.current) {
-      clearTimeout(debounceRef.current);
-      debounceRef.current = null;
-      if (hasLatestValueRef.current) {
-        try {
-          window.localStorage.setItem(oldKey, JSON.stringify(latestValueRef.current));
-        } catch {
-          // Ignore errors on key-change flush
-        }
-      }
-    }
-    prevKeyRef.current = key;
-    latestKeyRef.current = key;
-    hasLatestValueRef.current = false;
-    latestSerializedRef.current = null;
-  }, [key]);
+    // The next render may already have read another prompt's snapshot. Flush
+    // the key and serialized value captured by the setter that scheduled it.
+    const flush = () => finishPending(key, true);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, [key, finishPending]);
 
   const notifyListeners = useCallback(() => {
     listenersRef.current.forEach((listener) => listener());
@@ -82,28 +83,18 @@ export function useLocalStorage<T>(
     try {
       const item = window.localStorage.getItem(key);
       if (item === null) {
-        latestSerializedRef.current = null;
         latestValueRef.current = initialValueRef.current;
         latestKeyRef.current = key;
         hasLatestValueRef.current = true;
         return latestValueRef.current;
       }
-      if (
-        hasLatestValueRef.current &&
-        latestKeyRef.current === key &&
-        latestSerializedRef.current === item
-      ) {
-        return latestValueRef.current;
-      }
       const parsed = JSON.parse(item) as T;
-      latestSerializedRef.current = item;
       latestValueRef.current = parsed;
       latestKeyRef.current = key;
       hasLatestValueRef.current = true;
       return parsed;
     } catch (error) {
       console.warn(`Error reading localStorage key "${key}":`, error);
-      latestSerializedRef.current = null;
       latestValueRef.current = initialValueRef.current;
       latestKeyRef.current = key;
       hasLatestValueRef.current = true;
@@ -118,17 +109,15 @@ export function useLocalStorage<T>(
         return () => listenersRef.current.delete(listener);
       }
       const handleStorage = (event: StorageEvent) => {
+        if (pendingWrite.current?.key === key) return; // The pending edit will be persisted next.
         if (event.key === key) {
           if (event.newValue === null) {
-            latestSerializedRef.current = null;
             latestValueRef.current = initialValueRef.current;
           } else {
             try {
-              latestSerializedRef.current = event.newValue;
               latestValueRef.current = JSON.parse(event.newValue) as T;
             } catch (error) {
               console.warn(`Error reading localStorage key "${key}":`, error);
-              latestSerializedRef.current = null;
               latestValueRef.current = initialValueRef.current;
             }
           }
@@ -177,13 +166,11 @@ export function useLocalStorage<T>(
       latestValueRef.current = valueToStore;
       latestKeyRef.current = key;
       hasLatestValueRef.current = true;
-      latestSerializedRef.current = shouldRemove ? null : serializedValue;
 
-      if (debounceRef.current) {
-        clearTimeout(debounceRef.current);
-      }
+      const previous = pendingWrite.current;
+      if (previous) finishPending(previous.key, previous.key !== key);
 
-      debounceRef.current = setTimeout(() => {
+      const write = () => {
         try {
           if (shouldRemove) {
             window.localStorage.removeItem(key);
@@ -192,65 +179,29 @@ export function useLocalStorage<T>(
           }
         } catch (error) {
           console.warn(`Error setting localStorage key "${key}":`, error);
-        } finally {
-          debounceRef.current = null;
         }
-      }, debounceMs);
+      };
+      const timer = setTimeout(() => finishPending(key, true), debounceMs);
+      pendingWrite.current = { key, timer, write };
 
       notifyListeners();
     },
-    [key, debounceMs, readValue, notifyListeners]
+    [key, debounceMs, readValue, notifyListeners, finishPending]
   );
 
   // Remove from storage
   const removeValue = useCallback(() => {
-    if (debounceRef.current) {
-      clearTimeout(debounceRef.current);
-      debounceRef.current = null;
-    }
+    finishPending(key, false);
     try {
       window.localStorage.removeItem(key);
       latestValueRef.current = initialValueRef.current;
       latestKeyRef.current = key;
       hasLatestValueRef.current = true;
-      latestSerializedRef.current = null;
       notifyListeners();
     } catch (error) {
       console.warn(`Error removing localStorage key "${key}":`, error);
     }
-  }, [key, notifyListeners]);
-
-  // Persist on unmount if there's a pending debounce
-  // NOTE: Only depends on `key`, NOT `storedValue` - we use latestValueRef to avoid
-  // the stale closure bug where cleanup would write old values on every state change
-  useEffect(() => {
-    return () => {
-      if (debounceRef.current) {
-        clearTimeout(debounceRef.current);
-        debounceRef.current = null;
-        // Use ref to get the actual latest value, not a stale closure
-        if (hasLatestValueRef.current) {
-          try {
-            if (typeof latestValueRef.current === "undefined") {
-              latestSerializedRef.current = null;
-              window.localStorage.removeItem(key);
-            } else {
-              const serialized = JSON.stringify(latestValueRef.current);
-              if (typeof serialized === "string") {
-                latestSerializedRef.current = serialized;
-                window.localStorage.setItem(key, serialized);
-              } else {
-                latestSerializedRef.current = null;
-                window.localStorage.removeItem(key);
-              }
-            }
-          } catch {
-            // Ignore errors on cleanup
-          }
-        }
-      }
-    };
-  }, [key]);
+  }, [key, notifyListeners, finishPending]);
 
   return [storedValue, setValue, removeValue];
 }

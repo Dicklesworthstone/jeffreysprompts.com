@@ -209,6 +209,17 @@ describe("useLocalStorage", () => {
       expect(result.current[0]).toBe("from-other-tab");
     });
 
+    it("keeps the pending local edit in view when a remote write arrives before its debounce", () => {
+      const { result } = renderHook(() => useLocalStorage("draft", ""));
+      act(() => result.current[1]("local"));
+      act(() => {
+        window.dispatchEvent(new StorageEvent("storage", { key: "draft", newValue: '"remote"' }));
+        vi.runAllTimers();
+      });
+      expect(result.current[0]).toBe("local");
+      expect(localStorage.getItem("draft")).toBe('"local"');
+    });
+
     it("ignores storage events for different keys", () => {
       const { result } = renderHook(() => useLocalStorage("my-key", "original"));
 
@@ -281,6 +292,26 @@ describe("useLocalStorage", () => {
       });
 
       expect(result.current[0]).toBe("default");
+    });
+
+    it("flushes the edited prompt to its own key when the next prompt already has a draft", () => {
+      localStorage.setItem("B", JSON.stringify({ project: "other" }));
+      const { result, rerender } = renderHook(
+        ({ key }) => useLocalStorage<Record<string, string>>(key, {}, { debounceMs: 100 }),
+        { initialProps: { key: "A" } }
+      );
+      act(() => result.current[1]({ project: "edited" }));
+      rerender({ key: "B" });
+      expect(result.current[0]).toEqual({ project: "other" });
+      expect(JSON.parse(localStorage.getItem("A")!)).toEqual({ project: "edited" });
+      expect(JSON.parse(localStorage.getItem("B")!)).toEqual({ project: "other" });
+    });
+
+    it("flushes a pending workflow draft when the page is hidden", () => {
+      const { result } = renderHook(() => useLocalStorage("draft", ""));
+      act(() => result.current[1]("write handoff notes"));
+      act(() => { window.dispatchEvent(new Event("pagehide")); });
+      expect(localStorage.getItem("draft")).toBe(JSON.stringify("write handoff notes"));
     });
 
     it("does not flush a removed value into the previous key when the key changes", () => {
