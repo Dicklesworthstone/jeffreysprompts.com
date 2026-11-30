@@ -20,25 +20,14 @@ import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 import { copyToClipboard } from "@/lib/clipboard";
 import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
+import { generateInstallScript } from "@jeffreysprompts/core/export/skill-document";
+import { exportPromptCollection } from "@/lib/prompt-export";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 
 interface BasketSidebarProps {
   isOpen: boolean;
   onClose: () => void;
 }
-
-const buildInstallCommand = (promptIds: string[]) => {
-  const baseUrl = typeof window !== "undefined"
-    ? window.location.origin
-    : "https://jeffreysprompts.com";
-  const params = new URLSearchParams();
-  if (promptIds.length > 0) {
-    params.set("ids", promptIds.join(","));
-  }
-  const query = params.toString();
-  const url = query ? `${baseUrl}/install.sh?${query}` : `${baseUrl}/install.sh`;
-  return `curl -fsSL "${url}" | bash`;
-};
 
 // Helper functions
 function downloadBlob(blob: Blob, filename: string) {
@@ -99,11 +88,7 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
     setExporting(true);
     try {
       const ids = basketPrompts.map((p) => p.id);
-      const params = new URLSearchParams({ format: "md", ids: ids.join(",") });
-      const response = await fetch(`/api/export?${params.toString()}`);
-      if (!response.ok) throw new Error("export_failed");
-      const blob = await response.blob();
-      const filename = basketPrompts.length === 1 ? `${basketPrompts[0].id}.md` : "prompts.zip";
+      const { blob, filename } = await exportPromptCollection(ids, "md");
       downloadBlob(blob, filename);
       toast({
         type: "success",
@@ -128,11 +113,8 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
     setExporting(true);
     try {
       const ids = basketPrompts.map((p) => p.id);
-      const params = new URLSearchParams({ format: "skill", ids: ids.join(",") });
-      const response = await fetch(`/api/export?${params.toString()}`);
-      if (!response.ok) throw new Error("export_failed");
-      const blob = await response.blob();
-      downloadBlob(blob, "skills.zip");
+      const { blob, filename } = await exportPromptCollection(ids, "skill");
+      downloadBlob(blob, filename);
       toast({
         type: "success",
         title: "Downloaded",
@@ -153,8 +135,7 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
   const handleCopyInstallCommand = async () => {
     if (basketPrompts.length === 0) return;
 
-    const ids = basketPrompts.map((p) => p.id);
-    const command = buildInstallCommand(ids);
+    const command = generateInstallScript(basketPrompts);
     const result = await copyToClipboard(command);
 
     if (result.success) {

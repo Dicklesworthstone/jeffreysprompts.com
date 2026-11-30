@@ -58,6 +58,10 @@
       "types": "./src/export/skills.ts",
       "import": "./src/export/skills.ts"
     },
+    "./export/skill-document": {
+      "types": "./src/export/skill-document.ts",
+      "import": "./src/export/skill-document.ts"
+    },
     "./template": {
       "types": "./src/template/index.ts",
       "import": "./src/template/index.ts"

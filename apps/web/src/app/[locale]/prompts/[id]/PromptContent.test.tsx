@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { NextRequest } from "next/server";
 import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
-import { POST } from "@/app/api/export/route";
 import { PromptContent } from "./PromptContent";
 
 const copy = vi.fn().mockResolvedValue({ success: true });
@@ -21,22 +19,13 @@ vi.mock("@/components/ChangelogAccordion", () => ({ ChangelogAccordion: () => nu
 vi.mock("@/components/reviews", () => ({ ReviewList: () => null }));
 vi.mock("@/components/reporting/ReportDialog", () => ({ ReportDialog: () => null }));
 vi.mock("@/components/sharing/ShareDialog", () => ({ ShareDialog: () => null }));
-vi.mock("@/lib/rate-limit", () => ({
-  createRateLimiter: () => ({ check: async () => ({ allowed: true }) }),
-  getTrustedClientIp: () => "127.0.0.1",
-}));
 
 describe("PromptContent compiled exports", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
-    // Exercise the real export route and core compiler at the network boundary.
-    globalThis.fetch = vi.fn(async (input, init) => {
-      if (input === "/api/export") {
-        return POST(new NextRequest("http://localhost/api/export", init));
-      }
-      return Response.json({});
-    }) as typeof fetch;
+    // Export the real registry through the shared compiler with no network.
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Network unavailable"));
   });
 
   afterEach(() => vi.restoreAllMocks());
@@ -66,6 +55,7 @@ describe("PromptContent compiled exports", () => {
     expect(copy.mock.calls[1][0]).toContain(skill);
     expect(copy.mock.calls[1][0]).toContain("<< 'JFP_SKILL'");
     expect(showError).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalledWith("/api/export", expect.anything());
   });
 
   it("displays authored defaults and rejects missing required variables", () => {

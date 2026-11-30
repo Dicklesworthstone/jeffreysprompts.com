@@ -1,33 +1,19 @@
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
+import { compileExport } from "./export-request";
 
 export type WorkflowExportFormat = "md" | "skill";
 
-/** Download the server-rendered workflow without sending draft content in a URL. */
+/** Compile and download the workflow locally, including while offline. */
 export async function downloadWorkflow(
   workflow: Workflow,
   format: WorkflowExportFormat
 ): Promise<void> {
-  const response = await fetch("/api/export", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workflow, format }),
-  });
-
-  if (!response.ok) {
-    const details = await response.json().catch(() => null);
-    throw new Error(
-      typeof details?.message === "string"
-        ? details.message
-        : "Could not export the workflow. Please try again."
-    );
-  }
-
-  const blob = await response.blob();
+  const exported = await compileExport({ workflow, format });
+  const blob = new Blob([exported.content], { type: exported.contentType });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
-  const safeId = workflow.id.replace(/[^a-z0-9-]/gi, "") || "workflow";
   link.href = url;
-  link.download = format === "skill" ? "SKILL.md" : `${safeId}.md`;
+  link.download = exported.filename;
   document.body.appendChild(link);
   try {
     link.click();

@@ -9,6 +9,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { PromptDetailModal } from "./PromptDetailModal";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
+import { promptsById } from "@jeffreysprompts/core/prompts/registry";
 
 // ---------------------------------------------------------------------------
 // Mocks
@@ -107,13 +108,26 @@ const promptWithVars: Prompt = {
 // Tests
 // ---------------------------------------------------------------------------
 
+const previousRegistryEntries = [basePrompt, promptWithVars].map((prompt) => ({
+  id: prompt.id,
+  value: promptsById.get(prompt.id),
+}));
+
 describe("PromptDetailModal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
+    promptsById.set(basePrompt.id, basePrompt);
+    promptsById.set(promptWithVars.id, promptWithVars);
   });
 
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const { id, value } of previousRegistryEntries) {
+      if (value) promptsById.set(id, value);
+      else promptsById.delete(id);
+    }
+  });
 
   it("returns null when prompt is null", () => {
     const { container } = render(
@@ -224,28 +238,17 @@ describe("PromptDetailModal", () => {
     expect(copiedText).toBe(basePrompt.content);
   });
 
-  it("copies install command when terminal install clicked", async () => {
-    const script = "mkdir -p skill && cat > skill/SKILL.md << 'END'\nRendered prompt\nEND";
-    const fetchExport = vi.fn().mockResolvedValue(new Response(script));
-    globalThis.fetch = fetchExport;
-    render(
-      <PromptDetailModal prompt={basePrompt} open={true} onClose={vi.fn()} />
-    );
+  it("copies a complete install command while offline", async () => {
+    const offlineFetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Network unavailable"));
+    render(<PromptDetailModal prompt={basePrompt} open={true} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Terminal Install" }));
 
-    const installButton = screen.getByText("Terminal Install").closest("button")!;
-    fireEvent.click(installButton);
-
-    await waitFor(() => {
-      expect(mockCopyToClipboard).toHaveBeenCalledTimes(1);
-    });
-
+    await waitFor(() => expect(mockCopyToClipboard).toHaveBeenCalledTimes(1));
     const copiedText = mockCopyToClipboard.mock.calls[0][0] as string;
-    expect(copiedText).toBe(script);
-    expect(fetchExport).toHaveBeenCalledWith("/api/export", expect.objectContaining({
-      method: "POST",
-      cache: "no-store",
-      body: JSON.stringify({ promptId: "test-prompt", format: "install", variables: {}, context: "" }),
-    }));
+    expect(copiedText).toContain('cat > "$HOME/.config/claude/skills/test-prompt/SKILL.md"');
+    expect(copiedText).toContain(basePrompt.content);
+    expect(copiedText).toContain("x_jfp_generated: true");
+    expect(offlineFetch).not.toHaveBeenCalled();
   });
 
   it("uses authored defaults in both inputs and preview", () => {
@@ -270,9 +273,7 @@ describe("PromptDetailModal", () => {
 
   it("keeps filled variables and context in copy, download and install", async () => {
     const user = userEvent.setup();
-    const script = "compiled install command";
-    const fetchExport = vi.fn().mockResolvedValue(new Response(script));
-    globalThis.fetch = fetchExport;
+    const offlineFetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Network unavailable"));
     const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:prompt");
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     render(<PromptDetailModal prompt={promptWithVars} open={true} onClose={vi.fn()} />);
@@ -290,19 +291,23 @@ describe("PromptDetailModal", () => {
     expect(await download.text()).toBe(preview);
 
     fireEvent.click(screen.getByRole("button", { name: "Terminal Install" }));
-    await waitFor(() => expect(mockCopyToClipboard).toHaveBeenCalledWith(script));
-    const body = JSON.parse(fetchExport.mock.calls[0][1].body);
-    expect(body.variables.APP_NAME).toBe("Demo");
-    expect(body.context).toBe("Private project context");
+    await waitFor(() => expect(mockCopyToClipboard).toHaveBeenCalledTimes(2));
+    const installed = mockCopyToClipboard.mock.calls[1][0] as string;
+    expect(installed).toContain(preview);
+    expect(installed).toContain("x_jfp_generated: true");
+    expect(offlineFetch).not.toHaveBeenCalled();
   });
 
-  it("reports export errors without copying an unrendered fallback", async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ message: "Export unavailable" }), { status: 503 }));
+  it("reports missing prompts without copying an unrendered fallback and allows retry", async () => {
+    promptsById.delete(basePrompt.id);
     render(<PromptDetailModal prompt={basePrompt} open={true} onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "Terminal Install" }));
-    await waitFor(() => expect(mockError).toHaveBeenCalledWith("Install export failed", "Export unavailable"));
+    await waitFor(() => expect(mockError).toHaveBeenCalledWith("Install export failed", "Prompt not found"));
     expect(mockCopyToClipboard).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Terminal Install" })).toBeEnabled();
+    promptsById.set(basePrompt.id, basePrompt);
+    fireEvent.click(screen.getByRole("button", { name: "Terminal Install" }));
+    await waitFor(() => expect(mockCopyToClipboard).toHaveBeenCalledTimes(1));
   });
 
   it("when to use and tips sections render when present", () => {

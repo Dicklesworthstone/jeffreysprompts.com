@@ -323,7 +323,10 @@ describe("WorkflowBuilder", () => {
   });
 
   it("preserves the existing draft when template replacement is canceled", () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    // happy-dom does not implement native confirmation dialogs.
+    const previousConfirm = Object.getOwnPropertyDescriptor(window, "confirm");
+    const confirm = vi.fn().mockReturnValue(false);
+    Object.defineProperty(window, "confirm", { configurable: true, value: confirm });
     try {
       render(<WorkflowBuilder />);
       fireEvent.change(screen.getByPlaceholderText("Workflow title..."), {
@@ -336,7 +339,8 @@ describe("WorkflowBuilder", () => {
       expect(screen.getByPlaceholderText("Workflow title...")).toHaveValue("Keep my draft");
       expect(screen.getByText("Steps (0)")).toBeInTheDocument();
     } finally {
-      confirm.mockRestore();
+      if (previousConfirm) Object.defineProperty(window, "confirm", previousConfirm);
+      else Reflect.deleteProperty(window, "confirm");
     }
   });
 
