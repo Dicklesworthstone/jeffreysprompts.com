@@ -3,6 +3,9 @@
  *
  * Exposes JeffreysPrompts via Model Context Protocol (MCP) for agent-native access.
  *
+ * Native prompts:
+ *   prompts/list and prompts/get - Discover templates and fill their arguments in an MCP client
+ *
  * Resources:
  *   prompt://<id> - Returns the rendered prompt content
  *
@@ -19,6 +22,10 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
   CallToolRequestSchema,
+  ErrorCode,
+  GetPromptRequestSchema,
+  ListPromptsRequestSchema,
+  McpError,
   ListResourcesRequestSchema,
   ListToolsRequestSchema,
   ReadResourceRequestSchema,
@@ -110,11 +117,46 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
     },
     {
       capabilities: {
+        prompts: {},
         resources: {},
         tools: {},
       },
     }
   );
+
+  // MCP clients use these methods to populate their native prompt pickers.
+  server.setRequestHandler(ListPromptsRequestSchema, async () => ({
+    prompts: prompts.map((prompt) => ({
+      name: prompt.id,
+      title: prompt.title,
+      description: prompt.description,
+      arguments: prompt.variables?.map((variable) => ({
+        name: variable.name,
+        description: variable.description ?? variable.label,
+        required: Boolean(variable.required && !variable.default?.trim()),
+      })),
+    })),
+  }));
+
+  server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+    const prompt = getPrompt(request.params.name);
+    if (!prompt) {
+      throw new McpError(ErrorCode.InvalidParams, `Unknown prompt: ${request.params.name}`);
+    }
+    const values = request.params.arguments ?? {};
+    const { missing, invalid } = validatePromptVariables(prompt, values);
+    if (missing.length || invalid.length) {
+      const issues = [
+        ...(missing.length ? [`Missing required variables: ${missing.join(", ")}`] : []),
+        ...invalid.map((issue) => issue.message),
+      ];
+      throw new McpError(ErrorCode.InvalidParams, issues.join(". "), { missing, invalid });
+    }
+    return {
+      description: prompt.description,
+      messages: [{ role: "user", content: { type: "text", text: renderPrompt(prompt, values) } }],
+    };
+  });
 
   // List available resources (all prompts)
   server.setRequestHandler(ListResourcesRequestSchema, async () => {

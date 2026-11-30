@@ -180,7 +180,7 @@ Claude Code skills are managed in **Jeffrey's Skills.md** (`jsm`). Use JFP for p
 | **Fuzzy Search** | fzf-style interactive search |
 | **Quick Start** | No args shows intuitive help in ~100 tokens |
 | **TTY Detection** | Auto-switches to JSON when piped |
-| **MCP Server Mode** | `jfp serve` exposes prompts as MCP resources and tools |
+| **MCP Server Mode** | `jfp serve` exposes the catalog in MCP prompt pickers, as readable resources, and through search and render tools |
 | **Registry Cache + Refresh** | Local cache status/refresh flow for public registry data |
 | **Collections, Notes, Sync (Pro)** | Premium account features for saving and organizing prompts |
 | **Graph + Impact Tools** | Inspect prompt relationships and export dependency graphs |

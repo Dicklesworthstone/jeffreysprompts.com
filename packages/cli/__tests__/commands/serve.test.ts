@@ -50,6 +50,29 @@ describe("MCP prompt compilation over stdio", () => {
     return JSON.parse((result.content as Array<{ type: string; text: string }>)[0].text);
   }
 
+  it("discovers and renders registry templates through the native MCP prompt picker", async () => {
+    expect(client.getServerCapabilities()?.prompts).toBeDefined();
+    const { prompts } = await client.listPrompts();
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toMatchObject({
+      name: "mcp-template", title: "MCP template",
+      arguments: [
+        { name: "TARGET", required: true },
+        { name: "STYLE", required: false },
+        { name: "FILE", required: false },
+      ],
+    });
+    const rendered = await client.getPrompt({ name: "mcp-template", arguments: { TARGET: "Atlas" } });
+    expect(rendered.messages).toEqual([{
+      role: "user", content: { type: "text", text: "Review Atlas using brief style. No file supplied." },
+    }]);
+    await expect(client.getPrompt({ name: "mcp-template" })).rejects.toThrow("Missing required variables");
+    await expect(client.getPrompt({
+      name: "mcp-template", arguments: { TARGET: "Atlas", STYLE: "missing" },
+    })).rejects.toThrow("choose one of");
+    await expect(client.getPrompt({ name: "unknown" })).rejects.toThrow("Unknown prompt");
+  });
+
   it("discovers the same registry through resources and filtered search", async () => {
     const resources = await client.listResources();
     expect(resources.resources.map((resource) => resource.uri)).toEqual(["prompt://mcp-template"]);
