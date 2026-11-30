@@ -221,6 +221,13 @@ describe("premiumPacksCommand", () => {
       if (url.pathname.endsWith("/cli/premium-packs/starter-pack/install") && init?.method === "POST") {
         return Promise.resolve(jsonResponse({ installed: true, packId: "starter-pack" }));
       }
+      if (url.pathname.endsWith("/cli/premium-packs/starter-pack") && init?.method === "GET") {
+        return Promise.resolve(jsonResponse({ pack: {
+          id: "starter-pack", title: "Starter Pack", version: "2.0.0",
+          promptCount: 1, isInstalled: true,
+          prompts: [{ id: "pack-prompt", title: "Pack Prompt", content: "Current pack instructions." }],
+        } }));
+      }
       return Promise.resolve(jsonResponse({ error: "not found" }, 404));
     });
 
@@ -228,6 +235,7 @@ describe("premiumPacksCommand", () => {
     const payload = parseOutput();
     expect(payload.packId).toBe("starter-pack");
     expect(payload.action).toBe("update");
+    expect(payload.cache).toMatchObject({ ok: true, version: "2.0.0" });
   });
 
   it("uninstalls a pack in JSON mode", async () => {

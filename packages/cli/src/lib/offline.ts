@@ -784,6 +784,23 @@ const createEmptyPacksManifest = (): PacksCacheManifest => ({
 
 export type CacheWriteResult = { ok: true } | { ok: false; error: string };
 
+/** Preserve the same nested template metadata supplied by the library API. */
+function normalizePackPrompt(value: unknown, version: string, created: string): Prompt | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const prompt = value as Record<string, unknown>;
+  const metadata = prompt.metadata && typeof prompt.metadata === "object" && !Array.isArray(prompt.metadata)
+    ? prompt.metadata as Record<string, unknown>
+    : {};
+  const normalized = normalizeSyncedPrompt({
+    ...metadata,
+    ...prompt,
+    author: typeof prompt.author === "string" && prompt.author.trim() ? prompt.author : undefined,
+    version: typeof prompt.version === "number" ? String(prompt.version) : prompt.version ?? version,
+    saved_at: created,
+  });
+  return normalized ? toOfflineLibraryPrompt(normalized) : null;
+}
+
 /**
  * Cache an installed pack payload for offline use.
  *
@@ -799,11 +816,26 @@ export function cachePremiumPack(pack: {
   publishedAt?: string | null;
   prompts?: unknown;
 }): CacheWriteResult {
-  if (!isSafePackId(pack.id)) {
+  if (typeof pack.id !== "string" || !isSafePackId(pack.id)) {
     return { ok: false, error: `Unsafe pack id: ${pack.id}` };
   }
 
   const now = new Date().toISOString();
+  // Validate the entire download before replacing a usable offline copy.
+  if (typeof pack.title !== "string" || !pack.title.trim() || !Array.isArray(pack.prompts)
+    || (pack.version != null && (typeof pack.version !== "string" || !pack.version.trim()))
+    || (pack.promptCount != null && (!Number.isSafeInteger(pack.promptCount)
+      || pack.promptCount !== pack.prompts.length))) {
+    return { ok: false, error: "Pack response has invalid or incomplete prompt contents" };
+  }
+  const promptIds = new Set<string>();
+  for (const value of pack.prompts) {
+    const prompt = normalizePackPrompt(value, pack.version ?? "1.0.0", pack.publishedAt || pack.installedAt || now);
+    if (!prompt || promptIds.has(prompt.id)) {
+      return { ok: false, error: "Pack response contains invalid or duplicate prompts" };
+    }
+    promptIds.add(prompt.id);
+  }
   const content = JSON.stringify(pack, null, 2);
   const hash = sha256Hex(content);
 
@@ -955,40 +987,8 @@ export function readCachedPackPrompts(env = process.env): Prompt[] {
 
     const packPrompts = Array.isArray(obj.prompts) ? obj.prompts : [];
     for (const item of packPrompts) {
-      if (!item || typeof item !== "object") continue;
-      const p = item as Record<string, unknown>;
-      const id = typeof p.id === "string" ? p.id : "";
-      const title = typeof p.title === "string" ? p.title : "";
-      const content = typeof p.content === "string" ? p.content : "";
-      if (!id || !title || !content) continue;
-
-      const description = typeof p.description === "string" ? p.description : "";
-      const category =
-        typeof p.category === "string" ? normalizePromptCategory(p.category) : "workflow";
-      const tags = Array.isArray(p.tags)
-        ? p.tags.map((t) => (typeof t === "string" ? t : "")).filter(Boolean)
-        : [];
-      const author =
-        typeof p.author === "string" && p.author.trim().length > 0
-          ? p.author
-          : OFFLINE_PROMPT_AUTHOR;
-      const version = typeof p.version === "string" ? p.version : packVersion ?? "1.0.0";
-      const created = normalizePromptDate(
-        typeof p.created === "string" ? p.created : packCreated
-      );
-
-      prompts.push({
-        id,
-        title,
-        description,
-        content,
-        category,
-        tags,
-        author,
-        version,
-        created,
-        featured: false,
-      });
+      const prompt = normalizePackPrompt(item, packVersion, packCreated);
+      if (prompt) prompts.push(prompt);
     }
   }
 

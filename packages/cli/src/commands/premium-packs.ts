@@ -5,7 +5,6 @@ import { apiClient, isAuthError, isNotFoundError, requiresPremium, type ApiRespo
 import { getCurrentUser, isLoggedIn } from "../lib/credentials";
 import {
   cachePremiumPack,
-  doesPackCachePayloadExist,
   getCachedPackEntry,
   isPackCacheHealthy,
   readPacksManifest,
@@ -183,7 +182,7 @@ async function listPremiumPacks(options: PacksOptions): Promise<void> {
       pack.version !== cachedVersion;
     const cacheMissing = pack.isInstalled && (!cached || cached.installed !== true);
     const cachePayloadMissing =
-      pack.isInstalled && cached?.installed === true && !doesPackCachePayloadExist(pack.id);
+      pack.isInstalled && cached?.installed === true && !isPackCacheHealthy(pack.id, cached.hash);
 
     return {
       ...pack,
@@ -332,20 +331,20 @@ async function showPackChangelog(id: string, options: PacksOptions): Promise<voi
 
 type InstallMode = "install" | "subscribe" | "update";
 
-const tryCachePack = async (id: string): Promise<{ ok: boolean; error?: string }> => {
+const tryCachePack = async (id: string): Promise<{ ok: boolean; error?: string; version?: string }> => {
   const response = await apiClient.get<PackDetailResponse>(`/cli/premium-packs/${id}`);
   if (!response.ok) {
     return { ok: false, error: response.error || "Failed to fetch pack for offline cache" };
   }
   const pack = response.data?.pack;
-  if (!pack) {
-    return { ok: false, error: "Pack detail missing from API response" };
+  if (!pack || pack.id !== id || !Array.isArray(pack.prompts) || pack.promptCount !== pack.prompts.length) {
+    return { ok: false, error: "Pack response has missing, mismatched, or incomplete contents" };
   }
   const result = cachePremiumPack(pack);
   if (!result.ok) {
     return { ok: false, error: result.error };
   }
-  return { ok: true };
+  return { ok: true, version: getCachedPackEntry(id)?.version };
 };
 
 async function installPremiumPack(
@@ -367,36 +366,54 @@ async function installPremiumPack(
   }
 
   const data = response.data;
+  if (data?.installed !== true || data.packId !== id) {
+    handleApiError(
+      { ok: false, status: 200, error: "Invalid pack installation receipt" },
+      options,
+      "Failed to confirm premium pack installation"
+    );
+    return;
+  }
 
   const cachedEntry = getCachedPackEntry(id);
   const cacheHealthy =
     cachedEntry?.installed === true && isPackCacheHealthy(id, cachedEntry.hash);
-  const shouldCache = !data?.alreadyInstalled || !cacheHealthy;
-  const cacheResult = shouldCache ? await tryCachePack(id) : { ok: true };
+  // Installation records a subscription, not the version downloaded locally.
+  const shouldCache = mode === "update" || !data.alreadyInstalled || !cacheHealthy;
+  const cacheResult = shouldCache ? await tryCachePack(id) : { ok: true, version: cachedEntry?.version };
+  const updateFailed = mode === "update" && !cacheResult.ok;
 
   if (shouldOutputJson(options)) {
     writeJson({
-      ...(data ?? { installed: true, packId: id }),
+      ...data,
       action: mode,
-      cache: cacheResult.ok ? { ok: true } : { ok: false, error: cacheResult.error },
+      ...(updateFailed ? { error: true, code: "cache_update_failed", message: cacheResult.error } : {}),
+      cache: cacheResult.ok
+        ? { ok: true, version: cacheResult.version, previousVersion: cachedEntry?.version }
+        : { ok: false, error: cacheResult.error },
     });
+    if (updateFailed) process.exit(1);
     return;
   }
 
-  if (data?.alreadyInstalled) {
-    console.log(chalk.yellow(mode === "update" ? "Pack already up to date." : "Pack already installed."));
+  if (mode === "update") {
+    if (!cacheResult.ok) {
+      console.error(chalk.red(`Could not update pack contents: ${cacheResult.error}`));
+      process.exit(1);
+    }
+    console.log(chalk.green("✓") + ` Pack refreshed${cacheResult.version ? ` to v${cacheResult.version}` : ""}.`);
+    return;
+  }
+
+  if (data.alreadyInstalled) {
+    console.log(chalk.yellow("Pack already installed."));
     if (!cacheResult.ok) {
       console.log(chalk.dim(`Note: Could not cache pack for offline use: ${cacheResult.error}`));
     }
     return;
   }
 
-  const message =
-    mode === "update"
-      ? "Pack updated."
-      : mode === "subscribe"
-        ? "Pack subscribed."
-        : "Pack installed.";
+  const message = mode === "subscribe" ? "Pack subscribed." : "Pack installed.";
   console.log(chalk.green("✓") + ` ${message}`);
   if (!cacheResult.ok) {
     console.log(chalk.dim(`Note: Could not cache pack for offline use: ${cacheResult.error}`));
