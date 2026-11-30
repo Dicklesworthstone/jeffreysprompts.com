@@ -5,8 +5,9 @@ import {
   submitAuthorResponse,
   deleteAuthorResponse,
   RESPONSE_MAX_LENGTH,
-} from "@/lib/reviews/review-store";
-import { getUserIdFromRequest, withUserId } from "@/lib/user-id";
+} from "@/lib/reviews/review-repository";
+import { withReviewStore } from "@/lib/reviews/review-http";
+import { getUserIdFromRequest } from "@/lib/user-id";
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -24,7 +25,7 @@ interface RouteParams {
  * The contentId from the review is used to look up the actual content author.
  * For MVP without a user/content ownership system, this is disabled.
  */
-export const POST = withUserId(async function POST(request: NextRequest, context: RouteParams) {
+export const POST = withReviewStore(async function POST(request: NextRequest, context: RouteParams) {
   const { id: reviewId } = await context.params;
   const userId = getUserIdFromRequest(request);
 
@@ -36,7 +37,7 @@ export const POST = withUserId(async function POST(request: NextRequest, context
     return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
 
-  const review = getReviewById(reviewId);
+  const review = await getReviewById(reviewId);
 
   if (!review) {
     return NextResponse.json({ error: "Review not found." }, { status: 404 });
@@ -86,7 +87,7 @@ export const POST = withUserId(async function POST(request: NextRequest, context
     );
   }
 
-  const result = submitAuthorResponse({
+  const result = await submitAuthorResponse({
     reviewId,
     authorId: userId,
     content,
@@ -108,7 +109,7 @@ export const POST = withUserId(async function POST(request: NextRequest, context
  *
  * Delete an author response
  */
-export const DELETE = withUserId(async function DELETE(request: NextRequest, context: RouteParams) {
+export const DELETE = withReviewStore(async function DELETE(request: NextRequest, context: RouteParams) {
   const { id: reviewId } = await context.params;
   const userId = getUserIdFromRequest(request);
 
@@ -120,7 +121,7 @@ export const DELETE = withUserId(async function DELETE(request: NextRequest, con
     return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
 
-  const review = getReviewById(reviewId);
+  const review = await getReviewById(reviewId);
 
   if (!review) {
     return NextResponse.json({ error: "Review not found." }, { status: 404 });
@@ -137,7 +138,7 @@ export const DELETE = withUserId(async function DELETE(request: NextRequest, con
     );
   }
 
-  const success = deleteAuthorResponse({
+  const success = await deleteAuthorResponse({
     reviewId,
     authorId: userId,
   });

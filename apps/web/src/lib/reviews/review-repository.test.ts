@@ -1,0 +1,421 @@
+/** @vitest-environment node */
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { mkdtemp } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createReviewRepository, ReviewStoreUnavailableError } from "./review-repository";
+import type { SubmitReviewInput } from "./review-store";
+
+const config = { url: "https://reviews-redis.test", token: "test-review-token" };
+const target = { contentType: "prompt" as const, contentId: "idea-wizard" };
+const submission: SubmitReviewInput = {
+  ...target, userId: "owner", rating: "up", content: "A useful review written by its owner.",
+};
+const clearMemory = () => {
+  delete (globalThis as unknown as Record<string, unknown>).__jfp_review_store__;
+};
+
+describe("review repository failure handling", () => {
+  beforeEach(clearMemory);
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it.each([
+    { url: config.url }, { token: config.token }, { url: "", token: "" },
+    { url: "http://reviews-redis.test", token: config.token },
+    { url: "https://user:password@reviews-redis.test", token: config.token },
+    { url: "https://reviews-redis.test?token=secret", token: config.token },
+  ])("rejects incomplete or unsafe configuration instead of accepting local writes: %j", async (settings) => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const client = createReviewRepository(settings);
+    await expect(client.submitReview(submission)).rejects.toBeInstanceOf(ReviewStoreUnavailableError);
+    await expect(client.listReviewsForContent(target)).rejects.toBeInstanceOf(ReviewStoreUnavailableError);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect((await createReviewRepository({}).listReviewsForContent(target)).total).toBe(0);
+  });
+
+  it.each([
+    { status: 503, body: "Unavailable" },
+    { status: 200, body: "not JSON" },
+    { status: 200, body: JSON.stringify({ error: "Redis error" }) },
+    { status: 200, body: JSON.stringify({ result: true }) },
+    { status: 200, body: JSON.stringify({ result: ["{}", false, 1] }) },
+  ])("does not acknowledge failed or malformed mutations: %j", async ({ status, body }) => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(body, { status }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(createReviewRepository(config).submitReview(submission)).rejects.toBeInstanceOf(ReviewStoreUnavailableError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds stalled requests and never retries an ambiguous mutation automatically", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn((_url, init: RequestInit) => new Promise((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new Error("Aborted")), { once: true });
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = createReviewRepository(config);
+    const pending = expect(client.submitReview(submission)).rejects.toBeInstanceOf(ReviewStoreUnavailableError);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await pending;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the local development backend and patch semantics available without Redis settings", async () => {
+    const client = createReviewRepository({});
+    const saved = await client.submitReview(submission);
+    await client.voteReview({ reviewId: saved.review.id, visitorId: "reader", isHelpful: true });
+    await client.updateReview({ reviewId: saved.review.id, userId: "owner", rating: "down" });
+    expect(await client.getReviewById(saved.review.id)).toMatchObject({
+      content: submission.content, rating: "down", helpfulCount: 1,
+    });
+    expect(await client.updateReview({ reviewId: saved.review.id, userId: "intruder", content: "Forbidden edit" })).toBeNull();
+    expect(await client.deleteReview({ reviewId: saved.review.id, userId: "owner" })).toBe(true);
+    expect(await client.updateReview({ reviewId: saved.review.id, userId: "owner", content: "Stale edit" })).toBeNull();
+  });
+});
+
+// Execute the actual shipped Lua against isolated Redis. Only adapt its REST
+// transport; storage operations and concurrent mutations are never simulated.
+const redisServerPath = process.env.JFP_TEST_REDIS_SERVER;
+const redisCliPath = process.env.JFP_TEST_REDIS_CLI;
+const execFileAsync = promisify(execFile);
+
+describe.skipIf(!redisServerPath || !redisCliPath)("written reviews with real Redis", () => {
+  let server: ChildProcess;
+  let connectionArgs: string[];
+
+  async function redis(args: Array<string | number>): Promise<unknown> {
+    const { stdout } = await execFileAsync(redisCliPath!, [
+      ...connectionArgs, "--json", ...args.map(String),
+    ], { timeout: 5_000, maxBuffer: 2 * 1024 * 1024 });
+    return JSON.parse(stdout);
+  }
+
+  const pendingReviewsKey = "jfp:{reviews:v1}:reported";
+  async function pendingReviewIds(): Promise<string[]> {
+    const keys = await redis(["ZRANGE", pendingReviewsKey, 0, -1]) as string[];
+    return Promise.all(keys.map(async key => {
+      const raw = await redis(["HGET", key, "review"]);
+      return (JSON.parse(String(raw)) as { id: string }).id;
+    }));
+  }
+
+  const restTransport = async (url: unknown, init?: RequestInit) => {
+    expect(url).toBe(config.url);
+    expect(init?.method).toBe("POST");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + config.token);
+    expect(init?.cache).toBe("no-store");
+    expect(init?.redirect).toBe("error");
+    const body = JSON.parse(String(init?.body)) as Array<string | number>;
+    // Upstash strict Lua locking also covers dynamically read review records
+    // through this declared common hash tag.
+    if (body[0] === "EVAL") {
+      const keys = body.slice(3, 3 + Number(body[2]));
+      expect(keys.every(key => String(key).includes("{reviews:v1}"))).toBe(true);
+    }
+    try {
+      return Response.json({ result: await redis(body) });
+    } catch {
+      return Response.json({ error: "Redis command failed" });
+    }
+  };
+
+  beforeAll(async () => {
+    const directory = await mkdtemp(join(tmpdir(), "jfp-review-redis-test-"));
+    const socket = join(directory, "redis.sock");
+    let listenArgs = ["--port", "0", "--unixsocket", socket];
+    connectionArgs = ["-s", socket];
+    if (process.env.JFP_TEST_REDIS_TRANSPORT === "tcp") {
+      const probe = createServer();
+      await new Promise<void>((resolve, reject) => {
+        probe.once("error", reject);
+        probe.listen(0, "127.0.0.1", () => resolve());
+      });
+      const address = probe.address();
+      if (!address || typeof address === "string") throw new Error("No loopback port allocated");
+      const port = String(address.port);
+      await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
+      listenArgs = ["--bind", "127.0.0.1", "--port", port];
+      connectionArgs = ["-h", "127.0.0.1", "-p", port];
+    }
+    server = spawn(redisServerPath!, [
+      ...listenArgs, "--save", "", "--appendonly", "no", "--dir", directory,
+    ], { stdio: ["ignore", "pipe", "pipe"] });
+    await new Promise<void>((resolve, reject) => {
+      let output = "";
+      const timer = setTimeout(() => reject(new Error("Redis did not become ready: " + output)), 5_000);
+      server.once("error", error => { clearTimeout(timer); reject(error); });
+      server.once("exit", code => { clearTimeout(timer); reject(new Error("Redis exited: " + code + "\n" + output)); });
+      server.stderr?.on("data", (data: Buffer) => { output = (output + data.toString()).slice(-8_000); });
+      server.stdout?.on("data", (data: Buffer) => {
+        output = (output + data.toString()).slice(-8_000);
+        if (data.toString().includes("Ready to accept connections")) { clearTimeout(timer); resolve(); }
+      });
+    });
+  });
+
+  beforeEach(async () => {
+    await redis(["FLUSHDB"]);
+    clearMemory();
+    vi.stubGlobal("fetch", vi.fn(restTransport));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+  afterAll(async () => {
+    if (!server?.pid || server.exitCode !== null) return;
+    await new Promise<void>(resolve => {
+      server.once("exit", () => resolve());
+      server.kill("SIGTERM");
+    });
+  });
+
+  it("persists text, votes, responses and reports across independent clients without process memory", async () => {
+    const first = createReviewRepository(config);
+    const second = createReviewRepository(config);
+    const saved = await first.submitReview({
+      ...submission, displayName: "<b>Alice</b>",
+      content: "Useful <strong>prompt</strong> & clear examples.",
+    });
+    clearMemory();
+    expect(await second.getUserReview(submission)).toMatchObject({
+      content: "Useful prompt & clear examples.", displayName: "Alice",
+    });
+    await second.voteReview({ reviewId: saved.review.id, visitorId: "reader", isHelpful: true });
+    await first.submitAuthorResponse({ reviewId: saved.review.id, authorId: "prompt-author", content: "Thank you <i>reader</i>." });
+    expect(await second.getReviewById(saved.review.id)).toMatchObject({
+      helpfulCount: 1, authorResponse: { authorId: "prompt-author", content: "Thank you reader." },
+    });
+    expect(await first.getVote({ reviewId: saved.review.id, visitorId: "reader" })).toMatchObject({ isHelpful: true });
+    expect(await pendingReviewIds()).toEqual([]);
+    expect(await second.reportReview({ reviewId: saved.review.id, reporterId: "moderator", reason: "Needs review" })).toBe(true);
+    expect(await pendingReviewIds()).toEqual([saved.review.id]);
+    expect(await first.listReviewsForContent(target)).toEqual({ reviews: [], total: 0, hasMore: false });
+    expect(await second.getReviewSummary(target)).toEqual({
+      ...target, totalReviews: 0, recentReviews: 0, averageHelpfulness: 0,
+    });
+    expect((await first.listReviewsForContent({ ...target, includeReported: true })).reviews[0]).toMatchObject({
+      reported: true, reportInfo: { reason: "Needs review" }, helpfulCount: 1,
+    });
+  });
+
+  it("serializes duplicate submissions and votes without inflating counts", async () => {
+    const first = createReviewRepository(config);
+    const second = createReviewRepository(config);
+    const saved = await Promise.all(Array.from({ length: 8 }, (_, index) =>
+      (index % 2 ? first : second).submitReview(submission)));
+    expect(saved.filter(result => result.isNew)).toHaveLength(1);
+    const id = saved[0].review.id;
+    await Promise.all(Array.from({ length: 12 }, (_, index) =>
+      (index % 2 ? first : second).voteReview({ reviewId: id, visitorId: "reader-" + index, isHelpful: true })));
+    await Promise.all(Array.from({ length: 8 }, (_, index) =>
+      (index % 2 ? first : second).voteReview({ reviewId: id, visitorId: "reader-0", isHelpful: false })));
+    expect(await second.getReviewById(id)).toMatchObject({ helpfulCount: 11, notHelpfulCount: 1 });
+    expect(await first.getReviewSummary(target)).toEqual({
+      ...target, totalReviews: 1, recentReviews: 1, averageHelpfulness: 92,
+    });
+  });
+
+  it("preserves concurrent disjoint edits even when both callers read the old review first", async () => {
+    const first = createReviewRepository(config);
+    const second = createReviewRepository(config);
+    const saved = await first.submitReview(submission);
+    let updatesWaiting = 0;
+    let release!: () => void;
+    const bothReady = new Promise<void>(resolve => { release = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url, init: RequestInit) => {
+      const args = JSON.parse(String(init.body)) as Array<string | number>;
+      if (args[0] === "EVAL" && args[args.length - 3] === "update") {
+        updatesWaiting++;
+        if (updatesWaiting === 2) release();
+        await bothReady;
+      }
+      return restTransport(url, init);
+    }));
+    await Promise.all([
+      first.updateReview({ reviewId: saved.review.id, userId: "owner", content: "The edited review text." }),
+      second.updateReview({ reviewId: saved.review.id, userId: "owner", rating: "down" }),
+    ]);
+    expect(updatesWaiting).toBe(2);
+    expect(await first.getReviewById(saved.review.id)).toMatchObject({
+      content: "The edited review text.", rating: "down", createdAt: saved.review.createdAt,
+    });
+  });
+
+  it("preserves votes and responses during edits, and never clears a concurrent report", async () => {
+    const first = createReviewRepository(config);
+    const second = createReviewRepository(config);
+    const saved = await first.submitReview(submission);
+    await Promise.all([
+      first.updateReview({ reviewId: saved.review.id, userId: "owner", content: "Content edited during voting." }),
+      second.voteReview({ reviewId: saved.review.id, visitorId: "reader", isHelpful: true }),
+      second.submitAuthorResponse({ reviewId: saved.review.id, authorId: "prompt-author", content: "An author response." }),
+    ]);
+    await Promise.all([
+      first.updateReview({ reviewId: saved.review.id, userId: "owner", rating: "down" }),
+      second.reportReview({ reviewId: saved.review.id, reporterId: "moderator" }),
+    ]);
+    expect(await first.getReviewById(saved.review.id)).toMatchObject({
+      content: "Content edited during voting.", rating: "down", helpfulCount: 1,
+      reported: true, authorResponse: { content: "An author response." },
+    });
+    expect((await second.getReviewSummary(target)).totalReviews).toBe(0);
+    expect(await pendingReviewIds()).toEqual([saved.review.id]);
+  });
+
+  it("does not resurrect a review deleted after a stale edit reads it", async () => {
+    const first = createReviewRepository(config);
+    const second = createReviewRepository(config);
+    const saved = await first.submitReview(submission);
+    let announceReady!: () => void;
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { announceReady = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url, init: RequestInit) => {
+      const args = JSON.parse(String(init.body)) as Array<string | number>;
+      if (args[0] === "EVAL" && args[args.length - 3] === "update") {
+        announceReady();
+        await gate;
+      }
+      return restTransport(url, init);
+    }));
+    const staleEdit = first.updateReview({ reviewId: saved.review.id, userId: "owner", content: "An edit arriving after deletion." });
+    await ready;
+    expect(await second.deleteReview({ reviewId: saved.review.id, userId: "owner" })).toBe(true);
+    release();
+    expect(await staleEdit).toBeNull();
+    expect(await first.getReviewById(saved.review.id)).toBeNull();
+    expect((await second.listReviewsForContent(target)).total).toBe(0);
+  });
+
+  it.each(["report", "delete"] as const)("does not apply a stale vote after %s wins the race", async (operation) => {
+    const first = createReviewRepository(config);
+    const second = createReviewRepository(config);
+    const saved = await first.submitReview(submission);
+    await first.voteReview({ reviewId: saved.review.id, visitorId: "earlier-reader", isHelpful: true });
+    let announceReady!: () => void;
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { announceReady = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url, init: RequestInit) => {
+      const args = JSON.parse(String(init.body)) as Array<string | number>;
+      if (args[0] === "EVAL" && args[args.length - 3] === "vote") {
+        announceReady();
+        await gate;
+      }
+      return restTransport(url, init);
+    }));
+    const staleVote = first.voteReview({ reviewId: saved.review.id, visitorId: "late-reader", isHelpful: true });
+    await ready;
+    const changed = operation === "report"
+      ? await second.reportReview({ reviewId: saved.review.id, reporterId: "moderator" })
+      : await second.deleteReview({ reviewId: saved.review.id, userId: "owner" });
+    release();
+    expect(changed).toBe(true);
+    expect(await staleVote).toBeNull();
+    expect(await first.getVote({ reviewId: saved.review.id, visitorId: "late-reader" })).toBeNull();
+    expect(await first.getReviewSummary(target)).toEqual({
+      ...target, totalReviews: 0, recentReviews: 0, averageHelpfulness: 0,
+    });
+    expect(await pendingReviewIds()).toEqual(operation === "report" ? [saved.review.id] : []);
+    if (operation === "report") {
+      expect(await first.getReviewById(saved.review.id)).toMatchObject({ reported: true, helpfulCount: 1 });
+    } else {
+      expect(await first.getReviewById(saved.review.id)).toBeNull();
+      expect(await first.getVote({ reviewId: saved.review.id, visitorId: "earlier-reader" })).toBeNull();
+    }
+  });
+
+  it("enforces ownership and clears votes, responses and indexes on deletion", async () => {
+    const client = createReviewRepository(config);
+    const saved = await client.submitReview(submission);
+    await client.voteReview({ reviewId: saved.review.id, visitorId: "reader", isHelpful: true });
+    await client.submitAuthorResponse({ reviewId: saved.review.id, authorId: "author", content: "A response." });
+    expect(await client.updateReview({ reviewId: saved.review.id, userId: "intruder", rating: "down" })).toBeNull();
+    expect(await client.deleteReview({ reviewId: saved.review.id, userId: "intruder" })).toBe(false);
+    expect(await client.deleteAuthorResponse({ reviewId: saved.review.id, authorId: "intruder" })).toBe(false);
+    expect(await client.reportReview({ reviewId: saved.review.id, reporterId: "reporter" })).toBe(true);
+    expect(await pendingReviewIds()).toEqual([saved.review.id]);
+    expect(await client.deleteReview({ reviewId: saved.review.id, userId: "owner" })).toBe(true);
+    expect(await pendingReviewIds()).toEqual([]);
+    expect(await client.getVote({ reviewId: saved.review.id, visitorId: "reader" })).toBeNull();
+    const recreated = await client.submitReview(submission);
+    expect(recreated.review).toMatchObject({ helpfulCount: 0, notHelpfulCount: 0, authorResponse: null, reported: false });
+    expect(recreated.summary.totalReviews).toBe(1);
+    expect(await pendingReviewIds()).toEqual([]);
+  });
+
+  it("paginates, ranks, filters reported reviews and counts recent reviews from shared indexes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const client = createReviewRepository(config);
+    const oldest = await client.submitReview(submission);
+    vi.setSystemTime(new Date("2026-02-10T00:00:00.000Z"));
+    const middle = await client.submitReview({ ...submission, userId: "second" });
+    vi.setSystemTime(new Date("2026-02-11T00:00:00.000Z"));
+    const newest = await client.submitReview({ ...submission, userId: "third" });
+    await client.voteReview({ reviewId: middle.review.id, visitorId: "reader", isHelpful: true });
+    expect((await client.listReviewsForContent({ ...target, limit: 1 })).reviews.map(r => r.id)).toEqual([newest.review.id]);
+    expect(await client.listReviewsForContent({ ...target, limit: 0 })).toEqual({ reviews: [], total: 3, hasMore: true });
+    expect((await client.listReviewsForContent({ ...target, limit: 1, offset: 1 })).reviews.map(r => r.id)).toEqual([middle.review.id]);
+    expect((await client.listReviewsForContent({ ...target, sortBy: "oldest" })).reviews.map(r => r.id)).toEqual([
+      oldest.review.id, middle.review.id, newest.review.id,
+    ]);
+    expect((await client.listReviewsForContent({ ...target, sortBy: "most-helpful" })).reviews.map(r => r.id)).toEqual([
+      middle.review.id, newest.review.id, oldest.review.id,
+    ]);
+    expect(await client.getReviewSummary(target)).toEqual({
+      ...target, totalReviews: 3, recentReviews: 2, averageHelpfulness: 100,
+    });
+    await client.reportReview({ reviewId: middle.review.id, reporterId: "moderator" });
+    expect((await client.listReviewsForContent({ ...target, sortBy: "most-helpful" })).reviews.map(r => r.id)).toEqual([
+      newest.review.id, oldest.review.id,
+    ]);
+    expect((await client.listReviewsForContent({ ...target, sortBy: "most-helpful", includeReported: true })).reviews[0].id).toBe(middle.review.id);
+    expect(await client.getReviewSummary(target)).toEqual({
+      ...target, totalReviews: 2, recentReviews: 1, averageHelpfulness: 0,
+    });
+    vi.setSystemTime(new Date("2026-02-12T00:00:00.000Z"));
+    await client.reportReview({ reviewId: oldest.review.id, reporterId: "moderator" });
+    expect(await pendingReviewIds()).toEqual([middle.review.id, oldest.review.id]);
+    const queueBeforeEdit = await redis(["ZRANGE", pendingReviewsKey, 0, -1, "WITHSCORES"]);
+    vi.setSystemTime(new Date("2026-02-13T00:00:00.000Z"));
+    await client.updateReview({ reviewId: middle.review.id, userId: "second", content: "Edited while awaiting moderation." });
+    expect(await redis(["ZRANGE", pendingReviewsKey, 0, -1, "WITHSCORES"])).toEqual(queueBeforeEdit);
+  });
+
+  it("validates Redis key types and counters before changing a review", async () => {
+    const client = createReviewRepository(config);
+    const saved = await client.submitReview(submission);
+    const call = vi.mocked(fetch).mock.calls.find(([, init]) => {
+      const args = JSON.parse(String(init?.body));
+      return args[0] === "EVAL" && args[2] === 8;
+    })!;
+    const keys = (JSON.parse(String(call[1]?.body)) as Array<string | number>).slice(3, 11);
+    expect(keys[7]).toBe(pendingReviewsKey);
+    const originalRecord = await redis(["HGET", keys[0], "review"]);
+    await redis(["HSET", keys[6], "helpful", "-1"]);
+    await expect(client.updateReview({ reviewId: saved.review.id, userId: "owner", content: "Should never be stored." }))
+      .rejects.toBeInstanceOf(ReviewStoreUnavailableError);
+    expect(await redis(["HGET", keys[0], "review"])).toBe(originalRecord);
+    await redis(["HSET", keys[6], "helpful", "0"]);
+    await redis(["SET", pendingReviewsKey, "wrong Redis type"]);
+    await expect(client.reportReview({ reviewId: saved.review.id, reporterId: "moderator" }))
+      .rejects.toBeInstanceOf(ReviewStoreUnavailableError);
+    expect(await redis(["HGET", keys[0], "review"])).toBe(originalRecord);
+    expect((await client.listReviewsForContent(target)).total).toBe(1);
+    await redis(["DEL", pendingReviewsKey]);
+    await redis(["DEL", keys[3]]);
+    await redis(["SET", keys[3], "wrong Redis type"]);
+    await expect(client.deleteReview({ reviewId: saved.review.id, userId: "owner" }))
+      .rejects.toBeInstanceOf(ReviewStoreUnavailableError);
+    expect(await redis(["HGET", keys[0], "review"])).toBe(originalRecord);
+  });
+});

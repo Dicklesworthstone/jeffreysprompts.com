@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { getReviewById, voteReview, getVote } from "@/lib/reviews/review-store";
-import { getOrCreateUserId, getUserIdFromRequest, withUserId } from "@/lib/user-id";
+import { getReviewById, voteReview, getVote } from "@/lib/reviews/review-repository";
+import { withReviewStore } from "@/lib/reviews/review-http";
+import { getOrCreateUserId, getUserIdFromRequest } from "@/lib/user-id";
 import { checkMultipleLimits, createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const reviewVoteRateLimiter = createRateLimiter({
@@ -19,7 +20,7 @@ interface RouteParams {
  *
  * Returns the current user's vote on a review
  */
-export const GET = withUserId(async function GET(request: NextRequest, context: RouteParams) {
+export const GET = withReviewStore(async function GET(request: NextRequest, context: RouteParams) {
   const { id: reviewId } = await context.params;
   const userId = getUserIdFromRequest(request);
 
@@ -27,13 +28,13 @@ export const GET = withUserId(async function GET(request: NextRequest, context: 
     return NextResponse.json({ error: "Review ID is required." }, { status: 400 });
   }
 
-  const review = getReviewById(reviewId);
+  const review = await getReviewById(reviewId);
 
   if (!review) {
     return NextResponse.json({ error: "Review not found." }, { status: 404 });
   }
 
-  const vote = userId ? getVote({ reviewId, visitorId: userId }) : null;
+  const vote = userId ? await getVote({ reviewId, visitorId: userId }) : null;
 
   return NextResponse.json({
     reviewId,
@@ -49,14 +50,14 @@ export const GET = withUserId(async function GET(request: NextRequest, context: 
  * Body:
  * - isHelpful: boolean
  */
-export const POST = withUserId(async function POST(request: NextRequest, context: RouteParams) {
+export const POST = withReviewStore(async function POST(request: NextRequest, context: RouteParams) {
   const { id: reviewId } = await context.params;
 
   if (!reviewId) {
     return NextResponse.json({ error: "Review ID is required." }, { status: 400 });
   }
 
-  const review = getReviewById(reviewId);
+  const review = await getReviewById(reviewId);
 
   if (!review) {
     return NextResponse.json({ error: "Review not found." }, { status: 404 });
@@ -105,14 +106,14 @@ export const POST = withUserId(async function POST(request: NextRequest, context
     return NextResponse.json({ error: "You cannot vote on your own review." }, { status: 400 });
   }
 
-  const result = voteReview({
+  const result = await voteReview({
     reviewId,
     visitorId: userId,
     isHelpful: payload.isHelpful,
   });
 
   if (!result) {
-    return NextResponse.json({ error: "Failed to submit vote." }, { status: 500 });
+    return NextResponse.json({ error: "Review changed. Please reload and try again." }, { status: 409 });
   }
 
   const response = NextResponse.json({

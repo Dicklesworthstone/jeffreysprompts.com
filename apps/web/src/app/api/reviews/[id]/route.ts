@@ -3,10 +3,12 @@ import type { NextRequest } from "next/server";
 import {
   getReviewById,
   deleteReview,
+  updateReview,
   getReviewSummary,
   REVIEW_MAX_LENGTH,
-} from "@/lib/reviews/review-store";
-import { getUserIdFromRequest, withUserId } from "@/lib/user-id";
+} from "@/lib/reviews/review-repository";
+import { withReviewStore } from "@/lib/reviews/review-http";
+import { getUserIdFromRequest } from "@/lib/user-id";
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -17,14 +19,14 @@ interface RouteParams {
  *
  * Returns a single review by ID
  */
-export async function GET(request: NextRequest, context: RouteParams) {
+export const GET = withReviewStore(async function GET(request: NextRequest, context: RouteParams) {
   const { id: reviewId } = await context.params;
 
   if (!reviewId) {
     return NextResponse.json({ error: "Review ID is required." }, { status: 400 });
   }
 
-  const review = getReviewById(reviewId);
+  const review = await getReviewById(reviewId);
 
   if (!review) {
     return NextResponse.json({ error: "Review not found." }, { status: 404 });
@@ -35,14 +37,14 @@ export async function GET(request: NextRequest, context: RouteParams) {
   }
 
   return NextResponse.json({ review });
-}
+});
 
 /**
  * DELETE /api/reviews/[id]
  *
  * Deletes a review (only by the author)
  */
-export const DELETE = withUserId(async function DELETE(request: NextRequest, context: RouteParams) {
+export const DELETE = withReviewStore(async function DELETE(request: NextRequest, context: RouteParams) {
   const { id: reviewId } = await context.params;
   const userId = getUserIdFromRequest(request);
 
@@ -54,21 +56,21 @@ export const DELETE = withUserId(async function DELETE(request: NextRequest, con
     return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
 
-  const review = getReviewById(reviewId);
+  const review = await getReviewById(reviewId);
 
   if (!review || review.userId !== userId) {
     return NextResponse.json({ error: "Review not found." }, { status: 404 });
   }
 
-  const success = deleteReview({ reviewId, userId });
+  const success = await deleteReview({ reviewId, userId });
 
   if (!success) {
-    return NextResponse.json({ error: "Failed to delete review." }, { status: 500 });
+    return NextResponse.json({ error: "Review not found." }, { status: 404 });
   }
 
   return NextResponse.json({
     success: true,
-    summary: getReviewSummary({
+    summary: await getReviewSummary({
       contentType: review.contentType,
       contentId: review.contentId,
     }),
@@ -84,7 +86,7 @@ export const DELETE = withUserId(async function DELETE(request: NextRequest, con
  * - content?: string (new review text)
  * - rating?: "up" | "down" (new rating)
  */
-export const PUT = withUserId(async function PUT(request: NextRequest, context: RouteParams) {
+export const PUT = withReviewStore(async function PUT(request: NextRequest, context: RouteParams) {
   const { id: reviewId } = await context.params;
   const userId = getUserIdFromRequest(request);
 
@@ -96,7 +98,7 @@ export const PUT = withUserId(async function PUT(request: NextRequest, context: 
     return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
 
-  const review = getReviewById(reviewId);
+  const review = await getReviewById(reviewId);
 
   if (!review || review.userId !== userId) {
     return NextResponse.json({ error: "Review not found." }, { status: 404 });
@@ -131,18 +133,17 @@ export const PUT = withUserId(async function PUT(request: NextRequest, context: 
     return NextResponse.json({ error: "Invalid rating value. Must be 'up' or 'down'." }, { status: 400 });
   }
 
-  // Re-import to get the store update function
-  const { submitReview } = await import("@/lib/reviews/review-store");
-
-  // We need to use submitReview which handles store updates and sanitization
-  const result = submitReview({
-    contentType: review.contentType,
-    contentId: review.contentId,
-    userId: review.userId,
-    displayName: review.displayName ?? undefined,
-    rating: newRating !== undefined ? (newRating as "up" | "down") : review.rating,
-    content: newContent !== undefined ? newContent : review.content,
+  // Patch only submitted fields. The repository checks ownership and existence
+  // atomically, preserving concurrent votes, reports and disjoint edits.
+  const result = await updateReview({
+    reviewId, userId,
+    ...(newRating === undefined ? {} : { rating: newRating as "up" | "down" }),
+    ...(newContent === undefined ? {} : { content: newContent }),
   });
+
+  if (!result) {
+    return NextResponse.json({ error: "Review not found." }, { status: 404 });
+  }
 
   return NextResponse.json({
     success: true,

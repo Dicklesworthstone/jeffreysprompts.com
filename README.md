@@ -458,6 +458,13 @@ In the Bun CLI, `jfp config set registry.verifyIntegrity true` enables SHA-256 v
 
 The Rust CLI ships an offline catalog. Its `jfp refresh` command installs public prompts and ordered bundle memberships together in SQLite, preserving saved prompts and local overrides. Run `jfp bundles` or `jfp bundle <id>` to see the installed groups. Set `JFP_REGISTRY_URL` to refresh from a compatible mirror.
 
+The native Rust binary also supports `jfp serve` over MCP stdio. It exposes the
+installed SQLite catalog through native prompt pickers, `prompt://<id>` resources,
+and the `search_prompts` and `render_prompt` tools. Run `jfp serve --config` for a
+client configuration snippet. `jfp refresh` and `jfp import-jsonl` updates become
+visible to an existing server on its next catalog request. MCP variables and
+context are supplied as text; file variables never read paths on the server.
+
 ### Project Structure
 
 ```
@@ -510,13 +517,19 @@ The Next.js app exposes more than just prompt listing endpoints. Current route g
 
 Those APIs back public browsing features plus internal/admin workflows that live in the same monorepo.
 
-Ratings, share links, and request quotas use shared Redis storage when both
+Ratings, written reviews, share links, and request quotas use shared Redis storage when both
 `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are configured. Ratings keep
 one vote per visitor and content item, and update votes and totals atomically
 across server instances. Summary and leaderboard reads batch their requests;
 prompt, bundle, and workflow summaries use the corresponding catalog.
 
-With neither Redis setting present, ratings and shares use process-local storage
+Written reviews retain their text, helpful votes, author responses, and report
+state across server instances. Edits apply only submitted fields; atomic ownership
+and existence checks preserve concurrent changes and prevent deleted reviews
+from being recreated by a stale edit. Review listing and summaries use shared
+indexes, and deleted or reported reviews stop appearing in public results.
+
+With neither Redis setting present, ratings, reviews, and shares use process-local storage
 for development. Once either setting is present, incomplete configuration or a
 backend outage returns a temporary-unavailable response instead of accepting a
 vote into a separate local store. Persistent deployments should configure both

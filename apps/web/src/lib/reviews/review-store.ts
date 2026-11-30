@@ -1,8 +1,8 @@
 /**
  * Review Store
  *
- * In-memory store for written reviews (V2 of Ratings & Reviews).
- * Follows the same patterns as rating-store.ts for consistency.
+ * Browser-safe types, text normalization and local memory backend for reviews.
+ * Server routes use review-repository.ts for shared persistence when configured.
  *
  * Features:
  * - Written reviews with optional text
@@ -82,7 +82,7 @@ const MAX_REVIEWS_IN_MEMORY = 50000;
  * entities here would leak `&amp;` / `&#x27;` into the UI and edit forms.
  * The store strips executable markup patterns and returns plain text.
  */
-function sanitizeUserInput(input: string): string {
+export function sanitizeReviewText(input: string): string {
   let text = input;
 
   // Remove script and style tags with content
@@ -115,7 +115,7 @@ function getStore(): ReviewStore {
   return globalStore[STORE_KEY];
 }
 
-function makeReviewId(contentType: RatingContentType, contentId: string, userId: string): string {
+export function makeReviewId(contentType: RatingContentType, contentId: string, userId: string): string {
   return `review:${contentType}:${contentId}:${userId}`;
 }
 
@@ -261,11 +261,11 @@ export function submitReview(input: SubmitReviewInput): SubmitReviewResult {
   const existing = store.reviews.get(reviewId);
 
   // Sanitize and truncate content
-  const sanitizedContent = sanitizeUserInput(input.content.trim()).slice(0, MAX_REVIEW_LENGTH);
+  const sanitizedContent = sanitizeReviewText(input.content.trim()).slice(0, MAX_REVIEW_LENGTH);
 
   // Sanitize displayName as well
   const sanitizedDisplayName = input.displayName
-    ? sanitizeUserInput(input.displayName.trim()).slice(0, 50)
+    ? sanitizeReviewText(input.displayName.trim()).slice(0, 50)
     : null;
 
   const review: Review = existing
@@ -404,7 +404,7 @@ export function submitAuthorResponse(input: {
   const responseId = `response:${input.reviewId}`;
 
   // Sanitize and truncate content
-  const sanitizedContent = sanitizeUserInput(input.content.trim()).slice(0, MAX_RESPONSE_LENGTH);
+  const sanitizedContent = sanitizeReviewText(input.content.trim()).slice(0, MAX_RESPONSE_LENGTH);
 
   const existing = review.authorResponse;
 

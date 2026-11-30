@@ -7,10 +7,11 @@ import {
   submitReview,
   REVIEW_MAX_LENGTH,
   type ReviewSortBy,
-} from "@/lib/reviews/review-store";
+} from "@/lib/reviews/review-repository";
+import { withReviewStore } from "@/lib/reviews/review-http";
 import { isRatingContentType } from "@/lib/ratings/rating-store";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
-import { getOrCreateUserId, getUserIdFromRequest, withUserId } from "@/lib/user-id";
+import { getOrCreateUserId, getUserIdFromRequest } from "@/lib/user-id";
 
 const MAX_ID_LENGTH = 200;
 
@@ -47,7 +48,7 @@ const VALID_SORT_VALUES = new Set<ReviewSortBy>(["newest", "oldest", "most-helpf
  *
  * Returns list of reviews with pagination info
  */
-export const GET = withUserId(async function GET(request: NextRequest) {
+export const GET = withReviewStore(async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
   const contentType = normalizeText(searchParams.get("contentType") ?? "");
   const contentId = normalizeText(searchParams.get("contentId") ?? "");
@@ -74,7 +75,7 @@ export const GET = withUserId(async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Invalid content id." }, { status: 400 });
   }
 
-  const { reviews, total, hasMore } = listReviewsForContent({
+  const { reviews, total, hasMore } = await listReviewsForContent({
     contentType,
     contentId,
     limit,
@@ -83,8 +84,10 @@ export const GET = withUserId(async function GET(request: NextRequest) {
     sortBy,
   });
 
-  const summary = getReviewSummary({ contentType, contentId });
-  const userReview = userId ? getUserReview({ contentType, contentId, userId }) : null;
+  const [summary, userReview] = await Promise.all([
+    getReviewSummary({ contentType, contentId }),
+    userId ? getUserReview({ contentType, contentId, userId }) : null,
+  ]);
 
   // User-specific data means private caching
   const cacheControl = userId
@@ -123,7 +126,7 @@ export const GET = withUserId(async function GET(request: NextRequest) {
  *
  * Returns the created/updated review
  */
-export const POST = withUserId(async function POST(request: NextRequest) {
+export const POST = withReviewStore(async function POST(request: NextRequest) {
   const clientIp = getTrustedClientIp(request);
   const rateLimit = await reviewRateLimiter.check(clientIp);
   if (!rateLimit.allowed) {
@@ -185,7 +188,7 @@ export const POST = withUserId(async function POST(request: NextRequest) {
 
   const { userId, cookie } = getOrCreateUserId(request);
 
-  const result = submitReview({
+  const result = await submitReview({
     contentType,
     contentId,
     userId,

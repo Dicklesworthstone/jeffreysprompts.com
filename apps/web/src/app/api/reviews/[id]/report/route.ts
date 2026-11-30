@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { getReviewById, reportReview } from "@/lib/reviews/review-store";
-import { getOrCreateUserId, withUserId } from "@/lib/user-id";
+import { getReviewById, reportReview } from "@/lib/reviews/review-repository";
+import { withReviewStore } from "@/lib/reviews/review-http";
+import { getOrCreateUserId } from "@/lib/user-id";
 import { checkMultipleLimits, createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const reviewReportRateLimiter = createRateLimiter({
@@ -22,14 +23,14 @@ interface RouteParams {
  * Body:
  * - reason?: string (optional reason for reporting)
  */
-export const POST = withUserId(async function POST(request: NextRequest, context: RouteParams) {
+export const POST = withReviewStore(async function POST(request: NextRequest, context: RouteParams) {
   const { id: reviewId } = await context.params;
 
   if (!reviewId) {
     return NextResponse.json({ error: "Review ID is required." }, { status: 400 });
   }
 
-  const review = getReviewById(reviewId);
+  const review = await getReviewById(reviewId);
 
   if (!review) {
     return NextResponse.json({ error: "Review not found." }, { status: 404 });
@@ -75,14 +76,14 @@ export const POST = withUserId(async function POST(request: NextRequest, context
     return NextResponse.json({ error: "You cannot report your own review." }, { status: 400 });
   }
 
-  const success = reportReview({
+  const success = await reportReview({
     reviewId,
     reporterId: userId,
     reason,
   });
 
   if (!success) {
-    return NextResponse.json({ error: "Failed to report review." }, { status: 500 });
+    return NextResponse.json({ error: "Review changed. Please reload and try again." }, { status: 409 });
   }
 
   const response = NextResponse.json({

@@ -93,7 +93,7 @@ describe("reviews API route", () => {
       expect(payload.error).toBe("Invalid content id.");
     });
 
-    it("returns empty reviews with public cache headers", async () => {
+    it("returns empty reviews without caching mutable review state", async () => {
       const request = makeRequest(
         "http://localhost/api/reviews?contentType=prompt&contentId=test"
       );
@@ -105,7 +105,7 @@ describe("reviews API route", () => {
       expect(payload.summary.totalReviews).toBe(0);
       expect(payload.pagination.total).toBe(0);
       expect(payload.pagination.hasMore).toBe(false);
-      expect(response.headers.get("Cache-Control")).toContain("public");
+      expect(response.headers.get("Cache-Control")).toContain("no-store");
     });
 
     it("returns private cache headers when userId is present", async () => {
