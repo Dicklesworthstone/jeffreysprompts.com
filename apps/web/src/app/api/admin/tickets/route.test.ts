@@ -1,14 +1,28 @@
 /**
  * Tests for /api/admin/tickets (GET, PUT)
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { randomUUID } from "node:crypto";
-import { createSupportTicket } from "@/lib/support/ticket-store";
+import { createSupportTicket, getSupportTicket } from "@/lib/support/ticket-store";
 import { GET, PUT } from "./route";
 
 const TOKEN = randomUUID();
-const NO_STORE = "no-store";
+const NO_STORE = "private, no-store, max-age=0";
+
+function seedTicket() {
+  return createSupportTicket({
+    name: "A Developer", email: "developer@example.com", subject: "CLI fails to refresh",
+    message: "Steps:\n1. Start the CLI\n2. Refresh", category: "technical", priority: "high",
+    reviewNote: "Review this report privately",
+  });
+}
+
+function updateRequest(payload: Record<string, unknown>) {
+  return authedRequest("http://localhost/api/admin/tickets", {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+  });
+}
 
 function authedRequest(url: string, init?: RequestInit): NextRequest {
   const headers = new Headers(init?.headers);
@@ -33,6 +47,8 @@ describe("/api/admin/tickets", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     for (const [key, value] of Object.entries(envBackup)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -130,7 +146,7 @@ describe("/api/admin/tickets", () => {
       const res = await PUT(
         authedRequest("http://localhost/api/admin/tickets", {
           method: "PUT",
-          body: JSON.stringify({ ticketNumber: "NONEXISTENT" }),
+          body: JSON.stringify({ ticketNumber: "NONEXISTENT", status: "closed", expectedUpdatedAt: "2026-01-01T00:00:00.000Z" }),
           headers: { "content-type": "application/json" },
         })
       );
@@ -138,8 +154,6 @@ describe("/api/admin/tickets", () => {
     });
 
     it("returns 400 for invalid status", async () => {
-      // We need a ticket that exists - let's create one via the public API first
-      // The ticket store may have seed data; if not this will 404 which is fine
       const res = await PUT(
         authedRequest("http://localhost/api/admin/tickets", {
           method: "PUT",
@@ -147,8 +161,7 @@ describe("/api/admin/tickets", () => {
           headers: { "content-type": "application/json" },
         })
       );
-      // Either 404 (no ticket) or 400 (invalid status) - both are valid
-      expect([400, 404]).toContain(res.status);
+      expect(res.status).toBe(400);
     });
 
     it("handles invalid JSON body", async () => {
@@ -173,4 +186,82 @@ describe("/api/admin/tickets", () => {
       expect(res.status).toBe(400);
     });
   });
+
+  it("returns safe queue summaries and a separate complete private conversation", async () => {
+    const ticket = seedTicket();
+    const list = await GET(authedRequest("http://localhost/api/admin/tickets"));
+    const queue = await list.json();
+    expect(queue.canManage).toBe(true);
+    expect(queue.tickets[0]).not.toHaveProperty("accessToken");
+    expect(queue.tickets[0]).not.toHaveProperty("message");
+    expect(queue.tickets[0]).not.toHaveProperty("messages");
+    expect(queue.tickets[0]).not.toHaveProperty("notes");
+    const detail = await GET(authedRequest("http://localhost/api/admin/tickets?ticketNumber=" + ticket.ticketNumber));
+    expect(detail.headers.get("cache-control")).toBe(NO_STORE);
+    const body = await detail.json();
+    expect(body.ticket.messages[0].body).toBe(ticket.message);
+    expect(body.ticket.notes[0].body).toBe("Review this report privately");
+    expect(body.ticket).not.toHaveProperty("accessToken");
+  });
+
+  it("applies a reply, internal note and explicit resolved status in one edit", async () => {
+    const ticket = seedTicket();
+    const response = await PUT(updateRequest({
+      ticketNumber: ticket.ticketNumber, expectedUpdatedAt: ticket.updatedAt, status: "resolved",
+      reply: "The issue is fixed.\nPlease retry.", note: "Confirmed with the reporter.",
+    }));
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.ticket.status).toBe("resolved");
+    expect(body.ticket.messages).toHaveLength(2);
+    expect(body.ticket.messages[1].body).toBe("The issue is fixed.\nPlease retry.");
+    expect(body.ticket.notes).toHaveLength(2);
+    expect(body.ticket.updatedAt > ticket.createdAt).toBe(true);
+    expect(body.ticket).not.toHaveProperty("accessToken");
+  });
+
+  it.each([12, " ", "x".repeat(2001)])("validates every field before changing status or adding a reply: %j", async note => {
+    const ticket = seedTicket();
+    const before = structuredClone(ticket);
+    const response = await PUT(updateRequest({
+      ticketNumber: ticket.ticketNumber, expectedUpdatedAt: ticket.updatedAt, status: "closed",
+      reply: "Must not be added", note,
+    }));
+    expect(response.status).toBe(400);
+    expect(getSupportTicket(ticket.ticketNumber)).toEqual(before);
+  });
+
+  it("requires the displayed version and rejects a stale decision without partial edits", async () => {
+    const ticket = seedTicket();
+    const expectedUpdatedAt = ticket.updatedAt;
+    expect((await PUT(updateRequest({ ticketNumber: ticket.ticketNumber, status: "closed" }))).status).toBe(400);
+    const first = await PUT(updateRequest({ ticketNumber: ticket.ticketNumber, expectedUpdatedAt, note: "Fresh note" }));
+    expect(first.status).toBe(200);
+    const changed = structuredClone(getSupportTicket(ticket.ticketNumber));
+    const stale = await PUT(updateRequest({
+      ticketNumber: ticket.ticketNumber, expectedUpdatedAt, reply: "Stale reply", status: "closed",
+    }));
+    expect(stale.status).toBe(409);
+    expect((await stale.json()).code).toBe("conflict");
+    expect(getSupportTicket(ticket.ticketNumber)).toEqual(changed);
+  });
+
+  it("returns controlled private 503 responses for storage failures without accepting edits", async () => {
+    const ticket = seedTicket();
+    const before = structuredClone(ticket);
+    vi.stubEnv("UPSTASH_REDIS_REST_URL", "https://support-redis.test");
+    vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", "test-token");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("Unavailable", { status: 503 })));
+    for (const response of [
+      await GET(authedRequest("http://localhost/api/admin/tickets")),
+      await GET(authedRequest("http://localhost/api/admin/tickets?ticketNumber=" + ticket.ticketNumber)),
+      await PUT(updateRequest({ ticketNumber: ticket.ticketNumber, expectedUpdatedAt: ticket.updatedAt, status: "closed" })),
+    ]) {
+      expect(response.status).toBe(503);
+      expect(response.headers.get("cache-control")).toBe(NO_STORE);
+      expect(response.headers.get("retry-after")).toBe("5");
+    }
+    expect(getSupportTicket(ticket.ticketNumber)).toEqual(before);
+  });
+
 });

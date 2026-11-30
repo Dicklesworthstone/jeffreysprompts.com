@@ -560,6 +560,21 @@ Restoration reinstates the review and its helpful votes in public results.
 Decisions are checked against the displayed review version, so an intervening
 edit or moderation action requires the operator to refresh before acting.
 
+Support tickets require both Redis settings in production. Accepted requests,
+customer conversations, and internal notes persist across server instances and
+deployments. If persistence is missing or unavailable, the API returns a private
+`503` response instead of claiming receipt. Process-local tickets remain available
+for unconfigured development environments.
+
+The support inbox at `/admin/tickets` uses the same administrator token and browser
+session. Support, admin, and super-admin roles can open complete conversations,
+reply to customers, add private notes, and change status. Each edit checks the
+displayed ticket version and applies its reply, note, and final status together;
+a concurrent change requires reloading while keeping the operator's draft.
+The queue supports filtering, search, and indexed pagination; broad searches ask
+for narrower filters instead of returning incomplete results. Customer replies
+and support replies appear in the ticket conversation.
+
 With neither Redis setting present, ratings, reviews, and shares use process-local storage
 for development. Once either setting is present, incomplete configuration or a
 backend outage returns a temporary-unavailable response instead of accepting a

@@ -6,12 +6,8 @@ import {
   isSupportCategory,
   isSupportPriority,
 } from "@/lib/support/tickets";
-import {
-  addSupportTicketReply,
-  addSupportTicketNote,
-  createSupportTicket,
-  getSupportTicket,
-} from "@/lib/support/ticket-store";
+import { createSupportTicketRepository } from "@/lib/support/ticket-repository";
+import { withSupportStore } from "@/lib/support/ticket-http";
 import { checkContentForSpam } from "@/lib/moderation/spam-check";
 import { createRateLimiter, checkMultipleLimits, getTrustedClientIp } from "@/lib/rate-limit";
 
@@ -33,15 +29,7 @@ const MAX_NAME_LENGTH = 80;
 const MAX_SUBJECT_LENGTH = 140;
 const MAX_MESSAGE_LENGTH = 2000;
 
-/**
- * Rate limiters for support ticket creation.
- *
- * LIMITATION: These use in-memory storage which resets on Vercel deployments
- * and serverless cold starts. This provides per-instance protection only.
- * For stronger protection, configure Upstash Redis via environment variables.
- *
- * @see /src/lib/rate-limit/rate-limiter.ts for upgrade instructions
- */
+// Configured Redis shares both quotas and ticket state across serverless workers.
 const ipRateLimiter = createRateLimiter({
   name: "support-ip",
   windowMs: 24 * 60 * 60 * 1000, // 24 hours
@@ -94,7 +82,7 @@ function noStoreRateLimitJson(body: unknown, retryAfterSeconds: number) {
   return response;
 }
 
-export async function POST(request: NextRequest) {
+async function createTicket(request: NextRequest) {
   let payload: Record<string, unknown>;
 
   try {
@@ -110,7 +98,7 @@ export async function POST(request: NextRequest) {
   const name = typeof payload.name === "string" ? payload.name.trim() : "";
   const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
   const subject = typeof payload.subject === "string" ? normalizeText(payload.subject) : "";
-  const message = typeof payload.message === "string" ? normalizeText(payload.message) : "";
+  const message = typeof payload.message === "string" ? payload.message.trim() : "";
   const category = typeof payload.category === "string" ? payload.category : "";
   const priority = typeof payload.priority === "string" ? payload.priority : "";
   const honeypot = typeof payload.company === "string" ? payload.company.trim() : undefined;
@@ -127,7 +115,7 @@ export async function POST(request: NextRequest) {
     return noStoreJson({ error: `Name must be ${MAX_NAME_LENGTH} characters or fewer.` }, { status: 400 });
   }
 
-  if (!EMAIL_REGEX.test(email)) {
+  if (email.length > 254 || !EMAIL_REGEX.test(email)) {
     return noStoreJson({ error: "Enter a valid email address." }, { status: 400 });
   }
 
@@ -150,6 +138,9 @@ export async function POST(request: NextRequest) {
     { limiter: emailRateLimiter, key: `email:${email}` },
   ]);
 
+  if (rateLimitResult.backendUnavailable) {
+    return noStoreJson({ error: "Support requests are temporarily unavailable." }, { status: 503, headers: { "Retry-After": "5" } });
+  }
   if (!rateLimitResult.allowed) {
     return noStoreRateLimitJson(
       { error: "Support request limit reached. Please try again later." },
@@ -172,7 +163,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const ticket = createSupportTicket({
+  const ticket = await createSupportTicketRepository().create({
     name,
     email,
     subject,
@@ -180,17 +171,10 @@ export async function POST(request: NextRequest) {
     category,
     priority,
     status: spamCheck.requiresReview ? "pending" : "open",
+    reviewNote: spamCheck.requiresReview
+      ? `Auto-flagged for review (${Math.round(spamCheck.confidence * 100)}% confidence): ${spamCheck.reasons.join("; ")}`
+      : undefined,
   });
-
-  if (spamCheck.requiresReview) {
-    addSupportTicketNote({
-      ticketNumber: ticket.ticketNumber,
-      author: "support",
-      body: `Auto-flagged for review (${Math.round(spamCheck.confidence * 100)}% confidence): ${spamCheck.reasons.join("; ")}`,
-    });
-  }
-
-  // In production, send confirmation email and notify support staff here.
 
   return noStoreJson({
     success: true,
@@ -208,12 +192,15 @@ export async function POST(request: NextRequest) {
   });
 }
 
-export async function GET(request: NextRequest) {
+async function getTicket(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
   const ticketNumber = searchParams.get("ticketNumber")?.trim().toUpperCase() ?? "";
   const ticketToken = searchParams.get("ticketToken")?.trim() ?? "";
 
   const lookupLimit = await lookupRateLimiter.check(`ip:${getTrustedClientIp(request)}`);
+  if (lookupLimit.backendUnavailable) {
+    return noStoreJson({ error: "Ticket lookup is temporarily unavailable." }, { status: 503, headers: { "Retry-After": "5" } });
+  }
   if (!lookupLimit.allowed) {
     return noStoreRateLimitJson(
       { error: "Too many lookup requests. Please try again later." },
@@ -228,7 +215,10 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const ticket = getSupportTicket(ticketNumber);
+  if (ticketNumber.length > 80 || ticketToken.length > 128) {
+    return noStoreJson({ error: "Ticket not found." }, { status: 404 });
+  }
+  const ticket = await createSupportTicketRepository().get(ticketNumber);
   if (!ticket || !safeTokenEqual(ticket.accessToken, ticketToken)) {
     return noStoreJson({ error: "Ticket not found." }, { status: 404 });
   }
@@ -249,7 +239,7 @@ export async function GET(request: NextRequest) {
   );
 }
 
-export async function PUT(request: NextRequest) {
+async function replyToTicket(request: NextRequest) {
   let payload: Record<string, unknown>;
 
   try {
@@ -264,7 +254,7 @@ export async function PUT(request: NextRequest) {
 
   const ticketNumber = typeof payload.ticketNumber === "string" ? payload.ticketNumber.trim().toUpperCase() : "";
   const ticketToken = typeof payload.ticketToken === "string" ? payload.ticketToken.trim() : "";
-  const message = typeof payload.message === "string" ? normalizeText(payload.message) : "";
+  const message = typeof payload.message === "string" ? payload.message.trim() : "";
 
   if (!ticketNumber || !ticketToken || !message) {
     return noStoreJson(
@@ -280,9 +270,14 @@ export async function PUT(request: NextRequest) {
     );
   }
 
+  if (ticketNumber.length > 80 || ticketToken.length > 128) {
+    return noStoreJson({ error: "Ticket not found." }, { status: 404 });
+  }
+
   // Authenticate before rate limiting to avoid leaking ticket existence
   // via rate limit bucket consumption on unauthenticated requests.
-  const ticket = getSupportTicket(ticketNumber);
+  const repository = createSupportTicketRepository();
+  const ticket = await repository.get(ticketNumber);
   if (!ticket || !safeTokenEqual(ticket.accessToken, ticketToken)) {
     return noStoreJson({ error: "Ticket not found." }, { status: 404 });
   }
@@ -293,6 +288,9 @@ export async function PUT(request: NextRequest) {
 
   const clientIp = getTrustedClientIp(request);
   const ipReplyLimit = await replyIpRateLimiter.check(`ip:${clientIp}`);
+  if (ipReplyLimit.backendUnavailable) {
+    return noStoreJson({ error: "Ticket replies are temporarily unavailable." }, { status: 503, headers: { "Retry-After": "5" } });
+  }
   if (!ipReplyLimit.allowed) {
     return noStoreRateLimitJson(
       { error: "Too many replies. Please try again later." },
@@ -302,6 +300,9 @@ export async function PUT(request: NextRequest) {
 
   // Apply per-ticket throttling only after the request is authenticated.
   const ticketReplyLimit = await replyTicketRateLimiter.check(`ticket:${ticketNumber}`);
+  if (ticketReplyLimit.backendUnavailable) {
+    return noStoreJson({ error: "Ticket replies are temporarily unavailable." }, { status: 503, headers: { "Retry-After": "5" } });
+  }
   if (!ticketReplyLimit.allowed) {
     return noStoreRateLimitJson(
       { error: "Too many replies. Please try again later." },
@@ -320,23 +321,25 @@ export async function PUT(request: NextRequest) {
     );
   }
 
-  const updated = addSupportTicketReply({
+  const result = await repository.mutate({
     ticketNumber,
-    author: "user",
-    body: message,
+    actor: "user",
+    accessToken: ticketToken,
+    reply: message,
+    note: spamCheck.requiresReview
+      ? `Reply auto-flagged for review (${Math.round(spamCheck.confidence * 100)}% confidence): ${spamCheck.reasons.join("; ")}`
+      : undefined,
   });
-
-  if (!updated) {
-    return noStoreJson({ error: "Unable to update ticket." }, { status: 400 });
+  if (result.outcome === "not_found") {
+    return noStoreJson({ error: "Ticket not found." }, { status: 404 });
   }
-
-  if (spamCheck.requiresReview) {
-    addSupportTicketNote({
-      ticketNumber: ticket.ticketNumber,
-      author: "support",
-      body: `Reply auto-flagged for review (${Math.round(spamCheck.confidence * 100)}% confidence): ${spamCheck.reasons.join("; ")}`,
-    });
+  if (result.outcome === "closed") {
+    return noStoreJson({ error: "This ticket is closed." }, { status: 400 });
   }
+  if (result.outcome !== "updated") {
+    return noStoreJson({ error: "This ticket has reached its conversation limit. Start a new ticket." }, { status: 409 });
+  }
+  const updated = result.ticket;
 
   return noStoreJson(
     {
@@ -350,3 +353,7 @@ export async function PUT(request: NextRequest) {
     }
   );
 }
+
+export const POST = withSupportStore(createTicket);
+export const GET = withSupportStore(getTicket);
+export const PUT = withSupportStore(replyToTicket);
