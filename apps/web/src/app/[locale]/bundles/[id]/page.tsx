@@ -42,18 +42,6 @@ const iconMap: Record<BundleIcon, React.ComponentType<{ className?: string }>> =
   star: Star,
 };
 
-const buildInstallCommand = (promptIds: string[]) => {
-  const params = new URLSearchParams();
-  if (promptIds.length > 0) {
-    params.set("ids", promptIds.join(","));
-  }
-  const query = params.toString();
-  const url = query
-    ? `https://jeffreysprompts.com/install.sh?${query}`
-    : "https://jeffreysprompts.com/install.sh";
-  return `curl -fsSL "${url}" | bash`;
-};
-
 // ============================================================================
 // Static Generation
 // ============================================================================
@@ -114,7 +102,8 @@ export default async function BundleDetailPage({ params }: PageProps) {
 
   const prompts = getBundlePrompts(bundle);
   const IconComponent = bundle.icon ? iconMap[bundle.icon] : Package;
-  const installCommand = buildInstallCommand(bundle.promptIds);
+  const installUrl = `https://jeffreysprompts.com/install.sh?${new URLSearchParams({ bundle: bundle.id })}`;
+  const installCommand = `curl -fsSL "${installUrl}" | bash`;
   const skillMdContent = generateBundleSkillMd(bundle);
 
   return (
