@@ -62,11 +62,15 @@ function getHelpData() {
       copying_exporting: [
         { name: "copy <id>", description: "Copy prompt to clipboard", options: ["--fill", "--json"] },
         { name: "render <id>", description: "Render prompt with variables", options: ["--fill", "--context", "--stdin", "--json"] },
-        { name: "export [...ids]", description: "Export as markdown", options: ["--format", "--all", "--stdout", "--json"] },
+        { name: "export [...ids]", description: "Export prompts, bundles, or workflows as markdown", options: ["--format", "--output-dir", "--all", "--bundle", "--workflow", "--stdout", "--json"] },
       ],
       bundles: [
         { name: "bundles", description: "List available bundles", options: ["--json"] },
         { name: "bundle <id>", description: "Show bundle details", options: ["--json"] },
+      ],
+      workflows: [
+        { name: "workflows", description: "List available prompt workflows", options: ["--json"] },
+        { name: "workflow <id>", description: "Show ordered steps, prompt content, and handoff notes", options: ["--json"] },
       ],
       registry: [
         { name: "status", description: "Show cache status", options: ["--json"] },
@@ -100,6 +104,9 @@ function getHelpData() {
       { command: "jfp search 'readme documentation'", description: "Search for documentation prompts" },
       { command: "jfp show idea-wizard --raw", description: "Show raw prompt content" },
       { command: "jfp export idea-wizard --format md", description: "Export a prompt as markdown" },
+      { command: "jfp workflows --json", description: "Discover ordered prompt workflows" },
+      { command: "jfp workflow new-feature --json", description: "Read every step and prompt in a workflow" },
+      { command: "jfp export --workflow new-feature --stdout", description: "Print a complete workflow as markdown" },
       { command: "jfp completion --shell zsh", description: "Generate zsh completion script" },
       { command: "jfp render my-prompt --VAR=value", description: "Render prompt with variable substitution" },
       { command: "jfp list --json | jq -r '.prompts[].id'", description: "Get all prompt IDs with jq" },
@@ -164,12 +171,18 @@ JeffreysPrompts CLI v${version}
   sections.push(formatCommand("copy <id>", "Copy prompt to clipboard"));
   sections.push(formatCommand("render <id>", "Render prompt with variables"));
   sections.push(formatCommand("export [...ids]", "Export as markdown"));
+  sections.push(chalk.dim("    Export a collection: --bundle <id> or --workflow <id>"));
   sections.push("");
 
   // Bundles
   sections.push(chalk.yellow("  Bundles"));
   sections.push(formatCommand("bundles", "List available bundles"));
   sections.push(formatCommand("bundle <id>", "Show bundle details"));
+  sections.push("");
+
+  sections.push(chalk.yellow("  Workflows"));
+  sections.push(formatCommand("workflows", "List ordered prompt workflows"));
+  sections.push(formatCommand("workflow <id>", "Show full steps and handoff notes"));
   sections.push("");
 
   // Registry
@@ -215,6 +228,7 @@ JeffreysPrompts CLI v${version}
   sections.push(formatExample("jfp list --category ideation --json", "List ideation prompts as JSON"));
   sections.push(formatExample("jfp search 'readme' --limit 5", "Search with limit"));
   sections.push(formatExample("jfp export idea-wizard --format md", "Export a prompt as markdown"));
+  sections.push(formatExample("jfp export --workflow new-feature --stdout", "Export an ordered workflow with handoff notes"));
   sections.push(formatExample("jfp completion --shell zsh", "Generate zsh completion script"));
   sections.push(formatExample("jfp render my-prompt --VAR=value", "Render with variables"));
   sections.push(formatExample("jfp tags suggest idea-wizard --limit 6 --json", "Suggest tags/categories (Pro)"));

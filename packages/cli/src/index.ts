@@ -21,6 +21,7 @@ import { parseVariables } from "./lib/variables";
 import { suggestCommand } from "./commands/suggest";
 import { interactiveCommand } from "./commands/interactive";
 import { bundlesCommand, bundleShowCommand } from "./commands/bundles";
+import { workflowsCommand, workflowShowCommand } from "./commands/workflows";
 import { statusCommand, refreshCommand } from "./commands/registry";
 import { completionCommand } from "./commands/completion";
 import {
@@ -127,6 +128,7 @@ cli
   .option("--output-dir <dir>", "Directory to write exported files (default: current directory)")
   .option("--all", "Export all prompts")
   .option("--bundle <name>", "Export a curated bundle by ID, or combine selected prompts into one named Markdown file")
+  .option("--workflow <id>", "Export a complete ordered workflow with its handoff notes")
   .option("--stdout", "Print to stdout")
   .option("--json", "Output JSON")
   .action(exportCommand);
@@ -217,6 +219,16 @@ cli
   .command("bundle <id>", "Show bundle details")
   .option("--json", "Output JSON")
   .action(bundleShowCommand);
+
+cli
+  .command("workflows", "List available prompt workflows")
+  .option("--json", "Output JSON")
+  .action(workflowsCommand);
+
+cli
+  .command("workflow <id>", "Show an ordered workflow with full prompt content and handoff notes")
+  .option("--json", "Output JSON")
+  .action(workflowShowCommand);
 
 cli
   .command("status", "Show registry cache status and settings")

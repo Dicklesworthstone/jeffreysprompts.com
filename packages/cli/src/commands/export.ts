@@ -1,5 +1,5 @@
 import { mkdirSync } from "fs";
-import { generateBundleMarkdown, generatePromptMarkdown } from "@jeffreysprompts/core/export/markdown";
+import { generateBundleMarkdown, generatePromptMarkdown, generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
 import chalk from "chalk";
 import {
   exitWithDeprecatedSkillCommand,
@@ -11,12 +11,14 @@ import {
 } from "../lib/utils";
 import { loadRegistry } from "../lib/registry-loader";
 import { resolvePromptById } from "../lib/prompt-resolution";
+import { resolveWorkflow, WorkflowResolutionError } from "./workflows";
 
 interface ExportOptions {
   format?: string;
   outputDir?: string;
   all?: boolean;
   bundle?: string;
+  workflow?: string;
   stdout?: boolean;
   json?: boolean;
 }
@@ -56,6 +58,13 @@ export async function exportCommand(
   };
 
   const bundleName = options.bundle;
+  const workflowId = options.workflow;
+  if (workflowId !== undefined && (ids.length > 0 || options.all || bundleName !== undefined)) {
+    return fail("invalid_selection", "--workflow cannot be combined with prompt IDs, --all, or --bundle.");
+  }
+  if (workflowId !== undefined && !isSafeSkillId(workflowId)) {
+    return fail("invalid_workflow_id", "Use a safe workflow ID containing letters, numbers or hyphens.");
+  }
   if (bundleName !== undefined && !isSafeSkillId(bundleName)) {
     return fail("invalid_bundle_name", "Use a safe bundle name containing letters, numbers or hyphens.");
   }
@@ -64,6 +73,17 @@ export async function exportCommand(
   const registry = await loadRegistry(env);
   
   let promptsToExport = [...registry.prompts];
+  let selectedWorkflow: ReturnType<typeof resolveWorkflow> | undefined;
+  if (workflowId !== undefined) {
+    try {
+      selectedWorkflow = resolveWorkflow(registry, workflowId);
+    } catch (error) {
+      if (error instanceof WorkflowResolutionError) {
+        return fail(error.code, error.message, { missing: error.missing });
+      }
+      throw error;
+    }
+  }
   
   const selectCurated = bundleName !== undefined && !options.all && ids.length === 0;
   const bundle = selectCurated ? registry.bundles.find((item) => item.id === bundleName) : undefined;
@@ -78,7 +98,7 @@ export async function exportCommand(
       return fail("incomplete_bundle", `Bundle contains unavailable prompts: ${missing.join(", ")}`, { missing });
     }
     promptsToExport = bundle.promptIds.map((id) => byId.get(id)!);
-  } else if (!options.all) {
+  } else if (!options.all && !selectedWorkflow) {
     if (ids.length === 0) {
       if (jsonOutput) {
         await writeJsonError("missing_ids", "No prompts specified. Use <id> or --all");
@@ -128,7 +148,15 @@ export async function exportCommand(
 
   const failed: { id: string; error: string }[] = [];
 
-  const documents = bundleName
+  const documents = selectedWorkflow
+    ? [{
+      id: selectedWorkflow.workflow.id,
+      render: () => generateWorkflowMarkdown(
+        selectedWorkflow.workflow,
+        (id) => selectedWorkflow.promptsMap.get(id)
+      ),
+    }]
+    : bundleName
     ? [{ id: bundleName, render: () => generateBundleMarkdown(promptsToExport, bundle ?? bundleName) }]
     : promptsToExport.map((prompt) => ({ id: prompt.id, render: () => generatePromptMarkdown(prompt) }));
   for (const [index, document] of documents.entries()) {
