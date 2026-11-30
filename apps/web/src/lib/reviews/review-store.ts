@@ -63,6 +63,19 @@ export interface ReviewSummary {
   recentReviews: number; // Reviews in last 30 days
 }
 
+export interface ReportedReview extends Review {
+  reportInfo: ReviewReport;
+}
+
+export interface ReviewModerationInput {
+  reviewId: string;
+  action: "restore" | "remove";
+  expectedUpdatedAt: string;
+  expectedReportedAt: string;
+}
+
+export type ReviewModerationResult = "restored" | "removed" | "not_found" | "conflict";
+
 interface ReviewStore {
   reviews: Map<string, Review>;
   votes: Map<string, ReviewVote>;
@@ -121,6 +134,13 @@ export function makeReviewId(contentType: RatingContentType, contentId: string, 
 
 function makeVoteKey(reviewId: string, visitorId: string): string {
   return `vote:${reviewId}:${visitorId}`;
+}
+
+function nextReviewTimestamp(previous?: string): string {
+  // Moderation uses this timestamp to reject stale queue actions, including
+  // writes that happen within the same millisecond or after a clock adjustment.
+  const now = Date.now();
+  return new Date(previous ? Math.max(now, Date.parse(previous) + 1) : now).toISOString();
 }
 
 function touchReview(store: ReviewStore, reviewId: string): void {
@@ -237,6 +257,42 @@ export function getReviewSummary(input: {
   };
 }
 
+export function listReportedReviews(input: { limit?: number; offset?: number } = {}): {
+  reviews: ReportedReview[]; total: number; hasMore: boolean;
+} {
+  const limit = Math.max(0, Math.min(100, Math.trunc(input.limit ?? 20)));
+  const offset = Math.max(0, Math.trunc(input.offset ?? 0));
+  const reported = Array.from(getStore().reviews.values())
+    .filter((review): review is ReportedReview => review.reported && review.reportInfo !== null)
+    .sort((a, b) => a.reportInfo.createdAt.localeCompare(b.reportInfo.createdAt));
+  return {
+    reviews: reported.slice(offset, offset + limit),
+    total: reported.length,
+    hasMore: offset + limit < reported.length,
+  };
+}
+
+/** Called only after the server authorizes an operator's moderation action. */
+export function moderateReview(input: ReviewModerationInput): ReviewModerationResult {
+  const store = getStore();
+  const review = store.reviews.get(input.reviewId);
+  if (!review) return "not_found";
+  if (!review.reported || !review.reportInfo ||
+      review.updatedAt !== input.expectedUpdatedAt ||
+      review.reportInfo.createdAt !== input.expectedReportedAt) return "conflict";
+
+  if (input.action === "remove") {
+    deleteReview({ reviewId: review.id, userId: review.userId });
+    return "removed";
+  }
+
+  store.reviews.set(review.id, {
+    ...review, reported: false, reportInfo: null,
+    updatedAt: nextReviewTimestamp(review.updatedAt),
+  });
+  return "restored";
+}
+
 export interface SubmitReviewInput {
   contentType: RatingContentType;
   contentId: string;
@@ -256,9 +312,9 @@ export function submitReview(input: SubmitReviewInput): SubmitReviewResult {
   const store = getStore();
   evictOldestReviewsIfNeeded(store);
 
-  const now = new Date().toISOString();
   const reviewId = makeReviewId(input.contentType, input.contentId, input.userId);
   const existing = store.reviews.get(reviewId);
+  const now = nextReviewTimestamp(existing?.updatedAt);
 
   // Sanitize and truncate content
   const sanitizedContent = sanitizeReviewText(input.content.trim()).slice(0, MAX_REVIEW_LENGTH);
@@ -346,7 +402,7 @@ export function voteReview(input: {
 
   const voteKey = makeVoteKey(input.reviewId, input.visitorId);
   const existingVote = store.votes.get(voteKey);
-  const now = new Date().toISOString();
+  const now = nextReviewTimestamp(review.updatedAt);
 
   // Remove old vote counts if changing vote
   if (existingVote) {
@@ -400,7 +456,7 @@ export function submitAuthorResponse(input: {
     return null;
   }
 
-  const now = new Date().toISOString();
+  const now = nextReviewTimestamp(review.updatedAt);
   const responseId = `response:${input.reviewId}`;
 
   // Sanitize and truncate content
@@ -445,7 +501,7 @@ export function deleteAuthorResponse(input: {
   const responseId = review.authorResponse.id;
   store.responses.delete(responseId);
   review.authorResponse = null;
-  review.updatedAt = new Date().toISOString();
+  review.updatedAt = nextReviewTimestamp(review.updatedAt);
   store.reviews.set(input.reviewId, review);
 
   return true;
@@ -463,7 +519,7 @@ export function reportReview(input: {
     return false;
   }
 
-  const now = new Date().toISOString();
+  const now = nextReviewTimestamp(review.updatedAt);
   review.reported = true;
   review.reportInfo = {
     reporterId: input.reporterId,

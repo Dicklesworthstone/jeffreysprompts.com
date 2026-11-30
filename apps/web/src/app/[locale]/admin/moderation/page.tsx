@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Flag,
   AlertTriangle,
@@ -20,6 +20,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/components/ui/toast";
+import { Input } from "@/components/ui/input";
+import { ReviewModerationQueue } from "@/components/reviews/ReviewModerationQueue";
 import type {
   ReportPriority,
   ReportPriorityLevel,
@@ -82,7 +84,7 @@ function formatAuthError(code?: string): string {
     case "admin_token_not_configured":
       return "Admin token not configured. Set JFP_ADMIN_TOKEN or enable JFP_ADMIN_DEV_BYPASS for local dev.";
     case "unauthorized":
-      return "Unauthorized. Provide a valid admin token in the request headers.";
+      return "Enter a valid administrator token above to load the queue.";
     case "forbidden":
       return "Access denied. Your admin role lacks permission.";
     default:
@@ -124,8 +126,124 @@ function formatPriorityLabel(level: ReportPriorityLevel): string {
   }
 }
 
+const ADMIN_TOKEN_STORAGE_KEY = "jfp_admin_token_v1";
+
 export default function AdminModerationPage() {
+  const [adminToken, setAdminToken] = useState("");
+  const [tokenInput, setTokenInput] = useState("");
+  const [ready, setReady] = useState(false);
+  const [accessRevision, setAccessRevision] = useState(0);
+
+  useEffect(() => {
+    try {
+      const stored = window.sessionStorage.getItem(ADMIN_TOKEN_STORAGE_KEY) ?? "";
+      setAdminToken(stored);
+      setTokenInput(stored);
+    } catch {
+      // Moderation still works when browser storage is unavailable.
+    } finally {
+      setReady(true);
+    }
+  }, []);
+
+  const authHeaders = useMemo<Record<string, string>>(
+    (): Record<string, string> => {
+      if (!adminToken) return {};
+      return { "x-jfp-admin-token": adminToken };
+    },
+    [adminToken]
+  );
+
+  const applyToken = (token: string) => {
+    const value = token.trim();
+    setAdminToken(value);
+    setTokenInput(value);
+    // Remount both queues so clearing/changing access also clears private data.
+    setAccessRevision((current) => current + 1);
+    try {
+      if (value) window.sessionStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, value);
+      else window.sessionStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+    } catch {
+      // Keep access in memory for this page when session storage is unavailable.
+    }
+  };
+
+  return (
+    <div className="space-y-8">
+      <div>
+        <h1 className="text-3xl font-bold text-neutral-900 dark:text-white">
+          Content Moderation
+        </h1>
+        <p className="mt-1 text-neutral-600 dark:text-neutral-400">
+          Review reports and resolve hidden written reviews.
+        </p>
+      </div>
+
+      <Card>
+        <CardContent className="space-y-3 p-6">
+          <h2 className="text-lg font-semibold">Administrator access</h2>
+          <p className="text-sm text-muted-foreground">
+            Your token authorizes moderation for this browser tab.
+          </p>
+          <form
+            className="flex flex-wrap items-end gap-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              applyToken(tokenInput);
+            }}
+          >
+            <div className="min-w-56 flex-1 space-y-2">
+              <label htmlFor="moderation-admin-token" className="text-sm font-medium">
+                Admin token
+              </label>
+              <Input
+                id="moderation-admin-token"
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                value={tokenInput}
+                onChange={(event) => setTokenInput(event.target.value)}
+                placeholder="Enter your administrator token"
+                disabled={!ready}
+              />
+            </div>
+            <Button type="submit" disabled={!ready || !tokenInput.trim()}>
+              Apply token
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => applyToken("")}
+              disabled={!ready || (!adminToken && !tokenInput)}
+            >
+              Clear token
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+
+      {ready && (
+        <div key={accessRevision} className="space-y-8">
+          <ReviewModerationQueue authHeaders={authHeaders} />
+          <ContentReportsPanel authHeaders={authHeaders} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, string> }) {
   const { error: toastError, success: toastSuccess } = useToast();
+  const mounted = useRef(true);
+  const loadController = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      loadController.current?.abort();
+    };
+  }, []);
   const [reports, setReports] = useState<ModerationReport[]>([]);
   const [stats, setStats] = useState(EMPTY_STATS);
   const [loading, setLoading] = useState(true);
@@ -147,6 +265,10 @@ export default function AdminModerationPage() {
   } | null>(null);
 
   const loadReports = useCallback(async () => {
+    if (!mounted.current) return;
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
     setLoading(true);
     setLoadError(null);
 
@@ -160,8 +282,11 @@ export default function AdminModerationPage() {
       });
       const response = await fetch(`/api/admin/reports?${params.toString()}`, {
         cache: "no-store",
+        headers: authHeaders,
+        signal: controller.signal,
       });
       const payload = (await response.json().catch(() => null)) as ReportsResponse & { error?: string } | null;
+      if (controller.signal.aborted || !mounted.current) return;
 
       if (!response.ok) {
         setReports([]);
@@ -173,16 +298,19 @@ export default function AdminModerationPage() {
       setReports(payload?.reports ?? []);
       setStats(payload?.stats ?? EMPTY_STATS);
     } catch {
+      if (controller.signal.aborted || !mounted.current) return;
       setReports([]);
       setStats(EMPTY_STATS);
       setLoadError("Unable to load reports.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted && mounted.current) setLoading(false);
     }
-  }, [filters]);
+  }, [filters, authHeaders]);
 
+  const latestLoadReports = useRef(loadReports);
   useEffect(() => {
-    loadReports();
+    latestLoadReports.current = loadReports;
+    void loadReports();
   }, [loadReports]);
 
   // Clear selection when filters change or reports reload
@@ -231,7 +359,7 @@ export default function AdminModerationPage() {
       try {
         const response = await fetch("/api/admin/moderation/bulk-action", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...authHeaders },
           body: JSON.stringify({
             itemIds: Array.from(selectedIds),
             action,
@@ -239,6 +367,7 @@ export default function AdminModerationPage() {
           }),
         });
         const payload = await response.json().catch(() => null);
+        if (!mounted.current) return;
 
         if (!response.ok) {
           toastError("Bulk action failed", payload?.error ?? "Unable to process bulk action.");
@@ -252,14 +381,14 @@ export default function AdminModerationPage() {
         );
 
         setSelectedIds(new Set());
-        await loadReports();
+        await latestLoadReports.current();
       } catch {
         toastError("Bulk action failed", "Unable to process bulk action.");
       } finally {
         setBulkActionLoading(false);
       }
     },
-    [selectedIds, loadReports, toastError, toastSuccess]
+    [selectedIds, authHeaders, toastError, toastSuccess]
   );
 
   const handleAction = useCallback(
@@ -268,10 +397,11 @@ export default function AdminModerationPage() {
       try {
         const response = await fetch("/api/admin/reports", {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...authHeaders },
           body: JSON.stringify({ reportId, action }),
         });
         const payload = await response.json().catch(() => null);
+        if (!mounted.current) return;
 
         if (!response.ok) {
           toastError("Action failed", payload?.error ?? "Unable to update report.");
@@ -279,14 +409,14 @@ export default function AdminModerationPage() {
         }
 
         toastSuccess("Report updated", `Action: ${action}`);
-        await loadReports();
+        await latestLoadReports.current();
       } catch {
         toastError("Action failed", "Unable to update report.");
       } finally {
         setActioningId(null);
       }
     },
-    [loadReports, toastError, toastSuccess]
+    [authHeaders, toastError, toastSuccess]
   );
 
   const viewReports = useMemo(
@@ -312,9 +442,9 @@ export default function AdminModerationPage() {
     <div className="space-y-6">
       {/* Page header */}
       <div>
-        <h1 className="text-3xl font-bold text-neutral-900 dark:text-white">
-          Content Moderation
-        </h1>
+        <h2 className="text-2xl font-bold text-neutral-900 dark:text-white">
+          Content reports
+        </h2>
         <p className="mt-1 text-neutral-600 dark:text-neutral-400">
           Review reported content and take appropriate action
         </p>

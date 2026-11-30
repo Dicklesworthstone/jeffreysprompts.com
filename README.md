@@ -529,6 +529,14 @@ and existence checks preserve concurrent changes and prevent deleted reviews
 from being recreated by a stale edit. Review listing and summaries use shared
 indexes, and deleted or reported reviews stop appearing in public results.
 
+Operators can resolve reported written reviews at `/admin/moderation`. Configure
+`JFP_ADMIN_TOKEN` and enter that token on the page; it is kept in the current
+browser session. `JFP_ADMIN_ROLE` controls permissions: support can view the
+queue, moderators can restore reviews, and admins can restore or remove them.
+Restoration reinstates the review and its helpful votes in public results.
+Decisions are checked against the displayed review version, so an intervening
+edit or moderation action requires the operator to refresh before acting.
+
 With neither Redis setting present, ratings, reviews, and shares use process-local storage
 for development. Once either setting is present, incomplete configuration or a
 backend outage returns a temporary-unavailable response instead of accepting a

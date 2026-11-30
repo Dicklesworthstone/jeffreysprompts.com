@@ -391,6 +391,239 @@ describe.skipIf(!redisServerPath || !redisCliPath)("written reviews with real Re
     expect(await redis(["ZRANGE", pendingReviewsKey, 0, -1, "WITHSCORES"])).toEqual(queueBeforeEdit);
   });
 
+  it("reads a bounded global moderation queue across content types and clients", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const first = createReviewRepository(config);
+    const second = createReviewRepository(config);
+    const prompt = await first.submitReview(submission);
+    const bundle = await second.submitReview({ ...submission, contentType: "bundle", contentId: "starter" });
+    const workflow = await first.submitReview({ ...submission, contentType: "workflow", contentId: "review-code" });
+    await second.submitReview({ ...submission, userId: "unreported" });
+    vi.setSystemTime(new Date("2026-01-02T00:00:00.000Z"));
+    await second.reportReview({ reviewId: bundle.review.id, reporterId: "reader", reason: "Bundle review concern" });
+    vi.setSystemTime(new Date("2026-01-03T00:00:00.000Z"));
+    await first.reportReview({ reviewId: prompt.review.id, reporterId: "reader" });
+    vi.setSystemTime(new Date("2026-01-04T00:00:00.000Z"));
+    await second.reportReview({ reviewId: workflow.review.id, reporterId: "reader" });
+    clearMemory();
+    const page = await first.listReportedReviews({ limit: 1 });
+    expect(page.total).toBe(3);
+    expect(page.hasMore).toBe(true);
+    expect(page.reviews.map(review => review.id)).toEqual([bundle.review.id]);
+    expect(page.reviews[0].reportInfo.reason).toBe("Bundle review concern");
+    expect((await second.listReportedReviews({ limit: 1, offset: 1 })).reviews.map(review => review.id))
+      .toEqual([prompt.review.id]);
+    expect(await first.listReportedReviews({ limit: 0 })).toEqual({ reviews: [], total: 3, hasMore: true });
+    expect(await second.listReportedReviews({ offset: 3 })).toEqual({ reviews: [], total: 3, hasMore: false });
+  });
+
+  it("restores visibility, original age, rankings, votes and responses, then removes all review state", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const first = createReviewRepository(config);
+    const second = createReviewRepository(config);
+    const old = await first.submitReview(submission);
+    await first.voteReview({ reviewId: old.review.id, visitorId: "helpful-1", isHelpful: true });
+    await first.voteReview({ reviewId: old.review.id, visitorId: "helpful-2", isHelpful: true });
+    await first.voteReview({ reviewId: old.review.id, visitorId: "unhelpful", isHelpful: false });
+    await first.submitAuthorResponse({ reviewId: old.review.id, authorId: "author", content: "Thanks for the feedback." });
+    vi.setSystemTime(new Date("2026-02-10T00:00:00.000Z"));
+    const recent = await second.submitReview({ ...submission, userId: "recent-owner" });
+    await second.voteReview({ reviewId: recent.review.id, visitorId: "reader", isHelpful: true });
+    await first.reportReview({ reviewId: old.review.id, reporterId: "reporter" });
+    const queued = (await second.listReportedReviews()).reviews[0];
+    const decision = {
+      reviewId: queued.id, action: "restore" as const,
+      expectedUpdatedAt: queued.updatedAt, expectedReportedAt: queued.reportInfo.createdAt,
+    };
+    expect(await second.moderateReview(decision)).toBe("restored");
+    expect(await first.getReviewById(old.review.id)).toMatchObject({
+      reported: false, reportInfo: null, content: submission.content,
+      helpfulCount: 2, notHelpfulCount: 1,
+      authorResponse: { content: "Thanks for the feedback." },
+    });
+    expect(await first.getVote({ reviewId: old.review.id, visitorId: "helpful-1" })).toMatchObject({ isHelpful: true });
+    expect((await first.listReviewsForContent({ ...target, sortBy: "most-helpful" })).reviews.map(review => review.id))
+      .toEqual([old.review.id, recent.review.id]);
+    expect((await second.listReviewsForContent(target)).reviews.map(review => review.id))
+      .toEqual([recent.review.id, old.review.id]);
+    expect(await first.getReviewSummary(target)).toEqual({
+      ...target, totalReviews: 2, recentReviews: 1, averageHelpfulness: 75,
+    });
+    expect(await second.listReportedReviews()).toEqual({ reviews: [], total: 0, hasMore: false });
+    expect(await second.moderateReview(decision)).toBe("conflict");
+    expect((await first.getReviewSummary(target)).averageHelpfulness).toBe(75);
+
+    await first.reportReview({ reviewId: old.review.id, reporterId: "another-reporter" });
+    const reportedAgain = (await second.listReportedReviews()).reviews[0];
+    expect(await second.moderateReview({
+      reviewId: reportedAgain.id, action: "remove", expectedUpdatedAt: reportedAgain.updatedAt,
+      expectedReportedAt: reportedAgain.reportInfo.createdAt,
+    })).toBe("removed");
+    expect(await first.getReviewById(old.review.id)).toBeNull();
+    expect(await first.getVote({ reviewId: old.review.id, visitorId: "helpful-1" })).toBeNull();
+    expect((await second.listReportedReviews()).total).toBe(0);
+    expect(await first.getReviewSummary(target)).toEqual({
+      ...target, totalReviews: 1, recentReviews: 1, averageHelpfulness: 100,
+    });
+  });
+
+  it.each(["edit", "delete"] as const)("rejects a stale restore when an owner %s wins after its read", async (operation) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-03-01T00:00:00.000Z"));
+    const first = createReviewRepository(config);
+    const second = createReviewRepository(config);
+    const saved = await first.submitReview(submission);
+    await first.reportReview({ reviewId: saved.review.id, reporterId: "reporter" });
+    const queued = (await first.listReportedReviews()).reviews[0];
+    let announceReady!: () => void;
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { announceReady = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url, init: RequestInit) => {
+      const args = JSON.parse(String(init.body)) as Array<string | number>;
+      if (args[0] === "EVAL" && args[args.length - 3] === "moderate") {
+        announceReady();
+        await gate;
+      }
+      return restTransport(url, init);
+    }));
+    const pending = first.moderateReview({
+      reviewId: queued.id, action: "restore", expectedUpdatedAt: queued.updatedAt,
+      expectedReportedAt: queued.reportInfo.createdAt,
+    });
+    await ready;
+    if (operation === "edit") {
+      await second.updateReview({ reviewId: queued.id, userId: "owner", content: "Changed after the moderator loaded the queue." });
+    } else {
+      await second.deleteReview({ reviewId: queued.id, userId: "owner" });
+    }
+    release();
+    expect(await pending).toBe("conflict");
+    expect((await second.listReviewsForContent(target)).total).toBe(0);
+    if (operation === "edit") {
+      const current = await second.getReviewById(queued.id);
+      expect(current).toMatchObject({ reported: true, content: "Changed after the moderator loaded the queue." });
+      expect(current!.updatedAt > queued.updatedAt).toBe(true);
+      expect((await second.listReportedReviews()).total).toBe(1);
+    } else {
+      expect(await second.getReviewById(queued.id)).toBeNull();
+      expect((await second.listReportedReviews()).total).toBe(0);
+    }
+  });
+
+  it("cannot remove a new report using a stale decision after another operator restored the review", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-03-01T00:00:00.000Z"));
+    const first = createReviewRepository(config);
+    const second = createReviewRepository(config);
+    const saved = await first.submitReview(submission);
+    await first.reportReview({ reviewId: saved.review.id, reporterId: "first-reporter" });
+    const queued = (await first.listReportedReviews()).reviews[0];
+    const decision = {
+      reviewId: queued.id, expectedUpdatedAt: queued.updatedAt,
+      expectedReportedAt: queued.reportInfo.createdAt,
+    };
+    let announceReady!: () => void;
+    let release!: () => void;
+    let holdFirst = true;
+    const ready = new Promise<void>(resolve => { announceReady = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url, init: RequestInit) => {
+      const args = JSON.parse(String(init.body)) as Array<string | number>;
+      if (holdFirst && args[0] === "EVAL" && args[args.length - 3] === "moderate") {
+        holdFirst = false;
+        announceReady();
+        await gate;
+      }
+      return restTransport(url, init);
+    }));
+    const staleRemoval = first.moderateReview({ ...decision, action: "remove" });
+    await ready;
+    expect(await second.moderateReview({ ...decision, action: "restore" })).toBe("restored");
+    await second.reportReview({ reviewId: queued.id, reporterId: "second-reporter", reason: "A new report" });
+    release();
+    expect(await staleRemoval).toBe("conflict");
+    const current = (await second.listReportedReviews()).reviews[0];
+    expect(current.reportInfo.reason).toBe("A new report");
+    expect(current.reportInfo.createdAt > queued.reportInfo.createdAt).toBe(true);
+  });
+
+  it("allows only one concurrent restore or remove decision for the same queued review", async () => {
+    const first = createReviewRepository(config);
+    const second = createReviewRepository(config);
+    const saved = await first.submitReview(submission);
+    await first.voteReview({ reviewId: saved.review.id, visitorId: "reader", isHelpful: true });
+    await first.reportReview({ reviewId: saved.review.id, reporterId: "reporter" });
+    const queued = (await first.listReportedReviews()).reviews[0];
+    const decision = { reviewId: queued.id, expectedUpdatedAt: queued.updatedAt, expectedReportedAt: queued.reportInfo.createdAt };
+    let waiting = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url, init: RequestInit) => {
+      const args = JSON.parse(String(init.body)) as Array<string | number>;
+      if (args[0] === "EVAL" && args[args.length - 3] === "moderate") {
+        if (++waiting === 2) release();
+        await gate;
+      }
+      return restTransport(url, init);
+    }));
+    const results = await Promise.all([
+      first.moderateReview({ ...decision, action: "restore" }),
+      second.moderateReview({ ...decision, action: "remove" }),
+    ]);
+    expect(results.filter(result => result === "conflict")).toHaveLength(1);
+    expect((await first.listReportedReviews()).total).toBe(0);
+    const restored = results.includes("restored");
+    expect((await first.getReviewSummary(target)).totalReviews).toBe(restored ? 1 : 0);
+    expect(await first.getReviewById(queued.id)).toEqual(restored ? expect.objectContaining({ reported: false, helpfulCount: 1 }) : null);
+  });
+
+  it.each([
+    ["2026-01-31T23:59:59.999Z", "2026-02-01T00:00:00.000Z"],
+    ["2028-02-28T23:59:59.999Z", "2028-02-29T00:00:00.000Z"],
+    ["2028-02-29T23:59:59.999Z", "2028-03-01T00:00:00.000Z"],
+    ["2100-02-28T23:59:59.999Z", "2100-03-01T00:00:00.000Z"],
+    ["2000-02-28T23:59:59.999Z", "2000-02-29T00:00:00.000Z"],
+    ["2026-12-31T23:59:59.999Z", "2027-01-01T00:00:00.000Z"],
+  ])("advances stale-action timestamps across calendar rollover %s", async (start, next) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(start));
+    const client = createReviewRepository(config);
+    const saved = await client.submitReview(submission);
+    await client.reportReview({ reviewId: saved.review.id, reporterId: "reporter" });
+    const queued = (await client.listReportedReviews()).reviews[0];
+    expect(queued.updatedAt).toBe(next);
+    expect(queued.reportInfo.createdAt).toBe(next);
+    const decision = { reviewId: queued.id, expectedUpdatedAt: queued.updatedAt, expectedReportedAt: queued.reportInfo.createdAt };
+    expect(await client.moderateReview({ ...decision, action: "restore" })).toBe("restored");
+    expect(Date.parse((await client.getReviewById(queued.id))!.updatedAt)).toBe(Date.parse(next) + 1);
+    await client.reportReview({ reviewId: queued.id, reporterId: "new-reporter" });
+    expect(await client.moderateReview({ ...decision, action: "remove" })).toBe("conflict");
+    expect((await client.listReportedReviews()).total).toBe(1);
+  });
+
+  it("rejects restoration with a missing ordering index before changing visibility or counters", async () => {
+    const client = createReviewRepository(config);
+    const saved = await client.submitReview(submission);
+    await client.reportReview({ reviewId: saved.review.id, reporterId: "reporter" });
+    const queued = (await client.listReportedReviews()).reviews[0];
+    const call = vi.mocked(fetch).mock.calls.find(([, init]) => JSON.parse(String(init?.body))[2] === 8)!;
+    const keys = (JSON.parse(String(call[1]?.body)) as Array<string | number>).slice(3, 11);
+    await redis(["ZREM", keys[1], keys[0]]);
+    const before = await redis(["HGET", keys[0], "review"]);
+    await expect(client.moderateReview({
+      reviewId: queued.id, action: "restore", expectedUpdatedAt: queued.updatedAt,
+      expectedReportedAt: queued.reportInfo.createdAt,
+    })).rejects.toBeInstanceOf(ReviewStoreUnavailableError);
+    expect(await redis(["HGET", keys[0], "review"])).toBe(before);
+    expect((await client.listReportedReviews()).total).toBe(1);
+    expect(await client.getReviewSummary(target)).toEqual({
+      ...target, totalReviews: 0, recentReviews: 0, averageHelpfulness: 0,
+    });
+  });
+
   it("validates Redis key types and counters before changing a review", async () => {
     const client = createReviewRepository(config);
     const saved = await client.submitReview(submission);

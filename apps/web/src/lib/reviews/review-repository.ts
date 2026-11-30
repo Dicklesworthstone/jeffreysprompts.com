@@ -1,10 +1,16 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import * as memory from "./review-store";
-import type { Review, ReviewSummary, ReviewVote, SubmitReviewInput, SubmitReviewResult } from "./review-store";
+import type {
+  Review, ReviewSummary, ReviewVote, SubmitReviewInput, SubmitReviewResult,
+  ReportedReview, ReviewModerationInput, ReviewModerationResult,
+} from "./review-store";
 
 export { REVIEW_MAX_LENGTH, RESPONSE_MAX_LENGTH } from "./review-store";
-export type { Review, ReviewSummary, ReviewSortBy, RatingContentType } from "./review-store";
+export type {
+  Review, ReviewSummary, ReviewSortBy, RatingContentType,
+  ReportedReview, ReviewModerationInput, ReviewModerationResult,
+} from "./review-store";
 
 type ReviewTarget = Pick<Review, "contentType" | "contentId">;
 type ReviewListInput = Parameters<typeof memory.listReviewsForContent>[0];
@@ -111,6 +117,22 @@ end
 local function validCount(value)
   return type(value) == 'number' and value >= 0 and value <= 9007199254740991 and value == math.floor(value)
 end
+local function nextTimestamp(value)
+  local parts = {string.match(value,
+    '^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)%.(%d%d%d)Z$')}
+  for index, part in ipairs(parts) do parts[index] = tonumber(part) end
+  local year, month = parts[1], parts[2]
+  local days = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
+  if year % 4 == 0 and (year % 100 ~= 0 or year % 400 == 0) then days[2] = 29 end
+  local maximum = {9999, 12, days[month], 23, 59, 59, 999}
+  for index = 7, 1, -1 do
+    parts[index] = parts[index] + 1
+    if parts[index] <= maximum[index] then break end
+    if index == 1 then return nil end
+    parts[index] = index <= 3 and 1 or 0
+  end
+  return string.format('%04d-%02d-%02dT%02d:%02d:%02d.%03dZ', unpack(parts))
+end
 local function validReview(r)
   if type(r) ~= 'table' or type(r.id) ~= 'string' or type(r.userId) ~= 'string' or
       type(r.contentType) ~= 'string' or type(r.contentId) ~= 'string' or
@@ -151,6 +173,10 @@ if review and (not validReview(review) or review.id ~= input.id or
   return redis.error_reply('Invalid stored review')
 end
 if not review and redis.call('HLEN', KEYS[1]) ~= 0 then return redis.error_reply('Review missing from vote storage') end
+if review and now <= review.updatedAt then
+  now = nextTimestamp(review.updatedAt)
+  if not now then return redis.error_reply('Review timestamp overflow') end
+end
 local visibleCount = redis.call('ZCARD', KEYS[3])
 local stats = redis.call('HMGET', KEYS[7], 'helpful', 'notHelpful')
 if (stats[1] and not string.match(stats[1], '^%d+$')) or
@@ -166,6 +192,7 @@ local oldDown = wasVisible and review.notHelpfulCount or 0
 local isNew = not review
 local deleted = false
 local vote = nil
+local restoreOrder = nil
 if operation == 'submit' then
   if review then
     if review.userId ~= input.actor then return nil end
@@ -184,6 +211,25 @@ elseif operation == 'update' then
 elseif operation == 'delete' then
   if review.userId ~= input.actor then return nil end
   deleted = true
+elseif operation == 'moderate' then
+  if not review.reported or review.reportInfo == cjson.null or
+      review.updatedAt ~= input.expectedUpdatedAt or
+      review.reportInfo.createdAt ~= input.expectedReportedAt then return nil end
+  if input.action == 'remove' then
+    deleted = true
+  elseif input.action == 'restore' then
+    if review.createdAt ~= input.createdAt or type(input.createdAtMs) ~= 'number' or
+        math.abs(input.createdAtMs) > 8640000000000000 or
+        input.createdAtMs ~= math.floor(input.createdAtMs) then
+      return redis.error_reply('Invalid review creation time')
+    end
+    restoreOrder = tonumber(redis.call('ZSCORE', KEYS[2], KEYS[1]))
+    if not restoreOrder then return redis.error_reply('Missing review ordering') end
+    review.reported = false
+    review.reportInfo = cjson.null
+  else
+    return redis.error_reply('Unknown moderation action')
+  end
 elseif operation == 'vote' then
   if review.reported or review.userId == input.actor then return nil end
   local previous = redis.call('HGET', KEYS[1], input.voteField)
@@ -242,10 +288,15 @@ else
   end
   redis.call('ZADD', KEYS[4], review.helpfulCount, rankedMember)
   if operation == 'report' then redis.call('ZADD', KEYS[8], nowMs, KEYS[1]) end
+  if restoreOrder then redis.call('ZREM', KEYS[8], KEYS[1]) end
 end
 if visible then
   redis.call('ZADD', KEYS[5], review.helpfulCount, rankedMember)
   if isNew then redis.call('ZADD', KEYS[6], nowMs, KEYS[1]) end
+  if restoreOrder then
+    redis.call('ZADD', KEYS[3], restoreOrder, KEYS[1])
+    redis.call('ZADD', KEYS[6], input.createdAtMs, KEYS[1])
+  end
 else
   redis.call('ZREM', KEYS[3], KEYS[1])
   redis.call('ZREM', KEYS[5], rankedMember)
@@ -375,6 +426,39 @@ export function createReviewRepository(config: { url?: string; token?: string } 
   return {
     getReviewById,
     getReviewSummary,
+    async listReportedReviews(input: { limit?: number; offset?: number } = {}): Promise<{
+      reviews: ReportedReview[]; total: number; hasMore: boolean;
+    }> {
+      const limit = Math.max(0, Math.min(100, Math.trunc(input.limit ?? 20)));
+      const offset = Math.max(0, Math.trunc(input.offset ?? 0));
+      if (!Number.isSafeInteger(limit) || !Number.isSafeInteger(offset) ||
+          !Number.isSafeInteger(offset + limit)) throw new ReviewStoreUnavailableError();
+      if (useMemory) return memory.listReportedReviews({ limit, offset });
+      const result = await command([
+        "EVAL", LIST_REVIEW_SCRIPT, 1, REPORTED_REVIEWS_KEY, "oldest", offset, offset + limit - 1,
+      ]);
+      if (!Array.isArray(result) || result.length !== 2 || !Number.isSafeInteger(result[0]) ||
+          result[0] < 0 || !Array.isArray(result[1]) || result[1].length > limit) {
+        throw new ReviewStoreUnavailableError();
+      }
+      const reviews = result[1].map(value => {
+        const review = decodeReview(value);
+        if (!review?.reported || !review.reportInfo) throw new ReviewStoreUnavailableError();
+        return { ...review, reportInfo: review.reportInfo };
+      });
+      return { reviews, total: result[0], hasMore: offset + limit < result[0] };
+    },
+    async moderateReview(input: ReviewModerationInput): Promise<ReviewModerationResult> {
+      if (useMemory) return memory.moderateReview(input);
+      const previous = await getReviewById(input.reviewId);
+      if (!previous) return "not_found";
+      const result = await mutate("moderate", previous, {
+        action: input.action, expectedUpdatedAt: input.expectedUpdatedAt,
+        expectedReportedAt: input.expectedReportedAt,
+        createdAt: previous.createdAt, createdAtMs: Date.parse(previous.createdAt),
+      });
+      return result ? (input.action === "restore" ? "restored" : "removed") : "conflict";
+    },
     async getUserReview(input: Parameters<typeof memory.getUserReview>[0]): Promise<Review | null> {
       if (useMemory) return memory.getUserReview(input);
       return getReviewById(memory.makeReviewId(input.contentType, input.contentId, input.userId));
@@ -498,4 +582,5 @@ export const {
   getReviewById, getUserReview, listReviewsForContent, getReviewSummary,
   submitReview, updateReview, deleteReview, voteReview, getVote,
   submitAuthorResponse, deleteAuthorResponse, reportReview,
+  listReportedReviews, moderateReview,
 } = createReviewRepository();
