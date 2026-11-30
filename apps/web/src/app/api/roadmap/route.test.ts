@@ -12,11 +12,18 @@ const mockGetRoadmapByStatus = vi.fn();
 const mockGetRoadmapStats = vi.fn();
 const mockSubmitFeature = vi.fn();
 
+vi.mock("@/lib/roadmap/roadmap-repository", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/roadmap/roadmap-repository")>()),
+  roadmapRepository: {
+    all: async () => sampleFeatures,
+    submit: (...args: unknown[]) => mockSubmitFeature(...args),
+  },
+}));
+
 vi.mock("@/lib/roadmap/roadmap-store", () => ({
   getFeatures: (...args: unknown[]) => mockGetFeatures(...args),
   getRoadmapByStatus: (...args: unknown[]) => mockGetRoadmapByStatus(...args),
   getRoadmapStats: (...args: unknown[]) => mockGetRoadmapStats(...args),
-  submitFeature: (...args: unknown[]) => mockSubmitFeature(...args),
 }));
 
 vi.mock("@/lib/user-id", async (importOriginal) => ({
@@ -129,7 +136,7 @@ describe("/api/roadmap GET", () => {
     expect(mockGetFeatures).toHaveBeenCalledWith(
       expect.objectContaining({
         status: ["planned", "in_progress"],
-      })
+      }), sampleFeatures
     );
   });
 
@@ -139,7 +146,7 @@ describe("/api/roadmap GET", () => {
     expect(mockGetFeatures).toHaveBeenCalledWith(
       expect.objectContaining({
         sortBy: "newest",
-      })
+      }), sampleFeatures
     );
   });
 
@@ -149,7 +156,7 @@ describe("/api/roadmap GET", () => {
     expect(mockGetFeatures).toHaveBeenCalledWith(
       expect.objectContaining({
         limit: 5,
-      })
+      }), sampleFeatures
     );
   });
 
@@ -159,7 +166,7 @@ describe("/api/roadmap GET", () => {
     expect(mockGetFeatures).toHaveBeenCalledWith(
       expect.objectContaining({
         limit: undefined,
-      })
+      }), sampleFeatures
     );
   });
 

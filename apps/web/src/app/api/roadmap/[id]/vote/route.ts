@@ -1,10 +1,6 @@
-import { createHash } from "crypto";
 import { NextResponse, type NextRequest } from "next/server";
-import {
-  voteForFeature,
-  unvoteFeature,
-  getFeature,
-} from "@/lib/roadmap/roadmap-store";
+import { roadmapRepository } from "@/lib/roadmap/roadmap-repository";
+import { withRoadmapStorage, getRoadmapVoteFingerprint } from "@/lib/roadmap/route-helpers";
 import { getOrCreateUserId, withUserId } from "@/lib/user-id";
 import {
   checkMultipleLimits,
@@ -44,19 +40,6 @@ async function checkIpVoteLimit(request: NextRequest) {
   return result.allowed ? null : rateLimitResponse(result);
 }
 
-function getRoadmapVoteFingerprint(request: NextRequest): string {
-  const clientIp = getTrustedClientIp(request);
-  const userAgent = request.headers.get("user-agent")?.slice(0, 256) ?? "unknown";
-
-  // Clearing the anonymous cookie should not mint a fresh vote identity for
-  // the same client, so we keep a coarse per-client fingerprint for duplicate
-  // vote suppression only. It is not strong enough to authorize unvoting on
-  // behalf of a different anonymous user behind the same NAT/browser profile.
-  return createHash("sha256")
-    .update(`${clientIp}\n${userAgent}`)
-    .digest("hex");
-}
-
 /**
  * POST /api/roadmap/[id]/vote
  *
@@ -64,7 +47,7 @@ function getRoadmapVoteFingerprint(request: NextRequest): string {
  *
  * Uses the signed anonymous user cookie to identify the voter.
  */
-export const POST = withUserId(async function POST(
+export const POST = withRoadmapStorage(withUserId(async function POST(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -87,15 +70,10 @@ export const POST = withUserId(async function POST(
     return response;
   }
 
-  const feature = getFeature(id);
-  if (!feature) {
-    return NextResponse.json(
-      { error: "not_found", message: "Feature not found" },
-      { status: 404 }
-    );
+  const result = await roadmapRepository.vote(id, userId, clientFingerprint);
+  if (result.error === "Feature not found") {
+    return NextResponse.json({ error: "not_found", message: result.error }, { status: 404 });
   }
-
-  const result = voteForFeature(id, userId, { clientFingerprint });
 
   if (!result.success) {
     return NextResponse.json(
@@ -114,7 +92,7 @@ export const POST = withUserId(async function POST(
   }
 
   return response;
-});
+}));
 
 /**
  * DELETE /api/roadmap/[id]/vote
@@ -123,7 +101,7 @@ export const POST = withUserId(async function POST(
  *
  * Uses the signed anonymous user cookie to identify the voter.
  */
-export const DELETE = withUserId(async function DELETE(
+export const DELETE = withRoadmapStorage(withUserId(async function DELETE(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -146,15 +124,10 @@ export const DELETE = withUserId(async function DELETE(
     return response;
   }
 
-  const feature = getFeature(id);
-  if (!feature) {
-    return NextResponse.json(
-      { error: "not_found", message: "Feature not found" },
-      { status: 404 }
-    );
+  const result = await roadmapRepository.unvote(id, userId);
+  if (result.error === "Feature not found") {
+    return NextResponse.json({ error: "not_found", message: result.error }, { status: 404 });
   }
-
-  const result = unvoteFeature(id, userId, { clientFingerprint });
 
   if (!result.success) {
     const status = result.error === "Feature not found" ? 404 : 400;
@@ -174,4 +147,4 @@ export const DELETE = withUserId(async function DELETE(
   }
 
   return response;
-});
+}));

@@ -1,9 +1,10 @@
+import { roadmapRepository, RoadmapUnavailableError } from "@/lib/roadmap/roadmap-repository";
+import { withRoadmapStorage, getRoadmapVoteFingerprint } from "@/lib/roadmap/route-helpers";
 import { NextResponse, type NextRequest } from "next/server";
 import {
   getFeatures,
   getRoadmapByStatus,
   getRoadmapStats,
-  submitFeature,
   type FeatureStatus,
 } from "@/lib/roadmap/roadmap-store";
 import { getOrCreateUserId, UserIdConfigurationError, withUserId } from "@/lib/user-id";
@@ -27,7 +28,8 @@ const roadmapRateLimiter = createRateLimiter({
  * - limit: max number of features
  * - stats: "true" to include statistics
  */
-export async function GET(request: NextRequest) {
+export const GET = withRoadmapStorage(async function GET(request: NextRequest) {
+  const all = await roadmapRepository.all();
   const searchParams = request.nextUrl.searchParams;
 
   // Check if grouped view is requested
@@ -35,11 +37,11 @@ export async function GET(request: NextRequest) {
   const includeStats = searchParams.get("stats") === "true";
 
   if (grouped) {
-    const roadmap = getRoadmapByStatus();
+    const roadmap = getRoadmapByStatus(all);
     const response: Record<string, unknown> = { roadmap };
 
     if (includeStats) {
-      response.stats = getRoadmapStats();
+      response.stats = getRoadmapStats(all);
     }
 
     return NextResponse.json(response, {
@@ -71,12 +73,12 @@ export async function GET(request: NextRequest) {
       ? parsedLimit
       : undefined;
 
-  const features = getFeatures({ status, sortBy, limit });
+  const features = getFeatures({ status, sortBy, limit }, all);
 
   const response: Record<string, unknown> = { features };
 
   if (includeStats) {
-    response.stats = getRoadmapStats();
+    response.stats = getRoadmapStats(all);
   }
 
   return NextResponse.json(response, {
@@ -84,7 +86,7 @@ export async function GET(request: NextRequest) {
       "Cache-Control": "public, s-maxage=60, stale-while-revalidate=300",
     },
   });
-}
+});
 
 /**
  * POST /api/roadmap
@@ -99,15 +101,17 @@ export async function GET(request: NextRequest) {
  *
  * Uses the signed anonymous user cookie to track the submitter.
  */
-export const POST = withUserId(async function POST(request: NextRequest) {
+export const POST = withRoadmapStorage(withUserId(async function POST(request: NextRequest) {
   const clientIp = getTrustedClientIp(request);
   const rateLimit = await roadmapRateLimiter.check(clientIp);
   if (!rateLimit.allowed) {
     return NextResponse.json(
-      { error: "Too many requests", message: "You can only submit 5 feature requests per hour." },
+      rateLimit.backendUnavailable
+        ? { error: "roadmap_unavailable", message: "Feature submissions are temporarily unavailable." }
+        : { error: "Too many requests", message: "You can only submit 5 feature requests per hour." },
       {
-        status: 429,
-        headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
+        status: rateLimit.backendUnavailable ? 503 : 429,
+        headers: { "Cache-Control": "no-store", "Retry-After": String(rateLimit.retryAfterSeconds) },
       }
     );
   }
@@ -192,7 +196,8 @@ export const POST = withUserId(async function POST(request: NextRequest) {
     }
 
     const { userId, cookie } = getOrCreateUserId(request);
-    const feature = submitFeature({
+    const feature = await roadmapRepository.submit({
+      clientFingerprint: getRoadmapVoteFingerprint(request),
       title: title.trim(),
       description: description.trim(),
       useCase: normalizedUseCase,
@@ -208,10 +213,10 @@ export const POST = withUserId(async function POST(request: NextRequest) {
 
     return response;
   } catch (error) {
-    if (error instanceof UserIdConfigurationError) throw error;
+    if (error instanceof RoadmapUnavailableError || error instanceof UserIdConfigurationError) throw error;
     return NextResponse.json(
       { error: "invalid_json", message: "Invalid JSON body" },
       { status: 400 }
     );
   }
-});
+}));

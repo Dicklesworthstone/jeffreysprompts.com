@@ -1,10 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { checkAdminPermission } from "@/lib/admin/permissions";
-import {
-  getFeature,
-  updateFeatureStatus,
-  type FeatureStatus,
-} from "@/lib/roadmap/roadmap-store";
+import { roadmapRepository, RoadmapUnavailableError } from "@/lib/roadmap/roadmap-repository";
+import { withRoadmapStorage } from "@/lib/roadmap/route-helpers";
+import type { FeatureStatus } from "@/lib/roadmap/roadmap-store";
 
 const VALID_STATUSES: FeatureStatus[] = [
   "under_review",
@@ -30,7 +28,7 @@ function isValidStatus(value: unknown): value is FeatureStatus {
  *
  * Get a single feature request for admin view.
  */
-export async function GET(
+export const GET = withRoadmapStorage(async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -41,7 +39,7 @@ export async function GET(
   }
 
   const { id } = await context.params;
-  const feature = getFeature(id);
+  const feature = await roadmapRepository.get(id);
 
   if (!feature) {
     return adminJson(
@@ -55,7 +53,7 @@ export async function GET(
     feature,
     adminRole: auth.role,
   });
-}
+});
 
 /**
  * PATCH /api/admin/roadmap/[id]
@@ -67,7 +65,7 @@ export async function GET(
  * - statusNote: string (optional)
  * - plannedQuarter: string (optional)
  */
-export async function PATCH(
+export const PATCH = withRoadmapStorage(async function PATCH(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -100,7 +98,11 @@ export async function PATCH(
       );
     }
 
-    const feature = updateFeatureStatus(id, status, {
+    if ((statusNote != null && (typeof statusNote !== "string" || statusNote.length > 2000)) ||
+        (plannedQuarter != null && (typeof plannedQuarter !== "string" || plannedQuarter.length > 80))) {
+      return adminJson({ error: "invalid_details", message: "Invalid status note or planned quarter" }, { status: 400 });
+    }
+    const feature = await roadmapRepository.status(id, status, {
       statusNote: statusNote ?? undefined,
       plannedQuarter: plannedQuarter ?? undefined,
     });
@@ -117,10 +119,11 @@ export async function PATCH(
       feature,
       message: `Feature status updated to ${status}`,
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof RoadmapUnavailableError) throw error;
     return adminJson(
       { error: "invalid_json", message: "Invalid JSON body" },
       { status: 400 }
     );
   }
-}
+});

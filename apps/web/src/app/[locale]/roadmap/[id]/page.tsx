@@ -1,11 +1,9 @@
+import { roadmapRepository } from "@/lib/roadmap/roadmap-repository";
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
-  getFeature,
-  getFeatureComments,
-  hasUserVoted,
   STATUS_CONFIG,
 } from "@/lib/roadmap/roadmap-store";
 import { Badge } from "@/components/ui/badge";
@@ -29,7 +27,7 @@ interface Props {
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id } = await params;
-  const feature = getFeature(id);
+  const feature = await roadmapRepository.get(id);
 
   if (!feature) {
     return { title: "Feature Not Found" };
@@ -51,14 +49,6 @@ function formatDate(dateString: string): string {
 
 export default async function FeatureDetailPage({ params }: Props) {
   const { locale, id } = await params;
-  const feature = getFeature(id);
-
-  if (!feature) {
-    return notFound();
-  }
-
-  const comments = getFeatureComments(id);
-  const statusConfig = STATUS_CONFIG[feature.status];
   const cookieStore = await cookies();
   let userId: string | null = null;
   try {
@@ -67,7 +57,10 @@ export default async function FeatureDetailPage({ params }: Props) {
     if (!(error instanceof UserIdConfigurationError)) throw error;
     // Public feature details remain readable while personal voting is unavailable.
   }
-  const initialHasVoted = userId ? hasUserVoted(id, userId) : false;
+  const detail = await roadmapRepository.detail(id, userId);
+  if (!detail) return notFound();
+  const { feature, comments, hasVoted: initialHasVoted } = detail;
+  const statusConfig = STATUS_CONFIG[feature.status];
 
   return (
     <div className="container max-w-3xl py-8 px-4">

@@ -1,3 +1,4 @@
+import { roadmapRepository } from "@/lib/roadmap/roadmap-repository";
 import type { Metadata } from "next";
 import Link from "next/link";
 import {
@@ -141,10 +142,13 @@ interface Props {
   params: Promise<{ locale: string }>;
 }
 
+export const dynamic = "force-dynamic";
+
 export default async function RoadmapPage({ params }: Props) {
   const { locale } = await params;
-  const roadmap = getRoadmapByStatus();
-  const stats = getRoadmapStats();
+  const features = await roadmapRepository.all();
+  const roadmap = getRoadmapByStatus(features);
+  const stats = getRoadmapStats(features);
 
   return (
     <div className="container max-w-6xl py-8 px-4">

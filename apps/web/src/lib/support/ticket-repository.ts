@@ -1,3 +1,4 @@
+import { createRedisCommand } from "../redis-command";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import * as memory from "./ticket-store";
@@ -308,39 +309,7 @@ export function createSupportTicketRepository(config: { url?: string; token?: st
     };
   }
 
-  async function command(args: Array<string | number>): Promise<unknown> {
-    let url: URL;
-    try {
-      if (!config.url || !config.token) throw new Error("Missing Redis configuration");
-      url = new URL(config.url);
-      if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new Error("Unsafe Redis URL");
-    } catch {
-      throw new SupportTicketStoreUnavailableError();
-    }
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const deadline = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => { controller.abort(); reject(new SupportTicketStoreUnavailableError()); }, 2000);
-      });
-      return await Promise.race([deadline, (async () => {
-        const response = await fetch(url.href.replace(/\/$/, ""), {
-          method: "POST", headers: { Authorization: "Bearer " + config.token, "Content-Type": "application/json" },
-          body: JSON.stringify(args), cache: "no-store", redirect: "error", signal: controller.signal,
-        });
-        if (!response.ok) throw new SupportTicketStoreUnavailableError();
-        const text = await response.text();
-        if (text.length > 8 * 1024 * 1024) throw new SupportTicketStoreUnavailableError();
-        const result: unknown = JSON.parse(text);
-        if (!result || typeof result !== "object" || !("result" in result) || "error" in result) throw new SupportTicketStoreUnavailableError();
-        return result.result;
-      })()]);
-    } catch {
-      throw new SupportTicketStoreUnavailableError();
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
+  const command = createRedisCommand(config, () => new SupportTicketStoreUnavailableError());
 
   const repository: SupportTicketRepository = {
     async create(input) {
