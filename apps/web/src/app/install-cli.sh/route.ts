@@ -14,7 +14,6 @@ export const dynamic = "force-dynamic";
 // GitHub Releases is the canonical source for jfp binaries.
 const RELEASE_BASE_URL =
   "https://github.com/Dicklesworthstone/jeffreysprompts.com/releases/latest/download";
-const RELEASE_FALLBACK_URL = RELEASE_BASE_URL;
 
 // Generate CLI installer script
 function generateCLIInstaller(): string {
@@ -24,7 +23,7 @@ function generateCLIInstaller(): string {
 #
 # Usage: curl -fsSL https://jeffreysprompts.com/install-cli.sh | bash
 
-set -e
+set -euo pipefail
 
 # Colors for output
 RED='\\033[0;31m'
@@ -36,7 +35,7 @@ NC='\\033[0m' # No Color
 info() { echo -e "\${BLUE}[INFO]\${NC} $1"; }
 success() { echo -e "\${GREEN}[OK]\${NC} $1"; }
 warn() { echo -e "\${YELLOW}[WARN]\${NC} $1"; }
-error() { echo -e "\${RED}[ERROR]\${NC} $1"; exit 1; }
+error() { echo -e "\${RED}[ERROR]\${NC} $1" >&2; exit 1; }
 
 # Detect platform
 detect_platform() {
@@ -113,15 +112,6 @@ command_exists() {
   command -v "$1" >/dev/null 2>&1
 }
 
-# Create a temp file (portable across macOS/Linux)
-make_temp_file() {
-  if command_exists mktemp; then
-    mktemp -t jfp.XXXXXX 2>/dev/null || mktemp "\${TMPDIR:-/tmp}/jfp.XXXXXX"
-  else
-    error "mktemp not found. Please install coreutils."
-  fi
-}
-
 # Download file
 download() {
   local url="$1"
@@ -136,110 +126,36 @@ download() {
   fi
 }
 
-# Download with fallback host
-download_with_fallback() {
-  local primary_url="$1"
-  local fallback_url="$2"
-  local dest="$3"
+# Each published binary has its own SHA256 sidecar.
+verify_release() {
+  local expected actual digest
+  download "$1.sha256" "$staging/checksum" || error "Unable to download the release checksum."
+  expected="$(cat "$staging/checksum")"
+  [[ "$expected" =~ ^[[:xdigit:]]{64}$ ]] || error "Invalid release checksum."
 
-  if download "$primary_url" "$dest"; then
-    return 0
-  fi
-
-  if [ -n "$fallback_url" ] && [ "$fallback_url" != "$primary_url" ]; then
-    warn "Primary download failed, trying fallback host"
-    download "$fallback_url" "$dest"
-    return $?
-  fi
-
-  return 1
-}
-
-# Install from prebuilt release artifact
-install_from_release() {
-  local download_url="$1"
-  local install_path="$2"
-  local fallback_url temp_file checksum_url checksum_file expected_hash actual_hash
-
-  fallback_url="${RELEASE_FALLBACK_URL}/$(basename "$download_url")"
-
-  temp_file="$(make_temp_file)"
-
-  if ! download_with_fallback "$download_url" "$fallback_url" "$temp_file"; then
-    rm -f "$temp_file"
-    return 1
-  fi
-
-  checksum_url="\${download_url}.sha256"
-  local fallback_checksum_url="\${fallback_url}.sha256"
-  checksum_file="$(make_temp_file)"
-  if download_with_fallback "$checksum_url" "$fallback_checksum_url" "$checksum_file" 2>/dev/null; then
-    info "Verifying SHA256 checksum..."
-    expected_hash="$(cat "$checksum_file" | awk '{print $1}')"
-
-    if command_exists sha256sum; then
-      actual_hash="$(sha256sum "$temp_file" | awk '{print $1}')"
-    elif command_exists shasum; then
-      actual_hash="$(shasum -a 256 "$temp_file" | awk '{print $1}')"
-    else
-      warn "No SHA256 tool found, skipping verification"
-      expected_hash=""
-    fi
-
-    if [ -n "$expected_hash" ] && [ "$expected_hash" != "$actual_hash" ]; then
-      rm -f "$temp_file" "$checksum_file"
-      error "Checksum verification failed!\\n  Expected: $expected_hash\\n  Actual:   $actual_hash"
-    elif [ -n "$expected_hash" ]; then
-      success "Checksum verified"
-    fi
+  if command_exists sha256sum; then
+    digest="$(sha256sum < "$candidate")"
+  elif command_exists shasum; then
+    digest="$(shasum -a 256 < "$candidate")"
   else
-    warn "No checksum file available, skipping verification"
+    error "Install sha256sum or shasum to verify this release."
   fi
-  rm -f "$checksum_file"
-
-  info "Installing to $install_path..."
-  mv "$temp_file" "$install_path"
-  chmod +x "$install_path"
-  return 0
+  actual="\${digest%% *}"
+  [[ "$actual" == "$(echo "$expected" | tr 'A-F' 'a-f')" ]] || error "Checksum verification failed."
+  success "Checksum verified"
 }
 
-# Fallback when prebuilt binaries are unavailable:
-# clone the repo and compile with Bun on the user's machine.
-install_from_source() {
-  local install_path="$1"
-  local temp_dir repo_dir
-
-  if ! command_exists git; then
-    error "Prebuilt binaries are unavailable and git is not installed."
-  fi
-  if ! command_exists bun; then
-    error "Prebuilt binaries are unavailable and Bun is not installed. Install Bun: https://bun.sh/"
-  fi
-
-  temp_dir="$(mktemp -d -t jfp-src.XXXXXX 2>/dev/null || mktemp -d "\${TMPDIR:-/tmp}/jfp-src.XXXXXX")"
-  repo_dir="$temp_dir/repo"
-
-  info "Falling back to source build using Bun..."
-  info "Cloning repository..."
-  git clone --depth 1 https://github.com/Dicklesworthstone/jeffreysprompts.com.git "$repo_dir" >/dev/null 2>&1
-
-  info "Building jfp binary from source (this may take a minute)..."
+# Fall back to a frozen source build when the binary cannot be downloaded.
+build_from_source() {
+  command_exists git || error "Prebuilt binary unavailable. Install git for the source build."
+  command_exists bun || error "Prebuilt binary unavailable. Install Bun: https://bun.sh/"
+  info "Building jfp from source..."
+  git clone --depth 1 https://github.com/Dicklesworthstone/jeffreysprompts.com.git "$staging/repo"
   (
-    cd "$repo_dir"
-    bun install --frozen-lockfile >/dev/null
-    bun build --compile ./jfp.ts --outfile jfp >/dev/null
+    cd "$staging/repo"
+    bun install --frozen-lockfile
+    bun build --compile ./jfp.ts --outfile "$candidate"
   )
-
-  if [ ! -f "$repo_dir/jfp" ]; then
-    rm -rf "$temp_dir"
-    error "Source build failed: jfp binary was not produced."
-  fi
-
-  info "Installing to $install_path..."
-  mv "$repo_dir/jfp" "$install_path"
-  chmod +x "$install_path"
-  rm -rf "$temp_dir"
-  return 0
 }
 
 # Main installation
@@ -271,11 +187,24 @@ main() {
     mkdir -p "$install_dir"
   fi
 
-  info "Attempting prebuilt binary install..."
-  if ! install_from_release "$download_url" "$install_path"; then
-    warn "Prebuilt binary not available at release URL."
-    install_from_source "$install_path"
+  [ ! -d "$install_path" ] || error "Install path is a directory: $install_path"
+  # Stage on the destination filesystem so the final rename is atomic.
+  staging="$(mktemp -d "$(cd "$install_dir" && pwd -P)/.jfp-install.XXXXXXXX")"
+  trap 'rm -rf -- "$staging"' EXIT
+  trap 'exit 1' HUP INT TERM
+  candidate="$staging/$binary_name"
+  if download "$download_url" "$candidate"; then
+    verify_release "$download_url"
+  else
+    warn "Prebuilt binary unavailable at release URL."
+    candidate="$staging/source-$binary_name"
+    build_from_source
   fi
+
+  [ -s "$candidate" ] || error "No executable was produced."
+  chmod 755 "$candidate"
+  "$candidate" --version < /dev/null || error "The new binary does not run on this system."
+  mv -f -- "$candidate" "$install_path"
 
   # Verify installation
   if [ -x "$install_path" ]; then
