@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
 import { PromptContent } from "./PromptContent";
 
@@ -100,5 +100,74 @@ describe("PromptContent compiled exports", () => {
     await waitFor(() => expect(copy).toHaveBeenCalledOnce());
     expect(copy.mock.calls[0][0]).toContain(skill);
     expect(showError).not.toHaveBeenCalled();
+  });
+
+  it("waits for imported files and preserves their content in copy, download and install", async () => {
+    const prompt = {
+      ...getPrompt("idea-wizard")!,
+      content: "Review {{SOURCE}}",
+      variables: [{ name: "SOURCE", label: "Source code", type: "file" as const, required: true }],
+    };
+    const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:file-prompt");
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<PromptContent prompt={prompt} />);
+    const source = "const café = '🚀';\n";
+    const file = new File(["Project notes"], "README.md");
+    const bytes = await file.arrayBuffer();
+    let finish!: (value: ArrayBuffer) => void;
+    vi.spyOn(file, "arrayBuffer").mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    fireEvent.change(document.getElementById("SOURCE-file")!, { target: { files: [new File([source], "main.ts")] } });
+    fireEvent.change(document.getElementById("context-file")!, { target: { files: [file] } });
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Source code" })).toHaveValue(source));
+    for (const name of ["Copy", "Download", "Install"]) {
+      const button = screen.getByRole("button", { name });
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+    }
+    expect(copy).not.toHaveBeenCalled();
+    expect(createUrl).not.toHaveBeenCalled();
+    await act(async () => finish(bytes));
+    expect(screen.getByRole("textbox", { name: "Additional Context" })).toHaveValue("Project notes");
+    const expected = `Review ${source}\n\n---\n\n**Context:**\nProject notes`;
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(copy).toHaveBeenCalledWith(expected));
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(createUrl).toHaveBeenCalledOnce());
+    expect(await (createUrl.mock.calls[0][0] as Blob).text()).toContain(expected);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Install" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+    await waitFor(() => expect(copy).toHaveBeenCalledTimes(2));
+    expect(copy.mock.calls[1][0]).toContain(expected);
+    expect(globalThis.fetch).not.toHaveBeenCalledWith("/api/export", expect.anything());
+  });
+
+  it("preserves oversized pasted context and prevents truncated copies or exports", () => {
+    render(<PromptContent prompt={getPrompt("idea-wizard")!} />);
+    const pasted = "é".repeat(102401);
+    const field = screen.getByRole("textbox", { name: "Additional Context" });
+    fireEvent.change(field, { target: { value: pasted } });
+    for (const name of ["Copy", "Download", "Install"]) {
+      fireEvent.click(screen.getByRole("button", { name }));
+    }
+    expect(copy).not.toHaveBeenCalled();
+    expect(showError).toHaveBeenCalledTimes(3);
+    expect(showError).toHaveBeenCalledWith("Prompt is too large", "Additional context must be 200 KB or smaller.");
+    expect(field).toHaveValue(pasted);
+  });
+
+  it("keeps context and pending file reads scoped to their prompt", async () => {
+    const { rerender } = render(<PromptContent prompt={getPrompt("idea-wizard")!} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Additional Context" }), { target: { value: "First prompt only" } });
+    const file = new File(["Private old prompt context"], "slow.txt");
+    const bytes = await file.arrayBuffer();
+    let finish!: (value: ArrayBuffer) => void;
+    vi.spyOn(file, "arrayBuffer").mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    fireEvent.change(document.getElementById("context-file")!, { target: { files: [file] } });
+    expect(screen.getByRole("button", { name: "Copy" })).toBeDisabled();
+    rerender(<PromptContent prompt={getPrompt("readme-reviser")!} />);
+    await act(async () => finish(bytes));
+    expect(screen.getByRole("textbox", { name: "Additional Context" })).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Copy" })).toBeEnabled();
+    expect(screen.queryByText(/First prompt only|Private old prompt context/)).not.toBeInTheDocument();
   });
 });

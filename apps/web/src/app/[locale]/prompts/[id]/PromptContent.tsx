@@ -31,6 +31,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { PromptTextInput } from "@/components/PromptTextInput";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/components/ui/toast";
@@ -51,7 +52,8 @@ import {
   validatePromptVariables,
 } from "@jeffreysprompts/core/template";
 import { copyToClipboard, copyTextPromiseToClipboard } from "@/lib/clipboard";
-import { exportPrompt } from "@/lib/prompt-export";
+import { exportPrompt, type PromptExportFormat } from "@/lib/prompt-export";
+import { validatePromptDraftSize } from "@/lib/export-request";
 import { localizeHref } from "@/i18n/config";
 import type { Prompt, PromptVariable } from "@jeffreysprompts/core/prompts/types";
 
@@ -80,7 +82,22 @@ export function PromptContent({ prompt }: PromptContentProps) {
   const { success, error } = useToast();
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [context, setContext] = useState("");
+  const [contextDraft, setContextDraft] = useState<{ promptId: string; value: string } | null>(null);
+  const context = contextDraft?.promptId === prompt.id ? contextDraft.value : "";
+  const setContext = useCallback((value: string) => {
+    setContextDraft({ promptId: prompt.id, value });
+  }, [prompt.id]);
+  const [readingFields, setReadingFields] = useState<ReadonlySet<string>>(() => new Set());
+  const handleFileReadState = useCallback((field: string, reading: boolean) => {
+    setReadingFields((current) => {
+      if (current.has(field) === reading) return current;
+      const next = new Set(current);
+      if (reading) next.add(field);
+      else next.delete(field);
+      return next;
+    });
+  }, []);
+  const readingFiles = readingFields.size > 0;
   const [ratingSummary, setRatingSummary] = useState<RatingSummary | null>(null);
   const [userRating, setUserRating] = useState<RatingValue | null>(null);
   const [ratingBusy, setRatingBusy] = useState(false);
@@ -120,7 +137,14 @@ export function PromptContent({ prompt }: PromptContentProps) {
     return content;
   }, [prompt, variableValues, context]);
 
-  const validateDraft = useCallback(() => {
+  const validateDraft = useCallback((format: PromptExportFormat = "md") => {
+    if (readingFiles) return false;
+    try {
+      validatePromptDraftSize(prompt.id, variableValues, context, format);
+    } catch (cause) {
+      error("Prompt is too large", cause instanceof Error ? cause.message : "Shorten the prompt inputs.");
+      return false;
+    }
     const { missing, invalid } = validatePromptVariables(prompt, variableValues);
     if (!missing.length && !invalid.length) return true;
     const labels = missing.map((name) =>
@@ -131,7 +155,7 @@ export function PromptContent({ prompt }: PromptContentProps) {
       ...invalid.map((issue) => issue.message),
     ].filter(Boolean).join(" "));
     return false;
-  }, [prompt, variableValues, error]);
+  }, [prompt, variableValues, context, readingFiles, error]);
 
   useEffect(() => {
     trackEvent("prompt_view", { id: prompt.id, source: "prompt_page" });
@@ -270,7 +294,7 @@ export function PromptContent({ prompt }: PromptContentProps) {
   }, [renderedContent, prompt.id, success, error, validateDraft]);
 
   const handleInstall = useCallback(async () => {
-    if (exporting || !validateDraft()) return;
+    if (exporting || !validateDraft("install")) return;
     setExporting(true);
     try {
       const result = await copyTextPromiseToClipboard(
@@ -290,7 +314,7 @@ export function PromptContent({ prompt }: PromptContentProps) {
   }, [prompt, variableValues, context, exporting, validateDraft, success, error]);
 
   const handleDownload = useCallback(async () => {
-    if (exporting || !validateDraft()) return;
+    if (exporting || !validateDraft("skill")) return;
     setExporting(true);
     try {
       const content = await exportPrompt(prompt, "skill", variableValues, context);
@@ -454,7 +478,7 @@ export function PromptContent({ prompt }: PromptContentProps) {
           </CardHeader>
           <CardContent className="space-y-4">
             {promptVariables.map((variable) => (
-              <div key={variable.name}>
+              <div key={`${prompt.id}:${variable.name}`}>
                 <Label htmlFor={variable.name}>
                   {variable.label}
                   {variable.required && (
@@ -466,7 +490,18 @@ export function PromptContent({ prompt }: PromptContentProps) {
                     {variable.description}
                   </p>
                 )}
-                {variable.type === "multiline" ? (
+                {variable.type === "file" ? (
+                  <PromptTextInput
+                    id={variable.name}
+                    label={variable.label}
+                    value={variableValues[variable.name] ?? variable.default ?? ""}
+                    onChange={(value) => updateVariable(variable.name, value)}
+                    onReadStateChange={handleFileReadState}
+                    placeholder="Paste file contents or load a text file..."
+                    rows={4}
+                    className="font-mono"
+                  />
+                ) : variable.type === "multiline" ? (
                   <Textarea
                     id={variable.name}
                     value={variableValues[variable.name] ?? variable.default ?? ""}
@@ -513,9 +548,13 @@ export function PromptContent({ prompt }: PromptContentProps) {
           <CardTitle className="text-lg">Additional Context</CardTitle>
         </CardHeader>
         <CardContent>
-          <Textarea
+          <PromptTextInput
+            key={prompt.id}
+            id="context"
+            label="Additional Context"
             value={context}
-            onChange={(e) => setContext(e.target.value)}
+            onChange={setContext}
+            onReadStateChange={handleFileReadState}
             placeholder="Paste code, documentation, or other context here..."
             rows={4}
           />
@@ -531,6 +570,7 @@ export function PromptContent({ prompt }: PromptContentProps) {
               variant="outline"
               size="sm"
               onClick={handleCopy}
+              disabled={readingFiles}
               className="gap-2"
             >
               {copied ? (
@@ -544,7 +584,7 @@ export function PromptContent({ prompt }: PromptContentProps) {
               variant="outline"
               size="sm"
               onClick={handleInstall}
-              disabled={exporting}
+              disabled={exporting || readingFiles}
               className="gap-2"
             >
               <Terminal className="h-4 w-4" />
@@ -554,7 +594,7 @@ export function PromptContent({ prompt }: PromptContentProps) {
               variant="outline"
               size="sm"
               onClick={handleDownload}
-              disabled={exporting}
+              disabled={exporting || readingFiles}
               className="gap-2"
             >
               <Download className="h-4 w-4" />

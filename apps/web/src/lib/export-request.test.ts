@@ -5,7 +5,7 @@ import { getPrompt, promptsById } from "@jeffreysprompts/core/prompts/registry";
 import { workflows, type Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { getUniqueDelimiter } from "@jeffreysprompts/core/export/skill-document";
-import { compileExport, safeExportId } from "./export-request";
+import { compileExport, safeExportId, validatePromptDraftSize, MAX_PROMPT_TEXT_BYTES } from "./export-request";
 import { exportPrompt, exportPromptCollection } from "./prompt-export";
 import { downloadWorkflow } from "./workflow-export";
 
@@ -88,6 +88,24 @@ describe("offline prompt exports", () => {
   it("enforces the UTF-8 byte cap even when Unicode fits the character cap", async () => {
     await expect(exportPrompt(template, "skill", { APP: "Demo" }, "🚀".repeat(70000)))
       .rejects.toMatchObject({ code: "payload_too_large", status: 413 });
+  });
+
+  it("applies the 200 KB field limit to both file variables and pasted context", async () => {
+    const oversized = "é".repeat(MAX_PROMPT_TEXT_BYTES / 2 + 1);
+    // These drafts fit the 256 KB total cap; the per-field byte limit still applies.
+    await expect(exportPrompt(template, "skill", { APP: "Demo" }, oversized))
+      .rejects.toMatchObject({ code: "payload_too_large", status: 413 });
+    await expect(exportPrompt(template, "skill", { APP: oversized }, ""))
+      .rejects.toMatchObject({ code: "payload_too_large", status: 413 });
+    expect(() => validatePromptDraftSize(template.id, { APP: oversized }, ""))
+      .toThrow("Variable APP must be 200 KB or smaller.");
+    expect(() => validatePromptDraftSize(template.id, {}, "é".repeat(MAX_PROMPT_TEXT_BYTES / 2)))
+      .not.toThrow();
+  });
+
+  it("blocks combined manual inputs above the export budget before a copy", () => {
+    expect(() => validatePromptDraftSize(template.id, { APP: "a".repeat(140 * 1024) }, "b".repeat(140 * 1024)))
+      .toThrow("The combined prompt inputs must be smaller than 256 KB.");
   });
 
   it("keeps shell expressions literal when bash reads an exported install heredoc", async () => {

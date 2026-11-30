@@ -7,15 +7,16 @@ import { renderPrompt, validatePromptVariables } from "@jeffreysprompts/core/tem
 
 export const MAX_EXPORT_IDS = 200;
 export const MAX_EXPORT_BYTES = 256 * 1024;
+export const MAX_PROMPT_TEXT_BYTES = 200 * 1024;
 
 const promptExportSchema = z.object({
   promptId: z.string().min(1).max(200),
   format: z.enum(["md", "skill", "install"]),
   variables: z.record(
     z.string().min(1).max(100).regex(/^[A-Za-z0-9_]+$/),
-    z.string().max(200 * 1024)
+    z.string().max(MAX_PROMPT_TEXT_BYTES)
   ).default({}),
-  context: z.string().max(200 * 1024).default(""),
+  context: z.string().max(MAX_PROMPT_TEXT_BYTES).default(""),
 }).strict();
 
 const workflowExportSchema = z.object({
@@ -58,6 +59,27 @@ export interface ExportDocument {
   contentType: string;
 }
 
+/** Apply the same UTF-8 limits to pasted text, imported files, and API drafts. */
+export function validatePromptDraftSize(
+  promptId: string,
+  variables: Record<string, string>,
+  context: string,
+  format: "md" | "skill" | "install" = "md"
+): void {
+  const encoder = new TextEncoder();
+  if (encoder.encode(context).byteLength > MAX_PROMPT_TEXT_BYTES) {
+    throw new ExportError("payload_too_large", "Additional context must be 200 KB or smaller.", 413);
+  }
+  for (const [name, value] of Object.entries(variables)) {
+    if (encoder.encode(value).byteLength > MAX_PROMPT_TEXT_BYTES) {
+      throw new ExportError("payload_too_large", `Variable ${name} must be 200 KB or smaller.`, 413);
+    }
+  }
+  if (encoder.encode(JSON.stringify({ promptId, format, variables, context })).byteLength > MAX_EXPORT_BYTES) {
+    throw new ExportError("payload_too_large", "The combined prompt inputs must be smaller than 256 KB.", 413);
+  }
+}
+
 /** Use the same conservative filenames in browser and server downloads. */
 export async function safeExportId(id: string): Promise<string> {
   const safeId = id.replace(/[^a-z0-9-]/gi, "");
@@ -98,6 +120,7 @@ export async function compileExport(
 
   if ("promptId" in parsed.data) {
     const { promptId, format, variables, context } = parsed.data;
+    validatePromptDraftSize(promptId, variables, context, format);
     const prompt = resolvePrompt(promptId);
     if (!prompt) throw new ExportError("not_found", "Prompt not found", 404);
 

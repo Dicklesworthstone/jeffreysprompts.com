@@ -5,7 +5,7 @@
  * and context appending.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { PromptDetailModal } from "./PromptDetailModal";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
@@ -307,6 +307,79 @@ describe("PromptDetailModal", () => {
     await waitFor(() => expect(mockCopyToClipboard).toHaveBeenCalledTimes(1));
     expect(mockCopyToClipboard.mock.calls[0][0]).toContain("New catalog content Demo");
     expect(mockError).not.toHaveBeenCalled();
+  });
+
+  it("waits for imported source and context files before every offline output", async () => {
+    const prompt: Prompt = {
+      ...basePrompt,
+      content: "Review this source:\n{{SOURCE}}",
+      variables: [{ name: "SOURCE", label: "Source code", type: "file", required: true }],
+    };
+    const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Network unavailable"));
+    const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:files");
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<PromptDetailModal prompt={prompt} open={true} onClose={vi.fn()} />);
+    const source = "const café = `Keep ${HOME} literal`;\n";
+    const file = new File([source], "main.ts");
+    const bytes = await file.arrayBuffer();
+    let finish!: (value: ArrayBuffer) => void;
+    vi.spyOn(file, "arrayBuffer").mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    fireEvent.change(document.getElementById("var-SOURCE-file")!, { target: { files: [file] } });
+    fireEvent.drop(screen.getByRole("textbox", { name: "Additional Context" }), {
+      dataTransfer: { files: [new File(["Private project notes"], "notes.md")], types: ["Files"] },
+    });
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Additional Context" })).toHaveValue("Private project notes"));
+    // Finishing one field must not enable outputs while another is still loading.
+    for (const name of ["Copy Final Prompt", "Save .md File", "Terminal Install"]) {
+      const button = screen.getByRole("button", { name });
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+    }
+    expect(mockCopyToClipboard).not.toHaveBeenCalled();
+    expect(createUrl).not.toHaveBeenCalled();
+    await act(async () => finish(bytes));
+    expect(screen.getByRole("textbox", { name: "Source code" })).toHaveValue(source);
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy Final Prompt" }));
+    await waitFor(() => expect(mockCopyToClipboard).toHaveBeenCalledOnce());
+    const expected = `Review this source:\n${source}\n\n---\n\n**Context:**\nPrivate project notes`;
+    expect(mockCopyToClipboard.mock.calls[0][0]).toBe(expected);
+    fireEvent.click(screen.getByRole("button", { name: "Save .md File" }));
+    expect(await (createUrl.mock.calls[0][0] as Blob).text()).toBe(expected);
+    fireEvent.click(screen.getByRole("button", { name: "Terminal Install" }));
+    await waitFor(() => expect(mockCopyToClipboard).toHaveBeenCalledTimes(2));
+    expect(mockCopyToClipboard.mock.calls[1][0]).toContain(expected);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("preserves oversized pasted context and blocks every output until it is shortened", () => {
+    render(<PromptDetailModal prompt={basePrompt} open={true} onClose={vi.fn()} />);
+    const pasted = "é".repeat(102401);
+    const field = screen.getByRole("textbox", { name: "Additional Context" });
+    fireEvent.change(field, { target: { value: pasted } });
+    for (const name of ["Copy Final Prompt", "Save .md File", "Terminal Install"]) {
+      fireEvent.click(screen.getByRole("button", { name }));
+    }
+    expect(mockCopyToClipboard).not.toHaveBeenCalled();
+    expect(mockError).toHaveBeenCalledTimes(3);
+    expect(mockError).toHaveBeenCalledWith("Prompt is too large", "Additional context must be 200 KB or smaller.");
+    expect(field).toHaveValue(pasted);
+  });
+
+  it("discards old context and pending files when switching prompts", async () => {
+    const { rerender } = render(<PromptDetailModal prompt={basePrompt} open={true} onClose={vi.fn()} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Additional Context" }), { target: { value: "First prompt only" } });
+    const file = new File(["Private old prompt context"], "slow.txt");
+    const bytes = await file.arrayBuffer();
+    let finish!: (value: ArrayBuffer) => void;
+    vi.spyOn(file, "arrayBuffer").mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    fireEvent.change(document.getElementById("context-file")!, { target: { files: [file] } });
+    expect(screen.getByRole("button", { name: "Copy Final Prompt" })).toBeDisabled();
+    rerender(<PromptDetailModal prompt={promptWithVars} open={true} onClose={vi.fn()} />);
+    await act(async () => finish(bytes));
+    expect(screen.getByRole("textbox", { name: "Additional Context" })).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Copy Final Prompt" })).toBeEnabled();
+    expect(screen.queryByText(/First prompt only|Private old prompt context/)).not.toBeInTheDocument();
   });
 
   it("when to use and tips sections render when present", () => {
