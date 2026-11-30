@@ -263,12 +263,12 @@ export async function syncCommand(options: SyncOptions = {}): Promise<void> {
     process.exit(1);
   }
 
-  // Step 3: Acquire sync lock to prevent concurrent sync operations
+  // Step 3: Serialize syncs with saves before reading the remote snapshot.
   if (!acquireSyncLock()) {
     if (shouldOutputJson(options)) {
-      await writeJsonError("sync_in_progress", "Another sync operation is in progress. Please wait and try again.");
+      await writeJsonError("sync_in_progress", "Another library save or sync is in progress. Please wait and try again.");
     } else {
-      console.error(chalk.yellow("Another sync operation is in progress. Please wait and try again."));
+      console.error(chalk.yellow("Another library save or sync is in progress. Please wait and try again."));
     }
     process.exit(1);
   }

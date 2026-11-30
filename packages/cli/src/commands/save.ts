@@ -6,9 +6,9 @@
  */
 
 import chalk from "chalk";
-import { type Prompt } from "@jeffreysprompts/core/prompts";
 import {
   apiClient,
+  type ApiResponse,
   isAuthError,
   isPermissionError,
   isNotFoundError,
@@ -21,6 +21,8 @@ import {
   getLibraryPath,
   getMetaPath,
   readSyncMeta,
+  acquireSyncLock,
+  releaseSyncLock,
   type SyncedPrompt,
   type SyncMeta,
 } from "../lib/offline";
@@ -50,34 +52,26 @@ function writeJsonError(code: string, message: string, extra: Record<string, unk
 }
 
 function updateOfflineLibrary(prompt: SyncedPrompt): void {
-  try {
-    const existingPrompts = readOfflineLibrary();
-    const index = existingPrompts.findIndex((p) => p.id === prompt.id);
-    let newPrompts: SyncedPrompt[];
-    
-    if (index >= 0) {
-      newPrompts = [...existingPrompts];
-      newPrompts[index] = prompt;
-    } else {
-      newPrompts = [...existingPrompts, prompt];
-    }
-    
-    atomicWriteFileSync(getLibraryPath(), JSON.stringify(newPrompts, null, 2));
-
-    // Update metadata count
-    const meta = readSyncMeta();
-    const newMeta: SyncMeta = meta
-      ? { ...meta, promptCount: newPrompts.length }
-      : {
-          version: "1.0.0",
-          lastSync: new Date().toISOString(),
-          promptCount: newPrompts.length,
-        };
-    atomicWriteFileSync(getMetaPath(), JSON.stringify(newMeta, null, 2));
-  } catch (err) {
-    // Silently fail to update offline cache - it's a nice-to-have, not critical
-    // The user will get it on next sync anyway
+  const existingPrompts = readOfflineLibrary();
+  const index = existingPrompts.findIndex((p) => p.id === prompt.id);
+  const newPrompts = [...existingPrompts];
+  if (index >= 0) {
+    newPrompts[index] = prompt;
+  } else {
+    newPrompts.push(prompt);
   }
+
+  atomicWriteFileSync(getLibraryPath(), JSON.stringify(newPrompts, null, 2));
+
+  const meta = readSyncMeta();
+  const newMeta: SyncMeta = meta
+    ? { ...meta, promptCount: newPrompts.length }
+    : {
+        version: "1.0.0",
+        lastSync: new Date().toISOString(),
+        promptCount: newPrompts.length,
+      };
+  atomicWriteFileSync(getMetaPath(), JSON.stringify(newMeta, null, 2));
 }
 
 /**
@@ -128,11 +122,60 @@ export async function saveCommand(
     process.exit(1);
   }
 
-  // Step 4: Save the prompt via API
-  const response = await apiClient.post<SaveResponse | SaveErrorResponse>(
-    "/cli/saved-prompts",
-    { prompt_id: promptId }
-  );
+  // Serialize the remote mutation as well as the cache write with full syncs.
+  // Locking only the write would let a sync publish an older remote snapshot
+  // after this command had successfully saved and cached the prompt.
+  if (!acquireSyncLock()) {
+    const message = "Another library save or sync is in progress. Please wait and try again.";
+    if (shouldOutputJson(options)) {
+      writeJsonError("sync_in_progress", message);
+    } else {
+      console.error(chalk.yellow(message));
+    }
+    process.exit(1);
+  }
+
+  let response: ApiResponse<SaveResponse | SaveErrorResponse>;
+  let offlineCached = false;
+  let cacheWarning: string | undefined;
+  try {
+    response = await apiClient.post<SaveResponse | SaveErrorResponse>(
+      "/cli/saved-prompts",
+      { prompt_id: promptId }
+    );
+    const errorData = response.data as SaveErrorResponse | undefined;
+    const alreadySaved = !response.ok
+      && (errorData?.code === "already_saved" || response.status === 409);
+    const data = response.ok ? response.data as SaveResponse | undefined : undefined;
+
+    if (response.ok && (!data || data.saved !== true
+      || (data.prompt_id !== undefined && data.prompt_id !== promptId)
+      || (data.title !== undefined && typeof data.title !== "string")
+      || (data.saved_at !== undefined && typeof data.saved_at !== "string"))) {
+      response = { ok: false, status: response.status, error: "Invalid save response from server" };
+    } else if (response.ok || alreadySaved) {
+      try {
+        // An already-saved prompt may still be missing on this machine, so
+        // idempotent saves repair the offline cache too.
+        updateOfflineLibrary({
+          ...prompt,
+          title: data?.title || prompt.title,
+          saved_at: data?.saved_at || new Date().toISOString(),
+        });
+        offlineCached = true;
+      } catch (err) {
+        cacheWarning = `Saved to your account, but the offline cache could not be updated: ${err instanceof Error ? err.message : "Unknown error"}. Run 'jfp sync' to retry.`;
+      }
+    }
+  } finally {
+    // Release before reporting errors: process.exit does not run finally blocks.
+    releaseSyncLock();
+  }
+
+  const cacheStatus = {
+    offline_cached: offlineCached,
+    ...(cacheWarning ? { warning: cacheWarning } : {}),
+  };
 
   // Handle errors
   if (!response.ok) {
@@ -180,9 +223,11 @@ export async function saveCommand(
           prompt_id: promptId,
           title: prompt.title,
           message: `Already saved: ${prompt.title}`,
+          ...cacheStatus,
         });
       } else {
         console.log(chalk.yellow(`Already saved: ${prompt.title}`));
+        if (cacheWarning) console.error(chalk.yellow(cacheWarning));
       }
       return; // Not an error, just already saved
     }
@@ -199,23 +244,16 @@ export async function saveCommand(
   // Success
   const data = response.data as SaveResponse;
   
-  // Update offline library cache immediately
-  const savedPrompt: SyncedPrompt = {
-    ...prompt,
-    id: data.prompt_id || prompt.id,
-    title: data.title || prompt.title,
-    saved_at: data.saved_at || new Date().toISOString(),
-  };
-  updateOfflineLibrary(savedPrompt);
-
   if (shouldOutputJson(options)) {
     writeJson({
       saved: true,
       prompt_id: data.prompt_id || promptId,
       title: data.title || prompt.title,
       saved_at: data.saved_at || new Date().toISOString(),
+      ...cacheStatus,
     });
   } else {
     console.log(chalk.green(`Saved: ${data.title || prompt.title}`));
+    if (cacheWarning) console.error(chalk.yellow(cacheWarning));
   }
 }
