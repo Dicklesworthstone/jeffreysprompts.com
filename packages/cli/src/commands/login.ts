@@ -9,6 +9,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "http";
 import { randomBytes } from "crypto";
 import { URL } from "url";
+import { setTimeout as delay } from "node:timers/promises";
+import { z } from "zod";
 import open from "open";
 import chalk from "chalk";
 import boxen from "boxen";
@@ -22,6 +24,7 @@ import {
 import { shouldOutputJson } from "../lib/utils";
 
 const DEFAULT_TIMEOUT = 120_000; // 2 minutes
+const MAX_TIMEOUT = 2_147_483_647; // Largest delay supported by JS timers
 
 // 16 random bytes hex-encoded -> the 32-hex state nonce the premium backend
 // echoes back to the loopback callback so we can reject spoofed callbacks.
@@ -42,6 +45,17 @@ function getPremiumUrl(): string {
  */
 export async function loginCommand(options: LoginOptions = {}): Promise<void> {
   const jsonOutput = shouldOutputJson(options);
+  // CAC may pass --timeout as a string. Validate before creating any timer or
+  // request, rather than letting NaN/negative/overflow values change its meaning.
+  const timeout = Number(options.timeout ?? DEFAULT_TIMEOUT);
+  if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > MAX_TIMEOUT) {
+    const message = "Timeout must be a positive integer no greater than " + MAX_TIMEOUT + " milliseconds";
+    if (jsonOutput) writeJsonError("invalid_timeout", message);
+    else console.log(chalk.red(message));
+    process.exit(2);
+  }
+  options = { ...options, timeout };
+
   // Check if already logged in
   const existing = await loadCredentials();
   if (existing && !isExpired(existing)) {
@@ -369,262 +383,282 @@ function escapeHtml(str: string): string {
     .replace(/'/g, "&#039;");
 }
 
-// Device code flow constants
-const POLL_INTERVAL = 2_000; // Poll every 2 seconds
-const MAX_POLL_ATTEMPTS = 60; // 2 minutes max
+// RFC 8628 defaults to five seconds when the server omits its interval.
+const DEFAULT_POLL_INTERVAL = 5_000;
 
-interface DeviceCodeResponse {
-  device_code: string; // Internal code for polling
-  user_code: string; // Code user enters (e.g., "XYZW-1234")
-  verification_url: string; // URL to visit
-  expires_in: number; // Seconds until expiry
-  interval: number; // Recommended poll interval
-}
+const DeviceCodeResponseSchema = z.object({
+  device_code: z.string().min(1),
+  user_code: z.string().min(1),
+  verification_url: z.string().url(),
+  expires_in: z.number().int().positive(),
+  interval: z.number().int().positive().optional(),
+});
 
-interface DeviceTokenError {
-  error: string;
-  error_description?: string;
+const DeviceTokenErrorSchema = z.object({
+  error: z.string().min(1),
+  error_description: z.string().optional(),
+});
+
+class DeviceLoginError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+    this.name = "DeviceLoginError";
+  }
 }
 
 /**
- * Remote device code login flow
- * Uses RFC 8628 OAuth 2.0 Device Authorization Grant
+ * One monotonic deadline covers device-code initiation, response bodies, waits,
+ * and token polling. Tightening it to the device code's lifetime never extends
+ * the user's timeout or restarts the clock after a slow request.
+ */
+function createDeviceLoginDeadline(timeoutMs: number) {
+  const startedAt = performance.now();
+  let expiresAt = startedAt + timeoutMs;
+  let failure = new DeviceLoginError("timeout", "Authentication timed out. Please try again.");
+  let completed = false;
+  const controller = new AbortController();
+  let timer = setTimeout(() => controller.abort(failure), timeoutMs);
+
+  const assertActive = () => {
+    if (completed) return;
+    if (performance.now() >= expiresAt) controller.abort(failure);
+    if (controller.signal.aborted) throw failure;
+  };
+
+  return {
+    signal: controller.signal,
+    assertActive,
+    limitToDeviceExpiry(seconds: number) {
+      // The code is issued during the initial request. Count from its start
+      // conservatively so response latency cannot prolong the code's lifetime.
+      const deviceExpiresAt = startedAt + seconds * 1000;
+      if (deviceExpiresAt <= expiresAt) {
+        expiresAt = deviceExpiresAt;
+        failure = new DeviceLoginError("expired_token", "Device code expired. Please try again.");
+        clearTimeout(timer);
+        timer = setTimeout(() => controller.abort(failure), Math.max(0, expiresAt - performance.now()));
+      }
+      assertActive();
+    },
+    async wait(milliseconds: number) {
+      assertActive();
+      // Clamp and round up: oversized intervals cannot overflow a timer, and a
+      // wait ending at the deadline must never turn into one final token poll.
+      const remaining = expiresAt - performance.now();
+      await delay(Math.ceil(Math.min(milliseconds, remaining)), undefined, {
+        signal: controller.signal,
+      });
+      assertActive();
+    },
+    complete() {
+      // Once a timely token is fully validated, authentication has succeeded.
+      // Finish local persistence without reporting a timeout after a write.
+      assertActive();
+      completed = true;
+      clearTimeout(timer);
+    },
+    close() {
+      clearTimeout(timer);
+    },
+  };
+}
+
+async function readDeviceJson(
+  response: Response,
+  deadline: ReturnType<typeof createDeviceLoginDeadline>,
+  code: string,
+  message: string
+): Promise<unknown> {
+  try {
+    const payload: unknown = await response.json();
+    deadline.assertActive();
+    return payload;
+  } catch {
+    // An aborted body is a timeout/expiry, not a malformed JSON response.
+    deadline.assertActive();
+    throw new DeviceLoginError(code, message);
+  }
+}
+
+/**
+ * Remote device code login flow.
+ * Uses RFC 8628 OAuth 2.0 Device Authorization Grant.
  */
 async function loginRemote(options: LoginOptions): Promise<void> {
-  const timeout = options.timeout ?? DEFAULT_TIMEOUT;
+  const deadline = createDeviceLoginDeadline(options.timeout ?? DEFAULT_TIMEOUT);
   const jsonOutput = shouldOutputJson(options);
+  const premiumUrl = getPremiumUrl().replace(/\/$/, "");
 
   if (!jsonOutput) {
     console.log(chalk.dim("Initiating device code authentication...\n"));
   }
 
-  // Request device code from API
-  let deviceCodeResponse: Response;
   try {
-    const premiumUrl = getPremiumUrl();
-    deviceCodeResponse = await fetch(`${premiumUrl}/api/cli/device-code`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client_id: "jfp-cli" }),
-    });
-  } catch (err) {
-    const errorMessage = err instanceof Error ? err.message : String(err);
-    if (jsonOutput) {
-      writeJsonError("network_error", `Could not reach authentication server: ${errorMessage}`);
-    } else {
-      console.log(chalk.red("Could not reach authentication server"));
-      console.log(chalk.dim(errorMessage));
-    }
-    process.exit(1);
-  }
-
-  if (!deviceCodeResponse.ok) {
-    if (jsonOutput) {
-      writeJsonError("device_code_failed", "Failed to initiate authentication");
-    } else {
-      console.log(chalk.red("Failed to initiate authentication"));
-    }
-    process.exit(1);
-  }
-
-  let devicePayload: DeviceCodeResponse;
-  try {
-    devicePayload = (await deviceCodeResponse.json()) as DeviceCodeResponse;
-  } catch {
-    if (jsonOutput) {
-      writeJsonError("device_code_failed", "Invalid device code response");
-    } else {
-      console.log(chalk.red("Failed to parse authentication response"));
-    }
-    process.exit(1);
-  }
-
-  const { device_code, user_code, verification_url, interval } = devicePayload;
-
-  if (!device_code || !user_code || !verification_url) {
-    if (jsonOutput) {
-      writeJsonError("device_code_failed", "Missing device code fields in response");
-    } else {
-      console.log(chalk.red("Authentication server returned an invalid response"));
-    }
-    process.exit(1);
-  }
-
-  // Display instructions to user
-  if (jsonOutput) {
-    writeJson({
-      status: "pending",
-      authenticated: false,
-      verification_url,
-      user_code: formatUserCode(user_code),
-      message: `Visit ${verification_url} and enter code: ${formatUserCode(user_code)}`,
-    });
-  } else {
-    console.log(
-      boxen(
-        `To sign in, visit:\n\n` +
-          `  ${chalk.cyan(verification_url)}\n\n` +
-          `And enter code:\n\n` +
-          `  ${chalk.bold.yellow(formatUserCode(user_code))}`,
-        {
-          padding: 1,
-          margin: 1,
-          borderStyle: "round",
-          title: "Device Authentication",
-          titleAlignment: "center",
-        }
-      )
-    );
-
-    console.log(chalk.dim("\nWaiting for authentication..."));
-    console.log(chalk.dim("(Press Ctrl+C to cancel)\n"));
-  }
-
-  // Poll for token
-  const pollInterval = Math.max((interval ?? 2) * 1000, POLL_INTERVAL);
-  const maxAttempts = Math.min(MAX_POLL_ATTEMPTS, Math.ceil(timeout / pollInterval));
-  let attempts = 0;
-
-  while (attempts < maxAttempts) {
-    await sleep(pollInterval);
-    attempts++;
-
-    let tokenResponse: Response;
+    let deviceCodeResponse: Response;
     try {
-      const premiumUrl = getPremiumUrl();
-      tokenResponse = await fetch(`${premiumUrl}/api/cli/device-token`, {
+      deviceCodeResponse = await fetch(premiumUrl + "/api/cli/device-code", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          device_code,
-          client_id: "jfp-cli",
-        }),
+        signal: deadline.signal,
+        body: JSON.stringify({ client_id: "jfp-cli" }),
       });
-    } catch {
-      // Network error, keep trying
-      if (!jsonOutput) {
-        process.stdout.write("x");
-      }
-      continue;
+    } catch (error) {
+      deadline.assertActive();
+      const message = error instanceof Error ? error.message : String(error);
+      throw new DeviceLoginError("network_error", "Could not reach authentication server: " + message);
     }
 
-    if (tokenResponse.ok) {
-      let tokenPayload: unknown;
+    deadline.assertActive();
+    if (!deviceCodeResponse.ok) {
+      throw new DeviceLoginError("device_code_failed", "Failed to initiate authentication");
+    }
+
+    const devicePayload = DeviceCodeResponseSchema.safeParse(await readDeviceJson(
+      deviceCodeResponse, deadline, "device_code_failed", "Invalid device code response"
+    ));
+    if (!devicePayload.success) {
+      throw new DeviceLoginError("device_code_failed", "Authentication server returned an invalid device code response");
+    }
+
+    const { device_code, user_code, verification_url, expires_in, interval } = devicePayload.data;
+    deadline.limitToDeviceExpiry(expires_in);
+
+    if (jsonOutput) {
+      writeJson({
+        status: "pending",
+        authenticated: false,
+        verification_url,
+        user_code: formatUserCode(user_code),
+        message: "Visit " + verification_url + " and enter code: " + formatUserCode(user_code),
+      });
+    } else {
+      console.log(
+        boxen(
+          "To sign in, visit:\n\n" +
+            "  " + chalk.cyan(verification_url) + "\n\n" +
+            "And enter code:\n\n" +
+            "  " + chalk.bold.yellow(formatUserCode(user_code)),
+          {
+            padding: 1,
+            margin: 1,
+            borderStyle: "round",
+            title: "Device Authentication",
+            titleAlignment: "center",
+          }
+        )
+      );
+      console.log(chalk.dim("\nWaiting for authentication..."));
+      console.log(chalk.dim("(Press Ctrl+C to cancel)\n"));
+    }
+
+    let pollInterval = interval === undefined ? DEFAULT_POLL_INTERVAL : interval * 1000;
+
+    while (true) {
+      await deadline.wait(pollInterval);
+
+      let tokenResponse: Response;
       try {
-        tokenPayload = await tokenResponse.json();
+        tokenResponse = await fetch(premiumUrl + "/api/cli/device-token", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: deadline.signal,
+          body: JSON.stringify({ device_code, client_id: "jfp-cli" }),
+        });
       } catch {
-        if (jsonOutput) {
-          writeJsonError("invalid_response", "Authentication server returned invalid JSON");
-        } else {
-          console.log(chalk.red("\n\nAuthentication server returned invalid JSON."));
-        }
-        process.exit(1);
+        deadline.assertActive();
+        // Reduce polling after transport failures; the total deadline still
+        // bounds retries even when the server never becomes reachable.
+        pollInterval *= 2;
+        if (!jsonOutput) process.stdout.write("x");
+        continue;
       }
 
-      const parsedCredentials = CredentialsSchema.safeParse(tokenPayload);
-      if (!parsedCredentials.success) {
+      deadline.assertActive();
+      if (tokenResponse.ok) {
+        const tokenPayload = await readDeviceJson(
+          tokenResponse, deadline, "invalid_response", "Authentication server returned invalid JSON"
+        );
+        const parsedCredentials = CredentialsSchema.safeParse(tokenPayload);
+        if (!parsedCredentials.success) {
+          throw new DeviceLoginError("invalid_response", "Authentication server returned invalid credentials");
+        }
+
+        const credentials = parsedCredentials.data;
+        const expiresAt = Date.parse(credentials.expires_at);
+        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+          throw new DeviceLoginError("invalid_response", "Authentication server returned expired or invalid credentials");
+        }
+
+        // A response arriving after the deadline cannot create a new session.
+        deadline.complete();
+        await saveCredentials(credentials);
+
         if (jsonOutput) {
-          writeJsonError(
-            "invalid_response",
-            "Authentication server returned invalid credentials"
-          );
+          writeJson({
+            authenticated: true,
+            email: credentials.email,
+            tier: credentials.tier,
+          });
         } else {
           console.log(
-            chalk.red("\n\nAuthentication server returned invalid credentials.")
+            boxen(
+              chalk.green("✓") + " Logged in as " + chalk.bold(credentials.email) + "\n" +
+                "Tier: " + chalk.cyan(credentials.tier),
+              { padding: 1, margin: 1, borderStyle: "round", borderColor: "green" }
+            )
           );
         }
-        process.exit(1);
+        return;
       }
 
-      const credentials = parsedCredentials.data;
-
-      // Save credentials
-      await saveCredentials(credentials);
-
-      if (jsonOutput) {
-        writeJson({
-          authenticated: true,
-          email: credentials.email,
-          tier: credentials.tier,
-        });
-      } else {
-        console.log(
-          boxen(
-            `${chalk.green("✓")} Logged in as ${chalk.bold(credentials.email)}\n` +
-              `Tier: ${chalk.cyan(credentials.tier)}`,
-            { padding: 1, margin: 1, borderStyle: "round", borderColor: "green" }
-          )
-        );
+      const errorPayload = await readDeviceJson(
+        tokenResponse, deadline, "invalid_response",
+        "Server returned non-JSON error (status " + tokenResponse.status + ")"
+      );
+      const parsedError = DeviceTokenErrorSchema.safeParse(errorPayload);
+      if (!parsedError.success) {
+        throw new DeviceLoginError("invalid_response", "Authentication server returned an invalid error response");
       }
+      const errorBody = parsedError.data;
 
-      return;
+      if (errorBody.error === "authorization_pending") {
+        if (!jsonOutput) process.stdout.write(".");
+        continue;
+      }
+      if (errorBody.error === "slow_down") {
+        // RFC 8628 requires this increase for every subsequent request.
+        pollInterval += 5000;
+        continue;
+      }
+      if (errorBody.error === "expired_token") {
+        throw new DeviceLoginError("expired_token", "Device code expired. Please try again.");
+      }
+      if (errorBody.error === "access_denied") {
+        throw new DeviceLoginError("access_denied", "Authentication was denied.");
+      }
+      throw new DeviceLoginError(
+        errorBody.error, errorBody.error_description || errorBody.error
+      );
     }
-
-    // Check for specific errors
-    let errorBody: DeviceTokenError;
+  } catch (error) {
+    let failure = error;
     try {
-      errorBody = (await tokenResponse.json()) as DeviceTokenError;
-    } catch {
-      // Response body is not valid JSON, treat as generic error
-      if (jsonOutput) {
-        writeJsonError("invalid_response", `Server returned non-JSON error (status ${tokenResponse.status})`);
-      } else {
-        process.stderr.write(
-          `${chalk.red(`\n\nServer returned invalid response (status ${tokenResponse.status})`)}\n`
-        );
-      }
-      process.exit(1);
+      deadline.assertActive();
+    } catch (deadlineError) {
+      failure = deadlineError;
     }
 
-    if (errorBody.error === "authorization_pending") {
-      // User hasn't completed auth yet, keep polling
-      if (!jsonOutput) {
-        process.stdout.write(".");
-      }
-      continue;
-    }
-
-    if (errorBody.error === "slow_down") {
-      // API wants us to slow down
-      await sleep(5000);
-      continue;
-    }
-
-    if (errorBody.error === "expired_token") {
-      if (jsonOutput) {
-        writeJsonError("expired_token", "Device code expired. Please try again.");
-      } else {
-        console.log(chalk.red("\n\nDevice code expired. Please try again."));
-      }
-      process.exit(1);
-    }
-
-    if (errorBody.error === "access_denied") {
-      if (jsonOutput) {
-        writeJsonError("access_denied", "Authentication was denied.");
-      } else {
-        console.log(chalk.red("\n\nAuthentication was denied."));
-      }
-      process.exit(1);
-    }
-
-    // Unknown error
-    const errorMessage = errorBody.error_description || errorBody.error;
+    const code = failure instanceof DeviceLoginError ? failure.code : "login_failed";
+    const message = failure instanceof Error ? failure.message : String(failure);
     if (jsonOutput) {
-      writeJsonError(errorBody.error, errorMessage);
+      writeJsonError(code, message);
     } else {
-      console.log(chalk.red("\n\nAuthentication failed:"), errorMessage);
+      console.log(chalk.red("\n\n" + message));
     }
     process.exit(1);
+  } finally {
+    deadline.close();
   }
-
-  // Timeout
-  if (jsonOutput) {
-    writeJsonError("timeout", "Authentication timed out. Please try again.");
-  } else {
-    console.log(chalk.red("\n\nAuthentication timed out. Please try again."));
-  }
-  process.exit(1);
 }
 
 function writeJson(payload: Record<string, unknown>): void {
@@ -644,11 +678,4 @@ function formatUserCode(code: string): string {
     return `${code.slice(0, 4)}-${code.slice(4)}`;
   }
   return code;
-}
-
-/**
- * Sleep for specified milliseconds
- */
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
