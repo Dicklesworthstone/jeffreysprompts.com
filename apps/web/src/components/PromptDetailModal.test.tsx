@@ -299,16 +299,14 @@ describe("PromptDetailModal", () => {
     expect(offlineFetch).not.toHaveBeenCalled();
   });
 
-  it("reports missing prompts without copying an unrendered fallback and allows retry", async () => {
-    promptsById.delete(basePrompt.id);
-    render(<PromptDetailModal prompt={basePrompt} open={true} onClose={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Terminal Install" }));
-    await waitFor(() => expect(mockError).toHaveBeenCalledWith("Install export failed", "Prompt not found"));
-    expect(mockCopyToClipboard).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Terminal Install" })).toBeEnabled();
-    promptsById.set(basePrompt.id, basePrompt);
+  it("installs a newly published prompt that is absent from the embedded registry", async () => {
+    const prompt = { ...basePrompt, id: "new-live-prompt", content: "New catalog content {{PROJECT_NAME}}" };
+    render(<PromptDetailModal prompt={prompt} open={true} onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Project Name"), { target: { value: "Demo" } });
     fireEvent.click(screen.getByRole("button", { name: "Terminal Install" }));
     await waitFor(() => expect(mockCopyToClipboard).toHaveBeenCalledTimes(1));
+    expect(mockCopyToClipboard.mock.calls[0][0]).toContain("New catalog content Demo");
+    expect(mockError).not.toHaveBeenCalled();
   });
 
   it("when to use and tips sections render when present", () => {

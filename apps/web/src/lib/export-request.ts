@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
+import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { generatePromptMarkdown, generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
 import { generateInstallOneLiner, generateSkillMd, generateWorkflowSkillMd } from "@jeffreysprompts/core/export/skill-document";
 import { renderPrompt, validatePromptVariables } from "@jeffreysprompts/core/template";
@@ -69,7 +70,10 @@ export async function safeExportId(id: string): Promise<string> {
  * Validate and compile a draft without network access. Both the API and the
  * browser use this path so offline exports keep the same limits and semantics.
  */
-export async function compileExport(input: unknown): Promise<ExportDocument> {
+export async function compileExport(
+  input: unknown,
+  promptsMap?: ReadonlyMap<string, Prompt>
+): Promise<ExportDocument> {
   let serialized: string | undefined;
   try {
     serialized = JSON.stringify(input);
@@ -85,9 +89,14 @@ export async function compileExport(input: unknown): Promise<ExportDocument> {
     throw new ExportError("bad_request", "Provide a valid prompt or workflow and export format", 400);
   }
 
+  // Browser callers supply the catalog snapshot used to display the prompt.
+  // An explicit snapshot is authoritative, including IDs removed from it.
+  // API callers continue to resolve against the server's published registry.
+  const resolvePrompt = (id: string) => promptsMap ? promptsMap.get(id) : getPrompt(id);
+
   if ("promptId" in parsed.data) {
     const { promptId, format, variables, context } = parsed.data;
-    const prompt = getPrompt(promptId);
+    const prompt = resolvePrompt(promptId);
     if (!prompt) throw new ExportError("not_found", "Prompt not found", 404);
 
     const validation = validatePromptVariables(prompt, variables);
@@ -116,13 +125,15 @@ export async function compileExport(input: unknown): Promise<ExportDocument> {
 
   const { workflow, format } = parsed.data;
   const missing = [...new Set(workflow.steps.map((step) => step.promptId))]
-    .filter((id) => !getPrompt(id));
+    .filter((id) => !resolvePrompt(id));
   if (missing.length) {
     throw new ExportError("not_found", "Some workflow prompts are unavailable", 404, { missing });
   }
 
   return {
-    content: format === "skill" ? generateWorkflowSkillMd(workflow) : generateWorkflowMarkdown(workflow),
+    content: format === "skill"
+      ? generateWorkflowSkillMd(workflow, resolvePrompt)
+      : generateWorkflowMarkdown(workflow, resolvePrompt),
     filename: format === "skill" ? "SKILL.md" : `${workflow.id}.md`,
     contentType: "text/markdown; charset=utf-8",
   };

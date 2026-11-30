@@ -77,4 +77,28 @@ describe("PromptContent compiled exports", () => {
     expect(showError).toHaveBeenCalledTimes(3);
     expect(showError).toHaveBeenCalledWith("Complete the prompt", "Required: Project.");
   });
+
+  it("downloads and installs a newly published prompt using the displayed variables", async () => {
+    const prompt = {
+      ...getPrompt("idea-wizard")!,
+      id: "new-live-review",
+      title: "Live review",
+      content: "Review {{PROJECT}} using the latest published guidance.",
+      variables: [{ name: "PROJECT", label: "Project", type: "text" as const, required: true }],
+    };
+    const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:live-prompt");
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<PromptContent prompt={prompt} />);
+    fireEvent.change(screen.getByLabelText(/Project/), { target: { value: "My app" } });
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(createUrl).toHaveBeenCalledOnce());
+    const skill = await (createUrl.mock.calls[0][0] as Blob).text();
+    expect(skill).toContain("Review My app using the latest published guidance.");
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Install" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+    await waitFor(() => expect(copy).toHaveBeenCalledOnce());
+    expect(copy.mock.calls[0][0]).toContain(skill);
+    expect(showError).not.toHaveBeenCalled();
+  });
 });

@@ -113,7 +113,10 @@ export function generateBundleMarkdown(prompts: Prompt[], title: string | Bundle
 /**
  * Generate markdown for a workflow (ordered prompt chain)
  */
-export function generateWorkflowMarkdown(workflow: Workflow): string {
+export function generateWorkflowMarkdown(
+  workflow: Workflow,
+  resolvePrompt: (id: string) => Prompt | undefined = getPrompt
+): string {
   const sourceUrl = getWorkflowSourceUrl(workflow);
   const sections: string[] = [
     `# ${workflow.title}`,
@@ -131,7 +134,7 @@ export function generateWorkflowMarkdown(workflow: Workflow): string {
   sections.push("", "## Steps", "");
 
   workflow.steps.forEach((step, index) => {
-    const prompt = getPrompt(step.promptId);
+    const prompt = resolvePrompt(step.promptId);
     const stepTitle = prompt?.title ?? step.promptId;
 
     sections.push(`### Step ${index + 1}: ${stepTitle}`, "");

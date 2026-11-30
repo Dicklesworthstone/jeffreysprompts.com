@@ -274,7 +274,7 @@ export function PromptContent({ prompt }: PromptContentProps) {
     setExporting(true);
     try {
       const result = await copyTextPromiseToClipboard(
-        exportPrompt(prompt.id, "install", variableValues, context)
+        exportPrompt(prompt, "install", variableValues, context)
       );
       if (result.success) {
         success("Install command copied - paste in terminal");
@@ -287,13 +287,13 @@ export function PromptContent({ prompt }: PromptContentProps) {
     } finally {
       setExporting(false);
     }
-  }, [prompt.id, variableValues, context, exporting, validateDraft, success, error]);
+  }, [prompt, variableValues, context, exporting, validateDraft, success, error]);
 
   const handleDownload = useCallback(async () => {
     if (exporting || !validateDraft()) return;
     setExporting(true);
     try {
-      const content = await exportPrompt(prompt.id, "skill", variableValues, context);
+      const content = await exportPrompt(prompt, "skill", variableValues, context);
       const blob = new Blob([content], { type: "text/markdown; charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -316,7 +316,7 @@ export function PromptContent({ prompt }: PromptContentProps) {
     } finally {
       setExporting(false);
     }
-  }, [prompt.id, variableValues, context, exporting, validateDraft, success, error]);
+  }, [prompt, variableValues, context, exporting, validateDraft, success, error]);
 
   const updateVariable = useCallback(
     (name: string, value: string) => {

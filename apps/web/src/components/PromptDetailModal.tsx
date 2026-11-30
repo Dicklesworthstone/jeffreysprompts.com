@@ -198,7 +198,7 @@ export function PromptDetailModal({
     setInstalling(true);
     try {
       const result = await copyTextPromiseToClipboard(
-        exportPrompt(prompt.id, "install", variableValues, context)
+        exportPrompt(prompt, "install", variableValues, context)
       );
 
       if (result.success) {

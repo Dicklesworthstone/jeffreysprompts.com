@@ -47,7 +47,7 @@ afterEach(() => {
 describe("offline prompt exports", () => {
   it.each(["md", "skill", "install"] as const)("exports full registry content as %s with no network", async (format) => {
     const context = "Private project context: café 🚀";
-    const output = await exportPrompt("idea-wizard", format, {}, context);
+    const output = await exportPrompt(getPrompt("idea-wizard")!, format, {}, context);
     expect(output).toContain(getPrompt("idea-wizard")!.content);
     expect(output).toContain(`**Context:**\n${context}`);
     expect(output).toContain("The Idea Wizard");
@@ -55,7 +55,7 @@ describe("offline prompt exports", () => {
   });
 
   it.each(["md", "skill", "install"] as const)("keeps authored defaults, filled variables and context in %s", async (format) => {
-    const output = await exportPrompt(template.id, format, { APP: "Demo", ENV: "" }, "Private notes");
+    const output = await exportPrompt(template, format, { APP: "Demo", ENV: "" }, "Private notes");
     expect(output).toContain("Review Demo for staging. Keep {{OPTIONAL}} visible.");
     expect(output).toContain("**Context:**\nPrivate notes");
     expect(output).not.toContain("{{APP}}");
@@ -63,7 +63,7 @@ describe("offline prompt exports", () => {
   });
 
   it("rejects required fields and invalid options with the shared API error details", async () => {
-    await expect(exportPrompt(template.id, "skill", { APP: "  ", ENV: "invalid" }, ""))
+    await expect(exportPrompt(template, "skill", { APP: "  ", ENV: "invalid" }, ""))
       .rejects.toMatchObject({
         code: "invalid_variables",
         status: 400,
@@ -80,20 +80,20 @@ describe("offline prompt exports", () => {
     ]) {
       await expect(compileExport(input)).rejects.toMatchObject({ code: "bad_request", status: 400 });
     }
-    await expect(exportPrompt("missing-prompt", "md", {}, ""))
+    await expect(compileExport({ promptId: "missing-prompt", format: "md" }))
       .rejects.toMatchObject({ code: "not_found", status: 404 });
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("enforces the UTF-8 byte cap even when Unicode fits the character cap", async () => {
-    await expect(exportPrompt(template.id, "skill", { APP: "Demo" }, "🚀".repeat(70000)))
+    await expect(exportPrompt(template, "skill", { APP: "Demo" }, "🚀".repeat(70000)))
       .rejects.toMatchObject({ code: "payload_too_large", status: 413 });
   });
 
   it("keeps shell expressions literal when bash reads an exported install heredoc", async () => {
     const context = "$(printf EXPANDED)\n`printf EXPANDED`\n$HOME\nJFP_SKILL\nJFP_SKILL_1\n\"quoted\"";
-    const script = await exportPrompt(template.id, "install", { APP: "Demo" }, context);
-    const skill = await exportPrompt(template.id, "skill", { APP: "Demo" }, context);
+    const script = await exportPrompt(template, "install", { APP: "Demo" }, context);
+    const skill = await exportPrompt(template, "skill", { APP: "Demo" }, context);
     expect(script).toContain("<< 'JFP_SKILL_2'");
     // Capture the exact exported HEREDOC on stdout instead of writing a user's
     // skills directory. Bash still performs the real quoting and expansion.
@@ -157,6 +157,31 @@ describe("offline workflow exports", () => {
     }
     await expect(compileExport({ workflow: { ...workflow, steps: [{ id: "first", promptId: "missing", note: "" }] }, format: "skill" }))
       .rejects.toMatchObject({ code: "not_found", details: { missing: ["missing"] } });
+  });
+
+  it.each(["md", "skill"] as const)("uses one authoritative catalog for every %s workflow step", async (format) => {
+    const updated = { ...getPrompt("idea-wizard")!, title: "Updated idea wizard", content: "Latest revision content" };
+    const fresh = { ...template, id: "new-workflow-member", title: "New workflow member" };
+    const draft = {
+      ...workflow,
+      steps: [
+        { id: "first", promptId: updated.id, note: "Start here" },
+        { id: "second", promptId: fresh.id, note: "Use the first result" },
+        { id: "third", promptId: updated.id, note: "Repeat with new context" },
+      ],
+    };
+    const snapshot = new Map([[updated.id, updated], [fresh.id, fresh]]);
+    const exported = await compileExport({ workflow: draft, format }, snapshot);
+    expect(exported.content).toContain("### Step 1: Updated idea wizard");
+    expect(exported.content).toContain("### Step 2: New workflow member");
+    expect(exported.content).toContain("### Step 3: Updated idea wizard");
+    expect(exported.content.split(updated.content)).toHaveLength(3);
+    expect(exported.content).toContain(fresh.content);
+    expect(exported.content).not.toContain(getPrompt(updated.id)!.content);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+
+    await expect(compileExport({ workflow: draft, format }, new Map([[fresh.id, fresh]])))
+      .rejects.toMatchObject({ code: "not_found", details: { missing: [updated.id] } });
   });
 
   it("downloads a local document and releases the temporary Blob URL", async () => {

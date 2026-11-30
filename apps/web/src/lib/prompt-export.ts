@@ -9,12 +9,15 @@ export type PromptExportFormat = "md" | "skill" | "install";
 
 /** Compile locally so drafts stay private and exports also work offline. */
 export async function exportPrompt(
-  promptId: string,
+  prompt: Prompt,
   format: PromptExportFormat,
   variables: Record<string, string>,
   context: string
 ): Promise<string> {
-  const document = await compileExport({ promptId, format, variables, context });
+  const document = await compileExport(
+    { promptId: prompt.id, format, variables, context },
+    new Map([[prompt.id, prompt]])
+  );
   return document.content;
 }
 

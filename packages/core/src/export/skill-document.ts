@@ -59,7 +59,10 @@ export function generateSkillMd(prompt: Prompt): string {
 }
 
 /** Generate one installable SKILL.md containing every workflow step. */
-export function generateWorkflowSkillMd(workflow: Workflow): string {
+export function generateWorkflowSkillMd(
+  workflow: Workflow,
+  resolvePrompt: (id: string) => Prompt | undefined = getPrompt
+): string {
   const sourceUrl = getWorkflowSourceUrl(workflow);
   const frontmatter = [
     "---",
@@ -83,7 +86,7 @@ export function generateWorkflowSkillMd(workflow: Workflow): string {
 
   content.push("## Steps", "");
   workflow.steps.forEach((step, index) => {
-    const prompt = getPrompt(step.promptId);
+    const prompt = resolvePrompt(step.promptId);
     content.push(`### Step ${index + 1}: ${prompt?.title ?? step.promptId}`, "");
     content.push(`**Prompt ID:** \`${step.promptId}\``);
     content.push(`**Handoff note:** ${step.note}`, "");
