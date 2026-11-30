@@ -4,8 +4,8 @@
  * Covers: form field rendering, validation, API submit,
  * success state, error handling, honeypot field.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { act, cleanup, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ContactForm } from "./ContactForm";
 
@@ -42,6 +42,12 @@ describe("ContactForm", () => {
     if (typeof window !== "undefined") {
       window.localStorage.removeItem("jfpSupportTickets");
     }
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   // --- Rendering ---
@@ -240,4 +246,114 @@ describe("ContactForm", () => {
     // Back to form view
     expect(screen.getByLabelText("Name")).toBeInTheDocument();
   });
+
+  it("keeps the accepted receipt and capability visible when local storage is full", async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        ticket: {
+          ticketNumber: "SUP-STORAGE",
+          accessToken: "save-this-access-token",
+          status: "open",
+          createdAt: "2026-01-12T10:00:00.000Z",
+        },
+      }),
+    } as Response);
+    const storage = window.localStorage;
+    vi.spyOn(window, "localStorage", "get").mockReturnValue(new Proxy(storage, {
+      get(target, property) {
+        if (property === "setItem") return () => { throw new Error("Storage quota exceeded"); };
+        return Reflect.get(target, property);
+      },
+    }));
+    const user = userEvent.setup();
+    render(<ContactForm />);
+    await fillForm(user);
+    fireEvent.click(screen.getByRole("button", { name: "Submit request" }));
+
+    expect(await screen.findByText("We received your request.")).toBeInTheDocument();
+    expect(screen.getByText("SUP-STORAGE")).toBeInTheDocument();
+    expect(screen.getByText("save-this-access-token")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Your request was received, but this browser could not save it.");
+    expect(mockSuccess).toHaveBeenCalledWith("Support request submitted.");
+    expect(mockError).not.toHaveBeenCalled();
+    expect(screen.queryByText(/confirmation email will follow/i)).not.toBeInTheDocument();
+  });
+
+  it("sends only one request for repeated submits while the first is pending", async () => {
+    let resolve!: (response: Response) => void;
+    const pending = new Promise<Response>((done) => { resolve = done; });
+    vi.mocked(fetch).mockReturnValue(pending);
+    const user = userEvent.setup();
+    render(<ContactForm />);
+    await fillForm(user);
+    const form = screen.getByLabelText("Name").closest("form")!;
+    act(() => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("Name")).toBeDisabled();
+    expect(screen.getByLabelText("Message")).toBeDisabled();
+
+    await act(async () => {
+      resolve({
+        ok: true,
+        json: async () => ({
+          ticket: {
+            ticketNumber: "SUP-ONCE",
+            accessToken: "one-capability",
+            status: "open",
+            createdAt: "2026-01-12T10:00:00.000Z",
+          },
+        }),
+      } as Response);
+    });
+    expect(screen.getByText("SUP-ONCE")).toBeInTheDocument();
+    expect(mockSuccess).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(localStorage.getItem("jfpSupportTickets") ?? "[]")).toHaveLength(1);
+  });
+
+  it("preserves all form fields when the service rejects a request", async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      ok: false,
+      json: async () => ({ error: "Please try again later." }),
+    } as Response);
+    const user = userEvent.setup();
+    render(<ContactForm />);
+    await fillForm(user);
+    fireEvent.click(screen.getByRole("button", { name: "Submit request" }));
+
+    await waitFor(() => expect(mockError).toHaveBeenCalledWith("Please try again later."));
+    expect(screen.getByLabelText("Name")).toHaveValue("Jane Doe");
+    expect(screen.getByLabelText("Email")).toHaveValue("jane@example.com");
+    expect(screen.getByLabelText("Subject")).toHaveValue("Help needed");
+    expect(screen.getByLabelText("Message")).toHaveValue("I need help with my account.");
+    expect(screen.getByRole("button", { name: "Submit request" })).toBeEnabled();
+    expect(localStorage.getItem("jfpSupportTickets")).toBeNull();
+  });
+
+  it("does not discard the draft or show an unusable receipt when access details are missing", async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({ ticket: { ticketNumber: "SUP-INCOMPLETE", status: "open" } }),
+    } as Response);
+    const user = userEvent.setup();
+    render(<ContactForm />);
+    await fillForm(user);
+    fireEvent.click(screen.getByRole("button", { name: "Submit request" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("The server did not return your ticket access details.");
+    expect(screen.getByLabelText("Message")).toHaveValue("I need help with my account.");
+    expect(screen.queryByText("We received your request.")).not.toBeInTheDocument();
+    expect(mockSuccess).not.toHaveBeenCalled();
+    expect(localStorage.getItem("jfpSupportTickets")).toBeNull();
+  });
+
+  it("explains the actual ticket-and-token follow-up flow instead of promising an email", () => {
+    render(<ContactForm />);
+    expect(screen.getByText("Save the ticket number and access token shown after submitting.")).toBeInTheDocument();
+    expect(screen.queryByText(/We will email you a confirmation/i)).not.toBeInTheDocument();
+  });
+
 });

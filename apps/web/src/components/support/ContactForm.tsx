@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useLocale } from "next-intl";
 import { CheckCircle2, Mail } from "lucide-react";
@@ -24,6 +24,7 @@ import {
   SUPPORT_EMAIL,
   getSupportCategoryLabel,
   getSupportPriorityLabel,
+  isSupportStatus,
   type SupportCategory,
   type SupportPriority,
 } from "@/lib/support/tickets";
@@ -86,6 +87,8 @@ export function ContactForm() {
   const [priority, setPriority] = useState<SupportPriority>("normal");
   const [company, setCompany] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const submitInFlight = useRef(false);
+  const [storageWarning, setStorageWarning] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [ticketInfo, setTicketInfo] = useState<LocalSupportTicket | null>(null);
 
@@ -104,13 +107,16 @@ export function ContactForm() {
   }, []);
 
   const handleSubmit = useCallback(async () => {
+    if (submitInFlight.current) return;
     if (!canSubmit) {
       setFormError("Please complete all required fields.");
       return;
     }
 
+    submitInFlight.current = true;
     setSubmitting(true);
     setFormError(null);
+    setStorageWarning(false);
 
     try {
       const response = await fetch("/api/support/tickets", {
@@ -130,20 +136,33 @@ export function ContactForm() {
       const payload = await response.json().catch(() => null);
 
       if (!response.ok) {
-        error(payload?.error ?? "Unable to submit your request.");
+        error(typeof payload?.error === "string" ? payload.error : "Unable to submit your request.");
         return;
       }
 
-      const createdAt = payload?.ticket?.createdAt ?? new Date().toISOString();
+      const receipt = payload?.ticket;
+      if (
+        typeof receipt?.ticketNumber !== "string" || !receipt.ticketNumber.trim() ||
+        typeof receipt.accessToken !== "string" || !receipt.accessToken.trim() ||
+        typeof receipt.status !== "string" || !isSupportStatus(receipt.status) ||
+        typeof receipt.createdAt !== "string" || !Number.isFinite(Date.parse(receipt.createdAt))
+      ) {
+        const message = "The server did not return your ticket access details. Contact support before submitting again.";
+        setFormError(message);
+        error(message);
+        return;
+      }
+
+      const createdAt = receipt.createdAt;
       const localTicket: LocalSupportTicket = {
-        ticketNumber: payload?.ticket?.ticketNumber ?? "",
-        accessToken: payload?.ticket?.accessToken ?? "",
+        ticketNumber: receipt.ticketNumber,
+        accessToken: receipt.accessToken,
         name: name.trim(),
         email: email.trim().toLowerCase(),
         subject: subject.trim(),
         category,
         priority,
-        status: payload?.ticket?.status ?? "open",
+        status: receipt.status,
         createdAt,
         updatedAt: createdAt,
         messages: [
@@ -156,18 +175,24 @@ export function ContactForm() {
         ],
       };
 
-      const existing = readLocalTickets();
-      writeLocalTickets([
-        localTicket,
-        ...existing.filter((ticket) => ticket.ticketNumber !== localTicket.ticketNumber),
-      ]);
-
+      // The server has accepted the request. Keep its only access credentials
+      // visible even when browser storage is blocked or full.
       setTicketInfo(localTicket);
       resetForm();
       success("Support request submitted.");
+      try {
+        const existing = readLocalTickets();
+        writeLocalTickets([
+          localTicket,
+          ...existing.filter((ticket) => ticket?.ticketNumber !== localTicket.ticketNumber),
+        ]);
+      } catch {
+        setStorageWarning(true);
+      }
     } catch {
       error("Unable to submit your request.");
     } finally {
+      submitInFlight.current = false;
       setSubmitting(false);
     }
   }, [
@@ -192,8 +217,8 @@ export function ContactForm() {
           <div className="space-y-2">
             <p className="font-semibold">We received your request.</p>
             <p className="text-sm text-emerald-800/90 dark:text-emerald-200/90">
-              Ticket <span className="font-mono">{ticketInfo.ticketNumber}</span> is now open.
-              A confirmation email will follow shortly.
+              Ticket <span className="font-mono">{ticketInfo.ticketNumber}</span> was received.
+              Save your ticket number and access token to read updates and reply.
             </p>
             <p className="text-xs text-emerald-900/80 dark:text-emerald-100/80">
               Access token: <span className="font-mono break-all">{ticketInfo.accessToken}</span>
@@ -205,15 +230,22 @@ export function ContactForm() {
           </div>
         </div>
 
+        {storageWarning && (
+          <p role="status" className="rounded-xl border border-border/60 p-4 text-sm">
+            Your request was received, but this browser could not save it.
+            Save the ticket number and access token shown above before leaving this page.
+          </p>
+        )}
+
         <div className="rounded-xl border border-border/60 bg-muted/30 p-4 text-sm text-muted-foreground">
-          Keep your ticket number handy for updates. You can also view it in your
+          Use your ticket number and access token on the
           <Link
             href={localizeHref(locale, "/settings/tickets")}
             className="font-medium text-foreground hover:underline"
           >
             {" "}My Tickets
           </Link>{" "}
-          page on this device.
+          page to follow the conversation from any device.
         </div>
 
         <div className="flex flex-wrap gap-3">
@@ -241,6 +273,7 @@ export function ContactForm() {
           <Label htmlFor="support-name">Name</Label>
           <Input
             id="support-name"
+            disabled={submitting}
             value={name}
             onChange={(event) => setName(event.target.value)}
             placeholder="Jane Doe"
@@ -252,6 +285,7 @@ export function ContactForm() {
           <Label htmlFor="support-email">Email</Label>
           <Input
             id="support-email"
+            disabled={submitting}
             type="email"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
@@ -266,6 +300,7 @@ export function ContactForm() {
         <Label htmlFor="support-subject">Subject</Label>
         <Input
           id="support-subject"
+          disabled={submitting}
           value={subject}
           onChange={(event) => setSubject(event.target.value)}
           placeholder="How can we help?"
@@ -277,7 +312,7 @@ export function ContactForm() {
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-2">
           <Label htmlFor="support-category">Category</Label>
-          <Select value={category} onValueChange={(value) => setCategory(value as SupportCategory)}>
+          <Select value={category} onValueChange={(value) => setCategory(value as SupportCategory)} disabled={submitting}>
             <SelectTrigger id="support-category">
               <SelectValue placeholder="Select a category" />
             </SelectTrigger>
@@ -292,7 +327,7 @@ export function ContactForm() {
         </div>
         <div className="space-y-2">
           <Label htmlFor="support-priority">Priority</Label>
-          <Select value={priority} onValueChange={(value) => setPriority(value as SupportPriority)}>
+          <Select value={priority} onValueChange={(value) => setPriority(value as SupportPriority)} disabled={submitting}>
             <SelectTrigger id="support-priority">
               <SelectValue placeholder="Select a priority" />
             </SelectTrigger>
@@ -311,6 +346,7 @@ export function ContactForm() {
         <Label htmlFor="support-message">Message</Label>
         <Textarea
           id="support-message"
+          disabled={submitting}
           value={message}
           onChange={(event) => setMessage(event.target.value)}
           placeholder="Share the details so we can help fast."
@@ -334,6 +370,7 @@ export function ContactForm() {
         <Label htmlFor="support-company">Company</Label>
         <Input
           id="support-company"
+          disabled={submitting}
           value={company}
           onChange={(event) => setCompany(event.target.value)}
           placeholder="Leave blank"
@@ -367,7 +404,7 @@ export function ContactForm() {
           Submit request
         </Button>
         <span className="text-xs text-muted-foreground">
-          We will email you a confirmation and ticket ID.
+          Save the ticket number and access token shown after submitting.
         </span>
       </div>
     </form>

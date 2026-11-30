@@ -596,6 +596,14 @@ The queue supports filtering, search, and indexed pagination; broad searches ask
 for narrower filters instead of returning incomplete results. Customer replies
 and support replies appear in the ticket conversation.
 
+The contact form shows a ticket number and access token after acceptance; keep
+both to recover the conversation at `/settings/tickets` from another browser.
+A verified lookup restores the full thread and enables replies. Browser storage
+failures leave the receipt visible. Refreshes and cross-tab updates preserve newer
+conversations and newly saved ticket credentials. If a reply's delivery cannot be
+confirmed, the page keeps its draft and requires a fresh conversation read before
+another attempt.
+
 With neither Redis setting present, ratings, reviews, and shares use process-local storage
 for development. Once either setting is present, incomplete configuration or a
 backend outage returns a temporary-unavailable response instead of accepting a
