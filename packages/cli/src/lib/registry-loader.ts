@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "fs";
 import { join } from "path";
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import type { Bundle } from "@jeffreysprompts/core/prompts/bundles";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
@@ -186,6 +187,16 @@ function loadOfflinePrompts(env = process.env): Prompt[] {
 
 type RegistrySettings = JfpConfig["registry"];
 
+const ManifestSchema = z.object({
+  schemaVersion: z.literal(1),
+  version: z.string().min(1),
+  checksums: z.object({ registry: z.string() }),
+});
+
+function acceptsPromptArray(validation: ReturnType<typeof validatePromptArray>, verified = false): boolean {
+  return validation.isArray && (validation.invalidCount === 0 || (!verified && validation.prompts.length > 0));
+}
+
 function checksum(value: unknown): string {
   return "sha256:" + createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
@@ -241,10 +252,10 @@ async function fetchRegistry(
       try {
         const response = await fetch(settings.manifestUrl, { signal: controller.signal });
         if (!response.ok) throw new Error("manifest unavailable");
-        const manifest = await response.json();
+        const manifest = ManifestSchema.parse(await response.json());
         const digest = checksum(payload);
-        if (manifest?.schemaVersion !== 1 || payload.schemaVersion !== 1
-          || manifest.version !== payload.version || manifest.checksums?.registry !== digest) {
+        if (payload.schemaVersion !== 1
+          || manifest.version !== payload.version || manifest.checksums.registry !== digest) {
           throw new Error("registry and manifest do not match");
         }
         meta.integrity = { checksum: digest, source: integritySource(settings) };
@@ -303,8 +314,7 @@ export async function loadRegistry(env = process.env): Promise<LoadedRegistry> {
 
   const remotePromptValidation = validatePromptArray(remote.payload?.prompts);
   const remotePrompts = remotePromptValidation.prompts;
-  if (remote.payload && remote.meta && remotePromptValidation.isArray
-    && (!config.registry.verifyIntegrity || remotePromptValidation.invalidCount === 0)) {
+  if (remote.payload && remote.meta && acceptsPromptArray(remotePromptValidation, config.registry.verifyIntegrity)) {
     const sanitizedPayload: RegistryPayloadLike = {
       ...remote.payload,
       prompts: remotePrompts,
@@ -375,8 +385,7 @@ export async function refreshRegistry(env = process.env): Promise<LoadedRegistry
 
   const remotePromptValidation = validatePromptArray(remote.payload?.prompts);
   const remotePrompts = remotePromptValidation.prompts;
-  if (remote.payload && remote.meta && remotePromptValidation.isArray
-    && (!config.registry.verifyIntegrity || remotePromptValidation.invalidCount === 0)) {
+  if (remote.payload && remote.meta && acceptsPromptArray(remotePromptValidation, config.registry.verifyIntegrity)) {
     const sanitizedPayload: RegistryPayloadLike = {
       ...remote.payload,
       prompts: remotePrompts,

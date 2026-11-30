@@ -478,6 +478,27 @@ describe("opt-in registry integrity", () => {
     manifestChecksum = "sha256:" + createHash("sha256").update(JSON.stringify(serverPayload)).digest("hex");
   }
 
+  it("rejects a checksum-matching manifest without a release version", async () => {
+    const env = configureVerification();
+    serverPayload = { ...testPayload, version: "" };
+    publishManifest();
+    expect((await loadRegistry(env)).source).toBe("bundled");
+    expect(existsSync(getCachePath())).toBe(false);
+  });
+
+  it("preserves the last usable snapshot when an unchecked feed returns only invalid prompts", async () => {
+    const env = { ...process.env, JFP_REGISTRY_URL: `http://localhost:${serverPort}/api/prompts` };
+    expect((await refreshRegistry(env)).source).toBe("remote");
+    const previous = readFileSync(getCachePath(), "utf8");
+    const previousMeta = readFileSync(getMetaPath(), "utf8");
+    serverETag = "broken-release";
+    serverPayload = { ...testPayload, prompts: [{ ...testPayload.prompts[0], id: "" }] };
+    const result = await refreshRegistry(env);
+    expect(result.source).toBe("cache");
+    expect(readFileSync(getCachePath(), "utf8")).toBe(previous);
+    expect(readFileSync(getMetaPath(), "utf8")).toBe(previousMeta);
+  });
+
   it("verifies the configured manifest and reuses a matching verified cache on 304", async () => {
     const env = configureVerification();
     // Keep the original bytes available for rechecking when validation strips
