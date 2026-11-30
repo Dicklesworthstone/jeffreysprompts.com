@@ -5,11 +5,13 @@
  */
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from "bun:test";
 import { join } from "path";
-import { mkdtempSync, readFileSync, rmSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
+import { readOfflineLibrary } from "../../src/lib/offline";
 
 let testDir: string;
 let originalJfpHome: string | undefined;
+let originalXdgConfigHome: string | undefined;
 
 let output: string[] = [];
 let errors: string[] = [];
@@ -28,8 +30,10 @@ let vaultSyncCompatCommand: typeof import("../../src/commands/sync").vaultSyncCo
 beforeAll(async () => {
   testDir = mkdtempSync(join(tmpdir(), "jfp-sync-test-"));
   originalJfpHome = process.env.JFP_HOME;
+  originalXdgConfigHome = process.env.XDG_CONFIG_HOME;
   originalJfpToken = process.env.JFP_TOKEN;
   process.env.JFP_HOME = testDir;
+  process.env.XDG_CONFIG_HOME = join(testDir, ".config");
 
   const mod = await import("../../src/commands/sync");
   syncCommand = mod.syncCommand;
@@ -41,6 +45,11 @@ afterAll(() => {
     delete process.env.JFP_HOME;
   } else {
     process.env.JFP_HOME = originalJfpHome;
+  }
+  if (originalXdgConfigHome === undefined) {
+    delete process.env.XDG_CONFIG_HOME;
+  } else {
+    process.env.XDG_CONFIG_HOME = originalXdgConfigHome;
   }
   if (originalJfpToken === undefined) {
     delete process.env.JFP_TOKEN;
@@ -359,5 +368,180 @@ describe("syncCommand", () => {
     );
     expect(cachedAfterDeletion).toHaveLength(1);
     expect(cachedAfterDeletion[0].id).toBe("prompt-one");
+  });
+});
+
+describe("sync snapshot integrity over HTTP", () => {
+  const serverPrompt = (id: string) => ({
+    id,
+    title: `Prompt ${id}`,
+    content: `Content for ${id}`,
+    updatedAt: "2026-05-03T12:00:00.000Z",
+  });
+
+  const page = (
+    prompts: unknown[],
+    total: number,
+    hasMore: boolean,
+    pageNumber = 1
+  ) => ({
+    prompts,
+    pagination: { page: pageNumber, limit: 100, total, hasMore },
+  });
+
+  // Run the actual CLI against a local HTTP server. No fetch, storage, auth, or
+  // process-exit mocks: a failed download must leave both files byte-for-byte
+  // intact, release the lock, and return one machine-readable error.
+  async function runSnapshot(pages: unknown[], extraArgs: string[] = []) {
+    const caseDir = mkdtempSync(join(testDir, "snapshot-"));
+    const libraryDir = join(caseDir, ".config", "jfp", "library");
+    mkdirSync(libraryDir, { recursive: true });
+    const libraryPath = join(libraryDir, "prompts.json");
+    const metaPath = join(libraryDir, "sync.meta.json");
+    const beforeLibrary = JSON.stringify([
+      { id: "keep-one", title: "Keep one", content: "My offline work", saved_at: "2026-05-01T00:00:00Z" },
+      { id: "keep-two", title: "Keep two", content: "Also keep", saved_at: "2026-05-01T00:00:00Z" },
+    ], null, 2) + "\n";
+    const beforeMeta = JSON.stringify({
+      lastSync: "2026-05-01T00:00:00Z", promptCount: 2, version: "1.0.0",
+    }, null, 2) + "\n";
+    writeFileSync(libraryPath, beforeLibrary);
+    writeFileSync(metaPath, beforeMeta);
+
+    const requests: { page: number; authorization: string | null; pathname: string }[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url);
+        const requestedPage = Number(url.searchParams.get("page"));
+        requests.push({
+          page: requestedPage,
+          authorization: request.headers.get("Authorization"),
+          pathname: url.pathname,
+        });
+        const payload = pages[requestedPage - 1];
+        if (payload instanceof Response) return payload.clone();
+        return payload === undefined
+          ? Response.json({ error: "Unexpected page request" }, { status: 500 })
+          : Response.json({ ok: true, data: payload });
+      },
+    });
+
+    try {
+      const env = {
+        ...process.env,
+        JFP_HOME: caseDir,
+        XDG_CONFIG_HOME: "",
+        JFP_TOKEN: "sync-http-test",
+        JFP_PREMIUM_API_URL: new URL("/api", server.url).href,
+      };
+      const child = Bun.spawn([
+        process.execPath,
+        join(import.meta.dir, "../../../../jfp.ts"),
+        "sync", "--json", ...extraArgs,
+      ], { env, stdout: "pipe", stderr: "pipe" });
+      const [stdout, stderr, exit] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect(stderr).toBe("");
+      expect(requests.every((request) => request.authorization === "Bearer sync-http-test"
+        && request.pathname === "/api/cli/prompts")).toBe(true);
+      expect(existsSync(join(libraryDir, ".sync.lock"))).toBe(false);
+      return {
+        exit, payload: JSON.parse(stdout), requests,
+        beforeLibrary, beforeMeta,
+        library: readFileSync(libraryPath, "utf8"),
+        meta: readFileSync(metaPath, "utf8"),
+        readable: readOfflineLibrary(env),
+      };
+    } finally {
+      server.stop(true);
+    }
+  }
+
+  const unsafeSnapshots: { name: string; pages: unknown[] }[] = [
+    { name: "a prematurely terminated first page", pages: [page([serverPrompt("new-one")], 2, false)] },
+    { name: "a truncated later page", pages: [
+      page([serverPrompt("new-one")], 3, true), page([serverPrompt("new-two")], 3, false, 2),
+    ] },
+    { name: "missing pagination", pages: [{ prompts: [] }] },
+    { name: "a missing completion flag", pages: [{ prompts: [], pagination: { total: 0 } }] },
+    { name: "a non-boolean completion flag", pages: [{ prompts: [], pagination: { total: 0, hasMore: "false" } }] },
+    { name: "a negative total", pages: [page([], -1, false)] },
+    { name: "a fractional total", pages: [page([serverPrompt("new-one")], 1.5, false)] },
+    { name: "an unsafe integer total", pages: [page([], Number.MAX_SAFE_INTEGER + 1, false)] },
+    { name: "a changing total", pages: [
+      page([serverPrompt("new-one")], 2, true), page([serverPrompt("new-two")], 3, false, 2),
+    ] },
+    { name: "too many prompts for the total", pages: [page([serverPrompt("new-one")], 0, false)] },
+    { name: "an empty page that claims more data", pages: [page([], 2, true)] },
+    { name: "more pages after the declared total", pages: [page([serverPrompt("new-one")], 1, true)] },
+    { name: "a mismatched page number", pages: [page([serverPrompt("new-one")], 1, false, 2)] },
+    { name: "duplicate IDs on one page", pages: [page([serverPrompt("same"), serverPrompt("same")], 2, false)] },
+    { name: "overlapping pages", pages: [
+      page([serverPrompt("same")], 2, true), page([serverPrompt("same")], 2, false, 2),
+    ] },
+    { name: "an unsafe prompt ID", pages: [page([{ ...serverPrompt("new-one"), id: "../hidden" }], 1, false)] },
+    { name: "a blank prompt title", pages: [page([{ ...serverPrompt("new-one"), title: " \n " }], 1, false)] },
+    { name: "a blank prompt body", pages: [page([{ ...serverPrompt("new-one"), content: " \n " }], 1, false)] },
+    { name: "a blank saved timestamp", pages: [page([{ ...serverPrompt("new-one"), saved_at: " " }], 1, false)] },
+    { name: "a missing saved timestamp", pages: [page([{ id: "new-one", title: "New", content: "Content" }], 1, false)] },
+    { name: "an invalid page size", pages: [{ ...page([], 0, false), pagination: { total: 0, hasMore: false, limit: 0 } }] },
+  ];
+
+  for (const scenario of unsafeSnapshots) {
+    it(`preserves the existing library and metadata for ${scenario.name}`, async () => {
+      const result = await runSnapshot(scenario.pages);
+      expect(result.exit).toBe(1);
+      expect(result.payload).toMatchObject({ error: true, code: "invalid_sync_payload" });
+      expect(result.library).toBe(result.beforeLibrary);
+      expect(result.meta).toBe(result.beforeMeta);
+      expect(result.readable.map((prompt) => prompt.id)).toEqual(["keep-one", "keep-two"]);
+    });
+  }
+
+  it("preserves the snapshot when a later HTTP request fails", async () => {
+    const result = await runSnapshot([
+      page([serverPrompt("new-one")], 2, true),
+      Response.json({ error: "Temporary server failure" }, { status: 503 }),
+    ]);
+    expect(result.exit).toBe(1);
+    expect(result.payload.code).toBe("sync_failed");
+    expect(result.library).toBe(result.beforeLibrary);
+    expect(result.meta).toBe(result.beforeMeta);
+  });
+
+  it("does not bypass snapshot validation with --force", async () => {
+    const result = await runSnapshot([page([], 2, false)], ["--force"]);
+    expect(result.exit).toBe(1);
+    expect(result.payload.code).toBe("invalid_sync_payload");
+    expect(result.library).toBe(result.beforeLibrary);
+    expect(result.meta).toBe(result.beforeMeta);
+  });
+
+  it("replaces a complete paginated snapshot with exactly the readable prompts", async () => {
+    const result = await runSnapshot([
+      page([serverPrompt("new-one")], 2, true),
+      page([{ ...serverPrompt("new-two"), tags: ["sync"], description: "Offline description" }], 2, false, 2),
+    ]);
+    expect(result.exit).toBe(0);
+    expect(result.payload).toMatchObject({
+      synced: true, totalPrompts: 2, expectedTotal: 2, newPrompts: 2, removedPrompts: 2,
+    });
+    expect(result.requests.map((request) => request.page)).toEqual([1, 2]);
+    expect(result.readable).toEqual(JSON.parse(result.library));
+    expect(result.readable.map((prompt) => prompt.id)).toEqual(["new-one", "new-two"]);
+    expect(JSON.parse(result.meta).promptCount).toBe(2);
+  });
+
+  it("accepts an explicitly complete empty snapshot and reports removals", async () => {
+    const result = await runSnapshot([page([], 0, false)]);
+    expect(result.exit).toBe(0);
+    expect(result.payload).toMatchObject({ synced: true, totalPrompts: 0, removedPrompts: 2 });
+    expect(result.readable).toEqual([]);
+    expect(JSON.parse(result.meta).promptCount).toBe(0);
   });
 });

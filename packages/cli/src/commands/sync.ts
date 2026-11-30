@@ -19,6 +19,7 @@ import {
   getMetaPath,
   readOfflineLibrary,
   readSyncMeta,
+  parseSyncedPromptArray,
   formatSyncAge,
   acquireSyncLock,
   releaseSyncLock,
@@ -34,13 +35,18 @@ export type VaultCompatAction = "sync" | "status" | string | undefined;
 
 interface PromptsPage {
   prompts: unknown[];
-  pagination?: {
-    hasMore?: boolean;
-    total?: number;
+  pagination: {
+    hasMore: boolean;
+    total: number;
+    page?: number;
+    limit?: number;
   };
 }
 
 const PROMPTS_PAGE_LIMIT = 100;
+const MAX_SYNC_PAGES = 1000;
+
+class InvalidSyncPayloadError extends Error {}
 
 function writeMeta(meta: SyncMeta): void {
   const content = JSON.stringify(meta, null, 2);
@@ -72,17 +78,32 @@ function normalizePromptsPage(payload: unknown): PromptsPage | null {
   if (!isRecord(payload)) return null;
 
   if (Array.isArray(payload.prompts)) {
+    // Replacing the offline library also removes missing prompts. Require an
+    // explicit, well-formed completion marker before treating this as a full
+    // snapshot; missing/malformed pagination must never look like the last page.
+    const pagination = payload.pagination;
+    if (!isRecord(pagination)
+      || typeof pagination.hasMore !== "boolean"
+      || typeof pagination.total !== "number"
+      || !Number.isSafeInteger(pagination.total)
+      || pagination.total < 0
+      || (pagination.page !== undefined && (
+        typeof pagination.page !== "number"
+        || !Number.isSafeInteger(pagination.page) || pagination.page < 1
+      ))
+      || (pagination.limit !== undefined && (
+        typeof pagination.limit !== "number"
+        || !Number.isSafeInteger(pagination.limit) || pagination.limit < 1
+      ))) return null;
+
     return {
       prompts: payload.prompts,
-      pagination: isRecord(payload.pagination)
-        ? {
-            hasMore: payload.pagination.hasMore === true,
-            total:
-              typeof payload.pagination.total === "number"
-                ? payload.pagination.total
-                : undefined,
-          }
-        : undefined,
+      pagination: {
+        hasMore: pagination.hasMore,
+        total: pagination.total,
+        page: pagination.page as number | undefined,
+        limit: pagination.limit as number | undefined,
+      },
     };
   }
 
@@ -93,26 +114,12 @@ function normalizePromptsPage(payload: unknown): PromptsPage | null {
   return null;
 }
 
-function normalizeTags(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const tags = value.filter((tag): tag is string => typeof tag === "string");
-  return tags.length > 0 ? tags : undefined;
-}
-
 function normalizeOptionalString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function toSyncedPrompt(prompt: unknown): SyncedPrompt | null {
+function normalizeServerPrompt(prompt: unknown): unknown {
   if (!isRecord(prompt)) return null;
-
-  if (
-    typeof prompt.id !== "string" ||
-    typeof prompt.title !== "string" ||
-    typeof prompt.content !== "string"
-  ) {
-    return null;
-  }
 
   const savedAt =
     normalizeOptionalString(prompt.saved_at) ??
@@ -121,16 +128,11 @@ function toSyncedPrompt(prompt: unknown): SyncedPrompt | null {
     normalizeOptionalString(prompt.created_at) ??
     normalizeOptionalString(prompt.createdAt);
 
-  if (!savedAt) return null;
-
+  // Use the offline reader's validator below so a successful sync can never
+  // store entries that disappear the next time the library is loaded.
   return {
-    id: prompt.id,
-    title: prompt.title,
-    content: prompt.content,
+    ...prompt,
     saved_at: savedAt,
-    description: normalizeOptionalString(prompt.description),
-    category: normalizeOptionalString(prompt.category),
-    tags: normalizeTags(prompt.tags),
   };
 }
 
@@ -276,8 +278,10 @@ export async function syncCommand(options: SyncOptions = {}): Promise<void> {
 
   try {
     const incomingPrompts: SyncedPrompt[] = [];
+    const incomingIds = new Set<string>();
     let page = 1;
     let expectedTotal: number | undefined;
+    let pageLimit: number | undefined;
 
     while (true) {
       const endpoint = `/cli/prompts?page=${page}&limit=${PROMPTS_PAGE_LIMIT}`;
@@ -324,58 +328,59 @@ export async function syncCommand(options: SyncOptions = {}): Promise<void> {
 
       const parsedPage = normalizePromptsPage(response.data);
       if (!parsedPage) {
-        spinner?.fail("Sync failed");
-        releaseSyncLock();
-        if (shouldOutputJson(options)) {
-          await writeJsonError("invalid_sync_payload", "Sync response is missing prompts array.");
-        } else {
-          console.error(chalk.red("Sync failed:"), "Sync response is missing prompts array.");
-        }
-        process.exit(1);
-        return;
+        throw new InvalidSyncPayloadError("Sync response must contain a prompts array and valid pagination metadata.");
       }
 
-      const normalizedPrompts = parsedPage.prompts.map(toSyncedPrompt);
-      const validPrompts = normalizedPrompts.filter(
-        (prompt): prompt is SyncedPrompt => prompt !== null
-      );
-      const invalidCount = normalizedPrompts.length - validPrompts.length;
-      if (invalidCount > 0) {
-        spinner?.fail("Sync failed");
-        releaseSyncLock();
-        if (shouldOutputJson(options)) {
-          await writeJsonError(
-            "invalid_sync_payload",
-            `Sync response contains ${invalidCount} invalid prompt(s).`
-          );
-        } else {
-          console.error(
-            chalk.red("Sync failed:"),
-            `Sync response contains ${invalidCount} invalid prompt(s).`
-          );
+      const pagination = parsedPage.pagination;
+      if (pagination.page !== undefined && pagination.page !== page) {
+        throw new InvalidSyncPayloadError("Sync response returned an unexpected page number.");
+      }
+      if (expectedTotal !== undefined && pagination.total !== expectedTotal) {
+        throw new InvalidSyncPayloadError("Library size changed during sync. Please retry to download a complete snapshot.");
+      }
+      expectedTotal = pagination.total;
+      if (pagination.limit !== undefined) {
+        if (pagination.limit > PROMPTS_PAGE_LIMIT
+          || (pageLimit !== undefined && pagination.limit !== pageLimit)) {
+          throw new InvalidSyncPayloadError("Sync response returned an inconsistent page size.");
         }
-        process.exit(1);
-        return;
+        pageLimit = pagination.limit;
+      }
+      if (parsedPage.prompts.length > (pageLimit ?? PROMPTS_PAGE_LIMIT)) {
+        throw new InvalidSyncPayloadError("Sync response contains more prompts than the page limit.");
+      }
+
+      const { prompts: validPrompts, invalidCount } = parseSyncedPromptArray(
+        parsedPage.prompts.map(normalizeServerPrompt)
+      );
+      if (invalidCount > 0) {
+        throw new InvalidSyncPayloadError(`Sync response contains ${invalidCount} invalid prompt(s).`);
+      }
+      for (const prompt of validPrompts) {
+        if (incomingIds.has(prompt.id)) {
+          throw new InvalidSyncPayloadError("Sync response contains duplicate prompt IDs. Please retry to download a complete snapshot.");
+        }
+        incomingIds.add(prompt.id);
       }
 
       incomingPrompts.push(...validPrompts);
-      expectedTotal = parsedPage.pagination?.total ?? expectedTotal;
+      if (incomingPrompts.length > expectedTotal) {
+        throw new InvalidSyncPayloadError("Sync response contains more prompts than its declared total.");
+      }
 
-      if (!parsedPage.pagination?.hasMore) {
+      if (!pagination.hasMore) {
+        if (incomingPrompts.length !== expectedTotal) {
+          throw new InvalidSyncPayloadError(`Incomplete sync response: received ${incomingPrompts.length} of ${expectedTotal} prompts.`);
+        }
         break;
+      }
+      if (validPrompts.length === 0 || incomingPrompts.length === expectedTotal) {
+        throw new InvalidSyncPayloadError("Sync pagination indicates more pages without any remaining prompts.");
       }
 
       page += 1;
-      if (page > 1000) {
-        spinner?.fail("Sync failed");
-        releaseSyncLock();
-        if (shouldOutputJson(options)) {
-          await writeJsonError("invalid_sync_payload", "Sync pagination exceeded the safety limit.");
-        } else {
-          console.error(chalk.red("Sync failed:"), "Sync pagination exceeded the safety limit.");
-        }
-        process.exit(1);
-        return;
+      if (page > MAX_SYNC_PAGES) {
+        throw new InvalidSyncPayloadError("Sync pagination exceeded the safety limit.");
       }
     }
 
@@ -429,7 +434,10 @@ export async function syncCommand(options: SyncOptions = {}): Promise<void> {
     spinner?.fail("Sync failed");
     releaseSyncLock();
     if (shouldOutputJson(options)) {
-      await writeJsonError("sync_failed", err instanceof Error ? err.message : "Unknown error");
+      await writeJsonError(
+        err instanceof InvalidSyncPayloadError ? "invalid_sync_payload" : "sync_failed",
+        err instanceof Error ? err.message : "Unknown error"
+      );
     } else {
       console.error(chalk.red("Sync failed:"), err instanceof Error ? err.message : err);
     }
