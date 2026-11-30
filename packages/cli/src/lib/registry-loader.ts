@@ -35,6 +35,8 @@ export interface LoadedRegistry {
 interface RegistryLoadOptions {
   /** Use only on-disk and embedded prompts; never fetch or revalidate. */
   offline?: boolean;
+  /** Include cached account-library and premium-pack content in the local catalog. */
+  includeAccountCache?: boolean;
   /** Reject incomplete reads so a long-lived consumer can keep its last snapshot. */
   strict?: boolean;
 }
@@ -327,8 +329,8 @@ export async function loadRegistry(
     ? loadLocalPrompts(config.localPrompts.dir, options.strict)
     : [];
   
-  const offlinePrompts = loadOfflinePrompts(env);
-  const packPrompts = readCachedPackPrompts(env);
+  const offlinePrompts = options.includeAccountCache === false ? [] : loadOfflinePrompts(env);
+  const packPrompts = options.includeAccountCache === false ? [] : readCachedPackPrompts(env);
 
   if (cachedPrompts.length || (options.strict && cachedPromptValidation.isArray)) {
     if (!options.offline && !isCacheFresh(cachedMeta, config.registry.cacheTtl) && config.registry.autoRefresh) {

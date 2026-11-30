@@ -8,6 +8,7 @@ import { join } from "path";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { readOfflineLibrary } from "../../src/lib/offline";
+import { prompts as registryPrompts } from "@jeffreysprompts/core/prompts";
 
 let testDir: string;
 let originalJfpHome: string | undefined;
@@ -34,6 +35,10 @@ beforeAll(async () => {
   originalJfpToken = process.env.JFP_TOKEN;
   process.env.JFP_HOME = testDir;
   process.env.XDG_CONFIG_HOME = join(testDir, ".config");
+  const configDir = join(testDir, ".config", "jfp");
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(join(configDir, "config.json"), JSON.stringify({ registry: { autoRefresh: false } }));
+  writeFileSync(join(configDir, "registry.json"), JSON.stringify({ prompts: registryPrompts, version: "sync-test" }));
 
   const mod = await import("../../src/commands/sync");
   syncCommand = mod.syncCommand;
@@ -107,6 +112,16 @@ afterEach(() => {
   }
 });
 
+// Prompt-focused unit fixtures provide a complete, empty bookmark snapshot.
+function withEmptySaved(handler: typeof fetch): typeof fetch {
+  return (async (input, init) => {
+    if (new URL(String(input)).pathname === "/api/cli/saved") {
+      return Response.json({ ok: true, data: { saved: [], pagination: { page: 1, limit: 100, total: 0, hasMore: false } } });
+    }
+    return handler(input, init);
+  }) as typeof fetch;
+}
+
 describe("syncCommand", () => {
   it("shows status in JSON mode (never synced)", async () => {
     await syncCommand({ status: true, json: true });
@@ -134,7 +149,7 @@ describe("syncCommand", () => {
     process.env.JFP_TOKEN = "test-access-token";
     const requests: URL[] = [];
 
-    globalThis.fetch = (async (input, init) => {
+    globalThis.fetch = withEmptySaved((async (input, init) => {
       const url = new URL(String(input));
       requests.push(url);
 
@@ -159,7 +174,7 @@ describe("syncCommand", () => {
           headers: { "Content-Type": "application/json" },
         }
       );
-    }) as typeof fetch;
+    }) as typeof fetch);
 
     await vaultSyncCompatCommand("sync", { json: true });
 
@@ -187,7 +202,7 @@ describe("syncCommand", () => {
   it("returns a structured error when a prompts page contains malformed entries", async () => {
     process.env.JFP_TOKEN = "test-access-token";
 
-    globalThis.fetch = (async () =>
+    globalThis.fetch = withEmptySaved((async () =>
       new Response(
         JSON.stringify({
           ok: true,
@@ -205,7 +220,7 @@ describe("syncCommand", () => {
           status: 200,
           headers: { "Content-Type": "application/json" },
         }
-      )) as typeof fetch;
+      )) as typeof fetch);
 
     try {
       await syncCommand({ json: true });
@@ -217,7 +232,7 @@ describe("syncCommand", () => {
     const json = JSON.parse(output.join(""));
     expect(json.error).toBe(true);
     expect(json.code).toBe("invalid_sync_payload");
-    expect(json.message).toContain("1 invalid prompt");
+    expect(json.message).toContain("invalid prompt");
   });
 
   it("syncs library from the canonical prompts endpoint", async () => {
@@ -225,7 +240,7 @@ describe("syncCommand", () => {
     const requests: URL[] = [];
     let promptOneContent = "First prompt content";
 
-    globalThis.fetch = (async (input, init) => {
+    globalThis.fetch = withEmptySaved((async (input, init) => {
       const url = new URL(String(input));
       requests.push(url);
 
@@ -244,6 +259,7 @@ describe("syncCommand", () => {
                 content: promptOneContent,
                 category: "workflow",
                 tags: ["sync"],
+                sources: ["mine"],
                 updatedAt: "2026-05-03T12:00:00.000Z",
               },
             ]
@@ -254,6 +270,7 @@ describe("syncCommand", () => {
                 content: "Second prompt content",
                 category: null,
                 tags: [],
+                sources: ["mine"],
                 updated_at: "2026-05-03T12:01:00.000Z",
               },
             ];
@@ -276,7 +293,7 @@ describe("syncCommand", () => {
           headers: { "Content-Type": "application/json" },
         }
       );
-    }) as typeof fetch;
+    }) as typeof fetch);
 
     await syncCommand({ json: true });
 
@@ -295,12 +312,12 @@ describe("syncCommand", () => {
     const cached = JSON.parse(
       readFileSync(join(testDir, ".config", "jfp", "library", "prompts.json"), "utf-8")
     );
-    expect(cached).toHaveLength(2);
-    expect(cached[0]).toMatchObject({
+    expect(cached.prompts).toHaveLength(2);
+    expect(cached.prompts[0]).toMatchObject({
       id: "prompt-one",
       saved_at: "2026-05-03T12:00:00.000Z",
     });
-    expect(cached[1]).toMatchObject({
+    expect(cached.prompts[1]).toMatchObject({
       id: "prompt-two",
       saved_at: "2026-05-03T12:01:00.000Z",
     });
@@ -324,7 +341,7 @@ describe("syncCommand", () => {
     output = [];
     errors = [];
     exitCode = undefined;
-    globalThis.fetch = (async () =>
+    globalThis.fetch = withEmptySaved((async () =>
       new Response(
         JSON.stringify({
           ok: true,
@@ -337,6 +354,7 @@ describe("syncCommand", () => {
                 content: promptOneContent,
                 category: "workflow",
                 tags: ["sync"],
+                sources: ["mine"],
                 updatedAt: "2026-05-03T12:00:00.000Z",
               },
             ],
@@ -352,7 +370,7 @@ describe("syncCommand", () => {
           status: 200,
           headers: { "Content-Type": "application/json" },
         }
-      )) as typeof fetch;
+      )) as typeof fetch);
 
     await syncCommand({ json: true });
 
@@ -366,8 +384,8 @@ describe("syncCommand", () => {
     const cachedAfterDeletion = JSON.parse(
       readFileSync(join(testDir, ".config", "jfp", "library", "prompts.json"), "utf-8")
     );
-    expect(cachedAfterDeletion).toHaveLength(1);
-    expect(cachedAfterDeletion[0].id).toBe("prompt-one");
+    expect(cachedAfterDeletion.prompts).toHaveLength(1);
+    expect(cachedAfterDeletion.prompts[0].id).toBe("prompt-one");
   });
 });
 
@@ -376,6 +394,8 @@ describe("sync snapshot integrity over HTTP", () => {
     id,
     title: `Prompt ${id}`,
     content: `Content for ${id}`,
+    sources: ["mine"],
+    source: "mine",
     updatedAt: "2026-05-03T12:00:00.000Z",
   });
 
@@ -396,6 +416,8 @@ describe("sync snapshot integrity over HTTP", () => {
     const caseDir = mkdtempSync(join(testDir, "snapshot-"));
     const libraryDir = join(caseDir, ".config", "jfp", "library");
     mkdirSync(libraryDir, { recursive: true });
+    writeFileSync(join(libraryDir, "..", "config.json"), JSON.stringify({ registry: { autoRefresh: false } }));
+    writeFileSync(join(libraryDir, "..", "registry.json"), JSON.stringify({ prompts: registryPrompts, version: "sync-test" }));
     const libraryPath = join(libraryDir, "prompts.json");
     const metaPath = join(libraryDir, "sync.meta.json");
     const beforeLibrary = JSON.stringify([
@@ -420,6 +442,9 @@ describe("sync snapshot integrity over HTTP", () => {
           authorization: request.headers.get("Authorization"),
           pathname: url.pathname,
         });
+        if (url.pathname === "/api/cli/saved") {
+          return Response.json({ ok: true, data: { saved: [], pagination: { page: 1, limit: 100, total: 0, hasMore: false } } });
+        }
         const payload = pages[requestedPage - 1];
         if (payload instanceof Response) return payload.clone();
         return payload === undefined
@@ -448,7 +473,7 @@ describe("sync snapshot integrity over HTTP", () => {
       ]);
       expect(stderr).toBe("");
       expect(requests.every((request) => request.authorization === "Bearer sync-http-test"
-        && request.pathname === "/api/cli/prompts")).toBe(true);
+        && ["/api/cli/prompts", "/api/cli/saved"].includes(request.pathname))).toBe(true);
       expect(existsSync(join(libraryDir, ".sync.lock"))).toBe(false);
       return {
         exit, payload: JSON.parse(stdout), requests,
@@ -463,6 +488,9 @@ describe("sync snapshot integrity over HTTP", () => {
   }
 
   const unsafeSnapshots: { name: string; pages: unknown[] }[] = [
+    { name: "missing source membership", pages: [page([{ ...serverPrompt("new-one"), sources: undefined }], 1, false)] },
+    { name: "contradictory source membership", pages: [page([{ ...serverPrompt("new-one"), source: "saved" }], 1, false)] },
+    { name: "invalid source membership", pages: [page([{ ...serverPrompt("new-one"), sources: ["public"] }], 1, false)] },
     { name: "a prematurely terminated first page", pages: [page([serverPrompt("new-one")], 2, false)] },
     { name: "a truncated later page", pages: [
       page([serverPrompt("new-one")], 3, true), page([serverPrompt("new-two")], 3, false, 2),
@@ -531,8 +559,8 @@ describe("sync snapshot integrity over HTTP", () => {
     expect(result.payload).toMatchObject({
       synced: true, totalPrompts: 2, expectedTotal: 2, newPrompts: 2, removedPrompts: 2,
     });
-    expect(result.requests.map((request) => request.page)).toEqual([1, 2]);
-    expect(result.readable).toEqual(JSON.parse(result.library));
+    expect(result.requests.filter((request) => request.pathname === "/api/cli/prompts").map((request) => request.page)).toEqual([1, 2]);
+    expect(result.readable).toEqual(JSON.parse(result.library).prompts);
     expect(result.readable.map((prompt) => prompt.id)).toEqual(["new-one", "new-two"]);
     expect(JSON.parse(result.meta).promptCount).toBe(2);
   });

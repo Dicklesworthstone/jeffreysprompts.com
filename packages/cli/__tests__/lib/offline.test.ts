@@ -257,6 +257,8 @@ describe("getOfflinePromptAsPrompt", () => {
     ];
     const template = {
       id: "private-template",
+      source: "mine",
+      sources: ["mine"],
       title: "Private template",
       description: "A reusable private template",
       content: "Target {{TARGET}}; mode {{MODE}}; {{INPUT}}",
@@ -290,8 +292,11 @@ describe("getOfflinePromptAsPrompt", () => {
             data: { prompts: [template], pagination: { page: 1, limit: 100, total: 1, hasMore: false } },
           });
         }
-        if (url.pathname === "/api/cli/saved-prompts" && request.method === "POST") {
-          return Response.json({ saved: true, prompt_id: template.id, title: template.title, saved_at: "2026-05-05" });
+        if (url.pathname === "/api/cli/saved" && request.method === "GET") {
+          return Response.json({ ok: true, data: { saved: [], pagination: { page: 1, limit: 100, total: 0, hasMore: false } } });
+        }
+        if (url.pathname === "/api/cli/saved" && request.method === "POST") {
+          return Response.json({ ok: true, data: { id: "template-bookmark", promptId: template.id, savedAt: "2026-05-05" } }, { status: 201 });
         }
         return Response.json({ error: "Unexpected request" }, { status: 404 });
       },

@@ -7,7 +7,7 @@
 
 import chalk from "chalk";
 import {
-  apiClient,
+  ApiClient,
   type ApiResponse,
   isAuthError,
   isPermissionError,
@@ -17,8 +17,9 @@ import { isLoggedIn, getCurrentUser } from "../lib/credentials";
 import { shouldOutputJson, atomicWriteFileSync } from "../lib/utils";
 import { loadRegistry } from "../lib/registry-loader";
 import {
-  readOfflineLibrary,
-  getLibraryPath,
+  readOfflineLibrarySnapshot,
+  writeOfflineLibrarySnapshot,
+  getLibraryAccount,
   getMetaPath,
   readSyncMeta,
   acquireSyncLock,
@@ -32,10 +33,9 @@ export interface SaveOptions {
 }
 
 interface SaveResponse {
-  saved: boolean;
-  prompt_id: string;
-  title: string;
-  saved_at: string;
+  id: string;
+  promptId: string;
+  savedAt: string;
 }
 
 interface SaveErrorResponse {
@@ -51,23 +51,40 @@ function writeJsonError(code: string, message: string, extra: Record<string, unk
   writeJson({ error: true, code, message, ...extra });
 }
 
-function updateOfflineLibrary(prompt: SyncedPrompt): void {
-  const existingPrompts = readOfflineLibrary();
+function updateOfflineLibrary(prompt: SyncedPrompt, account: string): void {
+  const previous = readOfflineLibrarySnapshot();
+  const snapshot = previous?.account === account ? previous : {
+    schemaVersion: 2 as const,
+    prompts: (previous?.prompts ?? []).map((cached) => {
+      const unscoped = { ...cached };
+      delete unscoped.sources;
+      return unscoped;
+    }),
+    completeScopes: [],
+    lastSync: null,
+    account,
+  };
+  const existingPrompts = snapshot.prompts;
   const index = existingPrompts.findIndex((p) => p.id === prompt.id);
   const newPrompts = [...existingPrompts];
+  const savedPrompt: SyncedPrompt = {
+    ...prompt,
+    sources: [...new Set([...(existingPrompts[index]?.sources ?? []), "saved" as const])],
+  };
   if (index >= 0) {
-    newPrompts[index] = prompt;
+    newPrompts[index] = savedPrompt;
   } else {
-    newPrompts.push(prompt);
+    newPrompts.push(savedPrompt);
   }
-
-  atomicWriteFileSync(getLibraryPath(), JSON.stringify(newPrompts, null, 2));
+  // Saving one bookmark cannot certify a complete library, and a previous
+  // account's memberships cannot become memberships of the current account.
+  writeOfflineLibrarySnapshot({ ...snapshot, prompts: newPrompts });
 
   const meta = readSyncMeta();
   const newMeta: SyncMeta = meta
     ? { ...meta, promptCount: newPrompts.length }
     : {
-        version: "1.0.0",
+        version: "2.0.0",
         lastSync: new Date().toISOString(),
         promptCount: newPrompts.length,
       };
@@ -139,29 +156,31 @@ export async function saveCommand(
   let offlineCached = false;
   let cacheWarning: string | undefined;
   try {
-    response = await apiClient.post<SaveResponse | SaveErrorResponse>(
-      "/cli/saved-prompts",
-      { prompt_id: promptId }
+    const account = await getLibraryAccount();
+    response = await new ApiClient().post<SaveResponse | SaveErrorResponse>(
+      "/cli/saved",
+      { promptId }
     );
     const errorData = response.data as SaveErrorResponse | undefined;
     const alreadySaved = !response.ok
-      && (errorData?.code === "already_saved" || response.status === 409);
+      && response.status === 409 && errorData?.code === "already_saved";
     const data = response.ok ? response.data as SaveResponse | undefined : undefined;
 
-    if (response.ok && (!data || data.saved !== true
-      || (data.prompt_id !== undefined && data.prompt_id !== promptId)
-      || (data.title !== undefined && typeof data.title !== "string")
-      || (data.saved_at !== undefined && typeof data.saved_at !== "string"))) {
+    if (response.ok && (!data || typeof data.id !== "string" || !data.id
+      || data.promptId !== promptId || typeof data.savedAt !== "string"
+      || !Number.isFinite(Date.parse(data.savedAt)))) {
       response = { ok: false, status: response.status, error: "Invalid save response from server" };
     } else if (response.ok || alreadySaved) {
       try {
         // An already-saved prompt may still be missing on this machine, so
         // idempotent saves repair the offline cache too.
+        if (!account || account !== await getLibraryAccount()) {
+          throw new Error("The signed-in account changed during save");
+        }
         updateOfflineLibrary({
           ...prompt,
-          title: data?.title || prompt.title,
-          saved_at: data?.saved_at || new Date().toISOString(),
-        });
+          saved_at: data?.savedAt || new Date().toISOString(),
+        }, account);
         offlineCached = true;
       } catch (err) {
         cacheWarning = `Saved to your account, but the offline cache could not be updated: ${err instanceof Error ? err.message : "Unknown error"}. Run 'jfp sync' to retry.`;
@@ -213,9 +232,9 @@ export async function saveCommand(
       process.exit(1);
     }
 
-    // Check for already saved (409 Conflict or specific error)
+    // Older servers may report an explicit already_saved conflict.
     const errorData = response.data as SaveErrorResponse | undefined;
-    if (errorData?.code === "already_saved" || response.status === 409) {
+    if (response.status === 409 && errorData?.code === "already_saved") {
       if (shouldOutputJson(options)) {
         writeJson({
           saved: true,
@@ -247,13 +266,14 @@ export async function saveCommand(
   if (shouldOutputJson(options)) {
     writeJson({
       saved: true,
-      prompt_id: data.prompt_id || promptId,
-      title: data.title || prompt.title,
-      saved_at: data.saved_at || new Date().toISOString(),
+      prompt_id: data.promptId,
+      title: prompt.title,
+      saved_at: data.savedAt,
+      ...(response.status === 200 ? { already_saved: true } : {}),
       ...cacheStatus,
     });
   } else {
-    console.log(chalk.green(`Saved: ${data.title || prompt.title}`));
+    console.log(chalk.green(`${response.status === 200 ? "Already saved" : "Saved"}: ${prompt.title}`));
     if (cacheWarning) console.error(chalk.yellow(cacheWarning));
   }
 }

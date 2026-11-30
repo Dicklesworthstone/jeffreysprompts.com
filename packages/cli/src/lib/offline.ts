@@ -15,7 +15,10 @@ import {
   type PromptCategory,
 } from "@jeffreysprompts/core/prompts";
 import { getConfigDir } from "./config";
+import { loadCredentials } from "./credentials";
 import { atomicWriteFileSync, resolveSafeChildPath } from "./utils";
+
+export type LibrarySource = "mine" | "saved" | "pack";
 
 export interface SyncedPrompt {
   id: string;
@@ -38,6 +41,18 @@ export interface SyncedPrompt {
   tips?: string[];
   examples?: string[];
   changelog?: Prompt["changelog"];
+  /** Account-library membership supplied by the premium API, not inferred from timestamps. */
+  sources?: LibrarySource[];
+}
+
+export interface OfflineLibrarySnapshot {
+  schemaVersion: 2;
+  prompts: SyncedPrompt[];
+  /** Only a complete download can certify that a scope contains every matching prompt. */
+  completeScopes: LibrarySource[];
+  lastSync: string | null;
+  /** One-way identity binding; never persist access tokens in the library. */
+  account?: string;
 }
 
 export interface SyncMeta {
@@ -47,6 +62,20 @@ export interface SyncMeta {
 }
 
 const SAFE_SYNCED_PROMPT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+
+/** Stable across credential refreshes; environment tokens use an irreversible fingerprint. */
+export async function getLibraryAccount(env = process.env): Promise<string | null> {
+  const credentials = env.JFP_TOKEN ? null : await loadCredentials(env);
+  const identity = env.JFP_TOKEN ? `token:${env.JFP_TOKEN}` : credentials ? `user:${credentials.user_id}` : null;
+  if (!identity) return null;
+  const endpoint = env.JFP_PREMIUM_API_URL
+    ?? (env.JFP_PREMIUM_URL ? `${env.JFP_PREMIUM_URL.replace(/\/$/, "")}/api` : "https://pro.jeffreysprompts.com/api");
+  return createHash("sha256").update(`${endpoint.replace(/\/+$/, "")}\0${identity}`).digest("hex");
+}
+
+export function isLibrarySource(value: unknown): value is LibrarySource {
+  return value === "mine" || value === "saved" || value === "pack";
+}
 
 function normalizeOptionalString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
@@ -91,6 +120,10 @@ export function normalizeSyncedPrompt(value: unknown): SyncedPrompt | null {
   }
   const difficulty = PromptDifficultySchema.safeParse(candidate.difficulty);
   const estimatedTokens = candidate.estimatedTokens ?? candidate.estimated_tokens;
+  const sources = candidate.sources;
+  if (sources !== undefined && (!Array.isArray(sources)
+    || sources.length === 0 || !sources.every(isLibrarySource)
+    || new Set(sources).size !== sources.length)) return null;
 
   return {
     id: candidate.id,
@@ -118,6 +151,7 @@ export function normalizeSyncedPrompt(value: unknown): SyncedPrompt | null {
     tips: normalizeStrings(candidate.tips),
     examples: normalizeStrings(candidate.examples),
     changelog: changelog.data,
+    sources: sources as LibrarySource[] | undefined,
   };
 }
 
@@ -303,6 +337,10 @@ export function hasOfflineLibrary(env = process.env): boolean {
  * Read the sync metadata
  */
 export function readSyncMeta(env = process.env): SyncMeta | null {
+  const snapshot = readOfflineLibrarySnapshot(env);
+  if (snapshot?.lastSync) {
+    return { lastSync: snapshot.lastSync, promptCount: snapshot.prompts.length, version: "2.0.0" };
+  }
   const metaPath = getMetaPath(env);
   if (!existsSync(metaPath)) return null;
   try {
@@ -316,14 +354,53 @@ export function readSyncMeta(env = process.env): SyncMeta | null {
  * Read prompts from the synced library cache
  */
 export function readOfflineLibrary(env = process.env): SyncedPrompt[] {
+  return readOfflineLibrarySnapshot(env)?.prompts ?? [];
+}
+
+/** Read prompt content and membership from one atomic file publication. */
+export function readOfflineLibrarySnapshot(env = process.env): OfflineLibrarySnapshot | null {
   const libraryPath = getLibraryPath(env);
-  if (!existsSync(libraryPath)) return [];
+  if (!existsSync(libraryPath)) return null;
   try {
     const parsed = JSON.parse(readFileSync(libraryPath, "utf-8")) as unknown;
-    return parseSyncedPromptArray(parsed).prompts;
+    if (Array.isArray(parsed)) {
+      // Old caches contain content but no evidence of ownership or bookmarks.
+      return { schemaVersion: 2, prompts: parseSyncedPromptArray(parsed).prompts, completeScopes: [], lastSync: null };
+    }
+    if (!parsed || typeof parsed !== "object") return null;
+    const snapshot = parsed as Record<string, unknown>;
+    const validated = parseSyncedPromptArray(snapshot.prompts);
+    if (snapshot.schemaVersion !== 2 || !validated.isArray || validated.invalidCount > 0
+      || !Array.isArray(snapshot.completeScopes) || !snapshot.completeScopes.every(isLibrarySource)
+      || new Set(snapshot.completeScopes).size !== snapshot.completeScopes.length
+      || (snapshot.account !== undefined && (typeof snapshot.account !== "string" || !/^[a-f0-9]{64}$/.test(snapshot.account)))
+      || (snapshot.lastSync !== null && (typeof snapshot.lastSync !== "string"
+        || !Number.isFinite(Date.parse(snapshot.lastSync))))
+      || new Set(validated.prompts.map((prompt) => prompt.id)).size !== validated.prompts.length
+      || (snapshot.completeScopes.length > 0 && validated.prompts.some((prompt) => !prompt.sources))) return null;
+    return {
+      schemaVersion: 2,
+      prompts: validated.prompts,
+      completeScopes: snapshot.completeScopes as LibrarySource[],
+      lastSync: snapshot.lastSync as string | null,
+      account: snapshot.account as string | undefined,
+    };
   } catch {
-    return [];
+    return null;
   }
+}
+
+export function writeOfflineLibrarySnapshot(snapshot: OfflineLibrarySnapshot, env = process.env): void {
+  atomicWriteFileSync(getLibraryPath(env), JSON.stringify(snapshot, null, 2));
+}
+
+/** Null means the cache cannot answer this scope completely; it never means an empty scope. */
+export async function readOfflineScopes(scopes: LibrarySource[], env = process.env): Promise<SyncedPrompt[] | null> {
+  const account = await getLibraryAccount(env);
+  const snapshot = readOfflineLibrarySnapshot(env);
+  if (!snapshot || !account || snapshot.account !== account
+    || scopes.some((scope) => !snapshot.completeScopes.includes(scope))) return null;
+  return snapshot.prompts.filter((prompt) => scopes.some((scope) => prompt.sources?.includes(scope)));
 }
 
 /**

@@ -317,6 +317,27 @@ jfp --version
 jfp --help
 ```
 
+### Premium library and offline scopes
+
+The Bun CLI reads the canonical Pro `/api/cli/prompts` and `/api/cli/saved`
+endpoints. `jfp sync` downloads every page, includes saved public-catalog prompts,
+and preserves template variables alongside each prompt's `mine`, `saved`, and
+`pack` memberships. Invalid or incomplete downloads leave the previous snapshot
+intact.
+
+`jfp list --mine`, `jfp list --saved`, and the corresponding search flags use
+those memberships online and offline. `jfp search --all` includes installed
+packs; a prompt can belong to more than one scope. Offline scope fallback requires
+a complete snapshot for the current account and API endpoint, so switching
+accounts cannot present another account's cache as the current library.
+The cache stores a one-way account fingerprint, never the access token.
+
+Older content-only caches remain available through `jfp search --local`, which
+makes no network requests. Run `jfp sync` online once to enable verified personal
+scopes. `jfp save <id>` uses the Pro bookmark API and updates saved membership
+without discarding ownership, and saves serialize with syncs to avoid publishing
+an older library over a newly saved prompt.
+
 ### Local Markdown prompts
 
 With the Bun CLI, save a Markdown file in `~/.config/jfp/local/` to use it with

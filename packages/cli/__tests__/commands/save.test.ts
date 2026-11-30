@@ -200,10 +200,9 @@ describe("saveCommand - API integration", () => {
       Promise.resolve(
         new Response(
           JSON.stringify({
-            saved: true,
-            prompt_id: "idea-wizard",
-            title: "The Idea Wizard",
-            saved_at: "2026-01-11T01:00:00Z",
+            id: "bookmark-idea-wizard",
+            promptId: "idea-wizard",
+            savedAt: "2026-01-11T01:00:00Z",
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )
@@ -392,7 +391,7 @@ describe("saveCommand - offline library consistency", () => {
       await expect(syncCommand({ json: true })).rejects.toThrow("process.exit(1)");
     } finally {
       process.stdout.write = originalWrite;
-      finishSave(Response.json({ saved: true, prompt_id: "idea-wizard", saved_at: "2026-01-02" }));
+      finishSave(Response.json({ id: "bookmark-idea-wizard", promptId: "idea-wizard", savedAt: "2026-01-02" }));
       await saving;
     }
     expect(JSON.parse(syncOutput).code).toBe("sync_in_progress");
@@ -423,7 +422,7 @@ describe("saveCommand - offline library consistency", () => {
     const { saveCommand } = await import("../../src/commands/save");
     const { getLibraryPath, getLockPath } = await import("../../src/lib/offline");
     mkdirSync(getLibraryPath(), { recursive: true });
-    globalThis.fetch = mock(() => Promise.resolve(Response.json({ saved: true, prompt_id: "idea-wizard" })));
+    globalThis.fetch = mock(() => Promise.resolve(Response.json({ id: "bookmark-idea-wizard", promptId: "idea-wizard", savedAt: "2026-01-02" })));
 
     await saveCommand("idea-wizard", { json: true });
 
@@ -435,9 +434,9 @@ describe("saveCommand - offline library consistency", () => {
   });
 
   it.each([
-    { saved: false, prompt_id: "idea-wizard" },
-    { saved: true, prompt_id: "some-other-prompt" },
-    { saved: true, prompt_id: "idea-wizard", title: 123 },
+    { id: "", promptId: "idea-wizard", savedAt: "2026-01-02" },
+    { id: "bookmark-idea-wizard", promptId: "some-other-prompt", savedAt: "2026-01-02" },
+    { id: "bookmark-idea-wizard", promptId: "idea-wizard", savedAt: "not-a-date" },
   ])("keeps the existing cache when a successful HTTP response does not confirm this save: %j", async (data) => {
     const { saveCommand } = await import("../../src/commands/save");
     const { getLibraryPath, getLockPath } = await import("../../src/lib/offline");
@@ -461,7 +460,7 @@ describe("saveCommand - offline library consistency", () => {
     await expect(saveCommand("idea-wizard", { json: true })).rejects.toThrow("process.exit(1)");
     expect(existsSync(getLockPath())).toBe(false);
 
-    globalThis.fetch = mock(() => Promise.resolve(Response.json({ saved: true, prompt_id: "idea-wizard" })));
+    globalThis.fetch = mock(() => Promise.resolve(Response.json({ id: "bookmark-idea-wizard", promptId: "idea-wizard", savedAt: "2026-01-02" })));
     await saveCommand("idea-wizard", { json: true });
     expect(readOfflineLibrary().map((prompt) => prompt.id)).toEqual(["idea-wizard"]);
     expect(existsSync(getLockPath())).toBe(false);

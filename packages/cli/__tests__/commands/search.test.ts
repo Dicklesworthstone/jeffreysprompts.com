@@ -39,6 +39,9 @@ beforeEach(() => {
   process.env.JFP_HOME = testHome;
   delete process.env.JFP_TOKEN;
   delete process.env.XDG_CONFIG_HOME;
+  mkdirSync(getConfigDir(), { recursive: true });
+  writeFileSync(join(getConfigDir(), "config.json"), JSON.stringify({ registry: { autoRefresh: false } }));
+  writeFileSync(join(getConfigDir(), "registry.json"), JSON.stringify({ prompts, version: "search-test" }));
 });
 
 afterEach(() => {
@@ -382,13 +385,16 @@ describe("searchCommand", () => {
           );
         }
 
-        if (url.includes("/cli/search/mine")) {
+        if (url.includes("/cli/prompts")) {
           return new Response(
             JSON.stringify({
-              results: [
+              prompts: [
                 {
                   id: "personal-only",
                   title: "Personal Prompt",
+                  content: "Personal prompt instructions",
+                  saved_at: "2026-01-11T01:00:00Z",
+                  sources: ["mine"],
                   description: "Saved in premium library",
                   category: "workflow",
                   tags: ["premium"],
@@ -396,6 +402,7 @@ describe("searchCommand", () => {
                   score: 9.5,
                 },
               ],
+              pagination: { page: 1, limit: 100, total: 1, hasMore: false },
             }),
             {
               status: 200,
@@ -446,7 +453,7 @@ describe("searchCommand", () => {
           );
         }
 
-        if (url.includes("/cli/search/mine")) {
+        if (url.includes("/cli/prompts")) {
           return new Response(JSON.stringify({ error: "Forbidden" }), {
             status: 403,
             headers: {
