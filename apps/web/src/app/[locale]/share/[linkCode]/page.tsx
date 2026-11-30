@@ -12,7 +12,7 @@
  * - Sign up CTA for non-authenticated users
  */
 
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { motion } from "framer-motion";
@@ -36,13 +36,14 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { useToast } from "@/components/ui/toast";
 import { HistoryTracker } from "@/components/history/HistoryTracker";
+import { useRegistry } from "@/contexts/registry-context";
 import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 import { copyToClipboard } from "@/lib/clipboard";
 import { defaultLocale, localizeHref } from "@/i18n/config";
 import type { Prompt } from "@jeffreysprompts/core/prompts";
 import { generateBundleMarkdown, generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
-import { getBundlePrompts, type Bundle } from "@jeffreysprompts/core/prompts/bundles";
+import type { Bundle } from "@jeffreysprompts/core/prompts/bundles";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 
 type ShareContent = Prompt | Bundle | Workflow;
@@ -82,6 +83,7 @@ interface SharePresentation {
   author: string | null;
   date: string | null;
   badges: string[];
+  missingPromptIds: string[];
 }
 
 const CONTENT_TYPE_LABELS: Record<ShareLinkInfo["contentType"], string> = {
@@ -109,7 +111,8 @@ function getContentTypeLabel(contentType: ShareLinkInfo["contentType"]): string 
 
 function getSharePresentation(
   contentType: ShareLinkInfo["contentType"],
-  content: ShareContent
+  content: ShareContent,
+  promptsMap: ReadonlyMap<string, Prompt>
 ): SharePresentation {
   const kindLabel = getContentTypeLabel(contentType);
 
@@ -122,30 +125,41 @@ function getSharePresentation(
       author: content.author,
       date: content.created,
       badges: [content.category, ...content.tags],
+      missingPromptIds: [],
     };
   }
 
   if (isBundleContent(content)) {
+    const members = content.promptIds.map((id) => promptsMap.get(id));
+    const missingPromptIds = [...new Set(content.promptIds.filter((id) => !promptsMap.has(id)))];
     return {
       kindLabel,
       bodyHeading: "Bundle Contents",
       copyLabel: "Copy Bundle",
-      copyText: generateBundleMarkdown(getBundlePrompts(content), content.title),
+      copyText: missingPromptIds.length ? "" : generateBundleMarkdown(
+        members.filter((prompt): prompt is Prompt => prompt !== undefined), content
+      ),
       author: content.author,
       date: content.updatedAt,
       badges: [`${content.promptIds.length} prompts`, `v${content.version}`],
+      missingPromptIds,
     };
   }
 
   if (isWorkflowContent(content)) {
+    const missingPromptIds = [...new Set(content.steps
+      .filter((step) => !promptsMap.has(step.promptId))
+      .map((step) => step.promptId))];
     return {
       kindLabel,
       bodyHeading: "Workflow",
       copyLabel: "Copy Workflow",
-      copyText: generateWorkflowMarkdown(content),
+      copyText: missingPromptIds.length ? ""
+        : generateWorkflowMarkdown(content, (id) => promptsMap.get(id)),
       author: null,
       date: null,
       badges: [`${content.steps.length} steps`],
+      missingPromptIds,
     };
   }
 
@@ -157,6 +171,7 @@ function getSharePresentation(
     author: null,
     date: null,
     badges: [],
+    missingPromptIds: [],
   };
 }
 
@@ -170,7 +185,16 @@ function formatDate(dateString: string): string {
 
 export default function SharePage() {
   const params = useParams();
+  const linkCode = typeof params.linkCode === "string" ? params.linkCode : "";
+  const locale = typeof params.locale === "string" ? params.locale : defaultLocale;
+  // Unlocked content, passwords and pending operations belong to one link.
+  // A client-side navigation must mount fresh state before the new API request.
+  return <ShareLinkPage key={linkCode} linkCode={linkCode} locale={locale} />;
+}
+
+function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string }) {
   const router = useRouter();
+  const { promptsMap } = useRegistry();
   const { success, error: toastError } = useToast();
   const [copied, setCopied] = useState(false);
   const [password, setPassword] = useState("");
@@ -178,18 +202,26 @@ export default function SharePage() {
   const [isVerifying, setIsVerifying] = useState(false);
   const [shareData, setShareData] = useState<ShareData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const verification = useRef<AbortController | null>(null);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const linkCode = params.linkCode as string;
-  const locale = typeof params.locale === "string" ? params.locale : defaultLocale;
   const homeHref = localizeHref(locale, "/");
+  const presentation = useMemo(() => shareData?.content
+    ? getSharePresentation(shareData.contentType, shareData.content, promptsMap)
+    : null, [shareData, promptsMap]);
 
   // Load share data from API
   useEffect(() => {
+    const controller = new AbortController();
     const loadShareData = async () => {
       setIsLoading(true);
 
       try {
-        const response = await fetch(`/api/share/${linkCode}`);
+        const response = await fetch(`/api/share/${encodeURIComponent(linkCode)}`, {
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        if (controller.signal.aborted) return;
 
         if (response.status === 404) {
           setShareData(null);
@@ -200,6 +232,7 @@ export default function SharePage() {
         if (response.status === 410) {
           // Expired
           const data = await response.json().catch(() => ({}));
+          if (controller.signal.aborted) return;
           setShareData({
             linkCode,
             contentType: "prompt",
@@ -218,6 +251,7 @@ export default function SharePage() {
         if (response.status === 401) {
           // Password required
           const data = await response.json();
+          if (controller.signal.aborted) return;
           if (data.requiresPassword) {
             setShareData({
               linkCode,
@@ -241,6 +275,8 @@ export default function SharePage() {
         }
 
         const data: ShareApiResponse = await response.json();
+        if (controller.signal.aborted) return;
+        if (data.link.code !== linkCode) throw new Error("Unexpected share response");
         setShareData({
           linkCode: data.link.code,
           contentType: data.link.contentType,
@@ -253,36 +289,41 @@ export default function SharePage() {
         });
         trackEvent("share_view", { linkCode });
       } catch {
-        setShareData(null);
+        if (!controller.signal.aborted) setShareData(null);
       } finally {
-        setIsLoading(false);
+        if (!controller.signal.aborted) setIsLoading(false);
       }
     };
 
     if (linkCode) {
-      loadShareData();
+      void loadShareData();
     }
+    return () => {
+      controller.abort();
+      verification.current?.abort();
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    };
   }, [linkCode]);
 
   const handleCopy = useCallback(async () => {
-    if (!shareData?.content) return;
-
-    const presentation = getSharePresentation(shareData.contentType, shareData.content);
+    if (!presentation?.copyText || presentation.missingPromptIds.length) return;
     const result = await copyToClipboard(presentation.copyText);
     if (result.success) {
       setCopied(true);
       if ("vibrate" in navigator) navigator.vibrate(50);
       success("Copied to clipboard", `${presentation.kindLabel} copied`, { duration: 3000 });
       trackEvent("share_copy", { linkCode });
-      setTimeout(() => setCopied(false), 2000);
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+      copiedTimer.current = setTimeout(() => setCopied(false), 2000);
       return;
     }
     toastError("Failed to copy", "Please try again");
-  }, [shareData, linkCode, success, toastError]);
+  }, [presentation, linkCode, success, toastError]);
 
   const handlePasswordSubmit = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault();
+      if (isVerifying) return;
       if (!password) {
         setPasswordError("Please enter a password");
         return;
@@ -290,13 +331,19 @@ export default function SharePage() {
 
       setIsVerifying(true);
       setPasswordError("");
+      const controller = new AbortController();
+      verification.current?.abort();
+      verification.current = controller;
 
       try {
-        const response = await fetch(`/api/share/${linkCode}/verify`, {
+        const response = await fetch(`/api/share/${encodeURIComponent(linkCode)}/verify`, {
           method: "POST",
+          cache: "no-store",
+          signal: controller.signal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ password }),
         });
+        if (controller.signal.aborted) return;
 
         if (response.status === 401) {
           setPasswordError("Incorrect password");
@@ -306,12 +353,15 @@ export default function SharePage() {
 
         if (!response.ok) {
           const errorData = await response.json().catch(() => ({}));
+          if (controller.signal.aborted) return;
           setPasswordError(errorData.error || "Verification failed");
           setIsVerifying(false);
           return;
         }
 
         const data: ShareApiResponse = await response.json();
+        if (controller.signal.aborted) return;
+        if (data.link.code !== linkCode) throw new Error("Unexpected share response");
         setShareData({
           linkCode: data.link.code,
           contentType: data.link.contentType,
@@ -324,12 +374,13 @@ export default function SharePage() {
         });
         trackEvent("share_view", { linkCode, passwordProtected: true });
       } catch {
-        setPasswordError("Network error. Please try again.");
+        if (!controller.signal.aborted) setPasswordError("Network error. Please try again.");
       } finally {
-        setIsVerifying(false);
+        if (!controller.signal.aborted) setIsVerifying(false);
+        if (verification.current === controller) verification.current = null;
       }
     },
-    [password, linkCode]
+    [password, linkCode, isVerifying]
   );
 
   const handleSaveToLibrary = useCallback(() => {
@@ -472,8 +523,7 @@ export default function SharePage() {
 
   // Content view
   const content = shareData.content;
-  if (!content) return null;
-  const presentation = getSharePresentation(shareData.contentType, content);
+  if (!content || !presentation) return null;
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-neutral-50 to-white dark:from-neutral-950 dark:to-neutral-900">
@@ -568,6 +618,7 @@ export default function SharePage() {
                   variant="outline"
                   size="sm"
                   onClick={handleCopy}
+                  disabled={!presentation.copyText || presentation.missingPromptIds.length > 0}
                   className={cn(
                     copied &&
                       "border-emerald-500 text-emerald-600 dark:text-emerald-400"
@@ -587,16 +638,24 @@ export default function SharePage() {
                 </Button>
               </div>
               <div className="p-6">
-                <pre className="whitespace-pre-wrap font-mono text-sm leading-relaxed text-neutral-700 dark:text-neutral-300">
-                  {presentation.copyText}
-                </pre>
+                {presentation.missingPromptIds.length ? (
+                  <div role="status" className="text-sm text-amber-700 dark:text-amber-400">
+                    <p>Some prompts in this shared {presentation.kindLabel.toLowerCase()} are unavailable in the current catalog.</p>
+                    <p className="mt-2">Unavailable: {presentation.missingPromptIds.join(", ")}</p>
+                    <p className="mt-2">Copying will be available when every prompt is available.</p>
+                  </div>
+                ) : (
+                  <pre className="whitespace-pre-wrap font-mono text-sm leading-relaxed text-neutral-700 dark:text-neutral-300">
+                    {presentation.copyText}
+                  </pre>
+                )}
               </div>
             </CardContent>
           </Card>
 
           {/* Action Buttons */}
           <div className="mb-8 flex flex-wrap items-center gap-3">
-            <Button size="lg" onClick={handleCopy}>
+            <Button size="lg" onClick={handleCopy} disabled={!presentation.copyText || presentation.missingPromptIds.length > 0}>
               {copied ? (
                 <>
                   <Check className="mr-2 h-5 w-5" />
