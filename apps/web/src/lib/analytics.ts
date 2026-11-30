@@ -25,6 +25,7 @@ export type AnalyticsProps = Record<string, string | number | boolean | null | u
 
 export type GaEvent =
   | AnalyticsEvent
+  | "web_vitals"
   | "page_view"
   | "scroll_depth"
   | "time_on_page"
@@ -48,47 +49,52 @@ export type GaEvent =
   | "swapmeet_prompt_save"
   | "swapmeet_prompt_rate";
 
-const GA_MEASUREMENT_ID = process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID ?? "";
+const SEARCH_PROPERTIES = new Set(["queryLength", "resultCount", "source", "semantic"]);
 
-function sanitizeProps(props?: AnalyticsProps): AnalyticsProps | undefined {
+function sanitizeProps(name: GaEvent, props?: AnalyticsProps): AnalyticsProps | undefined {
   if (!props) return undefined;
-  const entries = Object.entries(props).filter(([, value]) => value !== undefined);
-  if (entries.length === 0) return undefined;
-  return Object.fromEntries(entries);
+  const search = name === "search" || name === "swapmeet_search";
+  const entries = Object.entries(props).filter(([key, value]) =>
+    value !== undefined && (!search || SEARCH_PROPERTIES.has(key))
+  );
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
+function pageLocation(path: string) {
+  const { origin, pathname } = new URL(path, window.location.href);
+  return { pathname, href: origin + pathname };
 }
 
 export function trackEvent(name: AnalyticsEvent, props?: AnalyticsProps): void {
   if (typeof window === "undefined") return;
 
-  const plausible = (window as Window & { plausible?: (event: string, options?: { props?: AnalyticsProps }) => void })
-    .plausible;
+  const plausible = (window as Window & {
+    plausible?: (event: string, options: { url: string; props?: AnalyticsProps }) => void;
+  }).plausible;
 
   if (typeof plausible === "function") {
-    plausible(name, { props: sanitizeProps(props) });
+    plausible(name, { url: pageLocation(window.location.href).href, props: sanitizeProps(name, props) });
   }
   trackGaEvent(name, props);
 }
 
 export function trackGaEvent(name: GaEvent, props?: AnalyticsProps): void {
-  if (typeof window === "undefined") return;
-  if (!GA_MEASUREMENT_ID) return;
-
+  if (typeof window === "undefined" || !process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID) return;
   const gtag = (window as Window & { gtag?: (...args: unknown[]) => void }).gtag;
   if (typeof gtag !== "function") return;
 
-  gtag("event", name, sanitizeProps(props));
+  // GA otherwise attaches the current full URL and referrer even to custom events.
+  // A time-on-page event can describe the previous route after navigation.
+  const location = pageLocation(typeof props?.page_path === "string" ? props.page_path : window.location.href);
+  gtag("event", name, {
+    ...sanitizeProps(name, props),
+    page_path: location.pathname,
+    page_location: location.href,
+    page_referrer: document.referrer ? pageLocation(document.referrer).href : "",
+  });
 }
 
-export function trackPageView(url: string): void {
+export function trackPageView(path: string): void {
   if (typeof window === "undefined") return;
-  if (!GA_MEASUREMENT_ID) return;
-
-  const gtag = (window as Window & { gtag?: (...args: unknown[]) => void }).gtag;
-  if (typeof gtag !== "function") return;
-
-  gtag("event", "page_view", {
-    page_path: url,
-    page_location: window.location.href,
-    page_title: document.title,
-  });
+  trackGaEvent("page_view", { page_path: path, page_title: document.title });
 }

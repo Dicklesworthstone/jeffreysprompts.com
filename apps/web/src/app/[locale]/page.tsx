@@ -217,12 +217,21 @@ function HomeContent() {
     }
 
     if (queryChanged && filters.query.trim()) {
-      trackEvent("search", { query: filters.query.trim(), source: "browse" });
       trackHistoryView({ resourceType: "search", searchQuery: filters.query.trim(), source: "browse" });
     }
 
     previousFiltersRef.current = filters;
   }, [filters]);
+
+  const lastSearch = useRef("");
+  useEffect(() => {
+    // Wait for the displayed results to catch up with the URL before counting a search.
+    if (filters.query !== deferredQuery) return;
+    const query = deferredQuery.trim();
+    if (lastSearch.current === query) return;
+    lastSearch.current = query;
+    if (query) trackEvent("search", { queryLength: query.length, resultCount: filteredPrompts.length, source: "browse" });
+  }, [filters.query, deferredQuery, filteredPrompts.length]);
 
   // Announce filtered results count to screen readers
   useEffect(() => {

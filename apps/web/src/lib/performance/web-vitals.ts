@@ -1,5 +1,6 @@
 "use client";
 
+import { trackGaEvent } from "@/lib/analytics";
 import { onCLS, onFCP, onINP, onLCP, onTTFB, type Metric } from "web-vitals";
 
 export type WebVitalName = "CLS" | "FCP" | "INP" | "LCP" | "TTFB";
@@ -39,19 +40,15 @@ function sendToAnalytics(metric: Metric): void {
     navigationType: metric.navigationType,
   };
 
-  // Send to GA4 (if available)
-  const gtag = (window as Window & { gtag?: (...args: unknown[]) => void }).gtag;
-  if (typeof gtag === "function") {
-    gtag("event", "web_vitals", {
-      event_category: "Web Vitals",
-      event_label: body.name,
-      value: Math.round(body.name === "CLS" ? body.value * 1000 : body.value),
-      metric_id: body.id,
-      metric_value: body.value,
-      metric_rating: body.rating,
-      non_interaction: true,
-    });
-  }
+  trackGaEvent("web_vitals", {
+    event_category: "Web Vitals",
+    event_label: body.name,
+    value: Math.round(body.name === "CLS" ? body.value * 1000 : body.value),
+    metric_id: body.id,
+    metric_value: body.value,
+    metric_rating: body.rating,
+    non_interaction: true,
+  });
 
   // Send to custom endpoint (for detailed logging)
   // Note: In serverless environments, metrics are logged per-request rather than batched

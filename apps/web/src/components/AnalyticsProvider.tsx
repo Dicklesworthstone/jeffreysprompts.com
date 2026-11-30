@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
-import { usePathname, useSearchParams } from "next/navigation";
+import { useEffect, useRef } from "react";
+import { usePathname } from "next/navigation";
 import type { AnalyticsProps, GaEvent } from "@/lib/analytics";
 import { trackGaEvent, trackPageView } from "@/lib/analytics";
 import { initWebVitals } from "@/lib/performance";
@@ -10,13 +10,6 @@ const SCROLL_THRESHOLDS = [25, 50, 75, 100];
 
 export function AnalyticsProvider() {
   const pathname = usePathname();
-  const searchParams = useSearchParams();
-
-  const url = useMemo(() => {
-    const query = searchParams?.toString();
-    return query ? `${pathname}?${query}` : pathname;
-  }, [pathname, searchParams]);
-
   const startTimeRef = useRef<number | null>(null);
   const scrollTrackedRef = useRef<Set<number>>(new Set());
   const scrollTickingRef = useRef(false);
@@ -33,19 +26,19 @@ export function AnalyticsProvider() {
     startTimeRef.current = Date.now();
     scrollTrackedRef.current = new Set();
 
-    const gaReadyHandler = () => trackPageView(url);
+    const gaReadyHandler = () => trackPageView(pathname);
 
     if (typeof window !== "undefined") {
       const gtag = (window as Window & { gtag?: (...args: unknown[]) => void }).gtag;
       if (typeof gtag === "function") {
-        trackPageView(url);
+        trackPageView(pathname);
       } else {
         window.addEventListener("jfp:ga-ready", gaReadyHandler, { once: true });
       }
     }
 
     if (pathname === "/pricing") {
-      trackGaEvent("view_pricing", { page_path: url });
+      trackGaEvent("view_pricing", { page_path: pathname });
     }
 
     const handleClick = (event: MouseEvent) => {
@@ -74,7 +67,7 @@ export function AnalyticsProvider() {
       for (const threshold of SCROLL_THRESHOLDS) {
         if (percent >= threshold && !scrollTrackedRef.current.has(threshold)) {
           scrollTrackedRef.current.add(threshold);
-          trackGaEvent("scroll_depth", { percent: threshold, page_path: url });
+          trackGaEvent("scroll_depth", { percent: threshold, page_path: pathname });
         }
       }
     };
@@ -99,10 +92,10 @@ export function AnalyticsProvider() {
 
       if (startTimeRef.current) {
         const durationMs = Date.now() - startTimeRef.current;
-        trackGaEvent("time_on_page", { duration_ms: durationMs, page_path: url });
+        trackGaEvent("time_on_page", { duration_ms: durationMs, page_path: pathname });
       }
     };
-  }, [pathname, url]);
+  }, [pathname]);
 
   return null;
 }

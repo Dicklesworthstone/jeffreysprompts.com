@@ -66,11 +66,19 @@ describe("AnalyticsProvider", () => {
     expect(mockTrackPageView).toHaveBeenCalledWith("/");
   });
 
-  it("includes search params in page view URL", () => {
+  it("tracks real navigation without sending query text or counting each search edit as a pageview", () => {
     mockPathname = "/search";
     mockSearchParams = { toString: () => "q=test" };
-    render(<AnalyticsProvider />);
-    expect(mockTrackPageView).toHaveBeenCalledWith("/search?q=test");
+    const { rerender } = render(<AnalyticsProvider />);
+    expect(mockTrackPageView).toHaveBeenCalledWith("/search");
+    mockSearchParams = { toString: () => "q=second-private-search" };
+    rerender(<AnalyticsProvider />);
+    expect(mockTrackPageView).toHaveBeenCalledTimes(1);
+
+    mockPathname = "/pricing";
+    rerender(<AnalyticsProvider />);
+    expect(mockTrackPageView).toHaveBeenLastCalledWith("/pricing");
+    expect(JSON.stringify(mockTrackGaEvent.mock.calls)).not.toContain("second-private-search");
   });
 
   it("tracks view_pricing event on pricing page", () => {
