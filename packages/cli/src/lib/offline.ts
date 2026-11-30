@@ -7,7 +7,13 @@
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync } from "fs";
 import { join, dirname } from "path";
 import { createHash } from "crypto";
-import type { Prompt, PromptCategory } from "@jeffreysprompts/core/prompts";
+import {
+  PromptChangeSchema,
+  PromptDifficultySchema,
+  PromptVariableSchema,
+  type Prompt,
+  type PromptCategory,
+} from "@jeffreysprompts/core/prompts";
 import { getConfigDir } from "./config";
 import { atomicWriteFileSync, resolveSafeChildPath } from "./utils";
 
@@ -19,6 +25,19 @@ export interface SyncedPrompt {
   category?: string;
   tags?: string[];
   saved_at: string;
+  author?: string;
+  twitter?: string;
+  version?: string;
+  created?: string;
+  updatedAt?: string;
+  featured?: boolean;
+  difficulty?: Prompt["difficulty"];
+  estimatedTokens?: number;
+  variables?: Prompt["variables"];
+  whenToUse?: string[];
+  tips?: string[];
+  examples?: string[];
+  changelog?: Prompt["changelog"];
 }
 
 export interface SyncMeta {
@@ -33,14 +52,15 @@ function normalizeOptionalString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function normalizeTags(value: unknown): string[] | undefined {
+function normalizeStrings(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const tags = value.filter((tag): tag is string => typeof tag === "string");
   return tags.length ? tags : [];
 }
 
-function normalizeSyncedPrompt(value: unknown): SyncedPrompt | null {
-  if (!value || typeof value !== "object") return null;
+/** Normalize API responses and cached records with the same validation rules. */
+export function normalizeSyncedPrompt(value: unknown): SyncedPrompt | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const candidate = value as Record<string, unknown>;
 
   if (typeof candidate.id !== "string" || !SAFE_SYNCED_PROMPT_ID.test(candidate.id)) {
@@ -52,18 +72,52 @@ function normalizeSyncedPrompt(value: unknown): SyncedPrompt | null {
   if (typeof candidate.content !== "string" || candidate.content.trim().length === 0) {
     return null;
   }
-  if (typeof candidate.saved_at !== "string" || candidate.saved_at.trim().length === 0) {
+  const savedAt =
+    normalizeOptionalString(candidate.saved_at) ??
+    normalizeOptionalString(candidate.updated_at) ??
+    normalizeOptionalString(candidate.updatedAt) ??
+    normalizeOptionalString(candidate.created_at) ??
+    normalizeOptionalString(candidate.createdAt) ??
+    normalizeOptionalString(candidate.created);
+  if (!savedAt?.trim()) return null;
+
+  // Invalid definitions must reject the record, never silently turn a required
+  // or constrained template into an unvalidated plain-text prompt.
+  const variables = PromptVariableSchema.array().optional().safeParse(candidate.variables ?? undefined);
+  const changelog = PromptChangeSchema.array().optional().safeParse(candidate.changelog ?? undefined);
+  if (!variables.success || !changelog.success) return null;
+  if (variables.data && new Set(variables.data.map((variable) => variable.name)).size !== variables.data.length) {
     return null;
   }
+  const difficulty = PromptDifficultySchema.safeParse(candidate.difficulty);
+  const estimatedTokens = candidate.estimatedTokens ?? candidate.estimated_tokens;
 
   return {
     id: candidate.id,
     title: candidate.title,
     content: candidate.content,
-    saved_at: candidate.saved_at,
+    saved_at: savedAt,
     description: normalizeOptionalString(candidate.description),
     category: normalizeOptionalString(candidate.category),
-    tags: normalizeTags(candidate.tags),
+    tags: normalizeStrings(candidate.tags),
+    author: normalizeOptionalString(candidate.author),
+    twitter: normalizeOptionalString(candidate.twitter),
+    version: normalizeOptionalString(candidate.version),
+    created:
+      normalizeOptionalString(candidate.created) ??
+      normalizeOptionalString(candidate.created_at) ??
+      normalizeOptionalString(candidate.createdAt),
+    updatedAt: normalizeOptionalString(candidate.updatedAt) ?? normalizeOptionalString(candidate.updated_at),
+    featured: typeof candidate.featured === "boolean" ? candidate.featured : undefined,
+    difficulty: difficulty.success ? difficulty.data : undefined,
+    estimatedTokens: typeof estimatedTokens === "number" && Number.isFinite(estimatedTokens) && estimatedTokens > 0
+      ? estimatedTokens
+      : undefined,
+    variables: variables.data,
+    whenToUse: normalizeStrings(candidate.whenToUse ?? candidate.when_to_use),
+    tips: normalizeStrings(candidate.tips),
+    examples: normalizeStrings(candidate.examples),
+    changelog: changelog.data,
   };
 }
 
@@ -127,10 +181,19 @@ export function toOfflineLibraryPrompt(offline: SyncedPrompt): Prompt {
     content: offline.content,
     category: normalizePromptCategory(offline.category),
     tags: offline.tags ?? [],
-    author: OFFLINE_PROMPT_AUTHOR,
-    version: "1.0.0",
-    created: normalizePromptDate(offline.saved_at),
-    featured: false,
+    author: offline.author ?? OFFLINE_PROMPT_AUTHOR,
+    twitter: offline.twitter,
+    version: offline.version ?? "1.0.0",
+    created: normalizePromptDate(offline.created ?? offline.saved_at),
+    updatedAt: offline.updatedAt ? normalizePromptDate(offline.updatedAt) : undefined,
+    featured: offline.featured ?? false,
+    difficulty: offline.difficulty,
+    estimatedTokens: offline.estimatedTokens,
+    variables: offline.variables,
+    whenToUse: offline.whenToUse,
+    tips: offline.tips,
+    examples: offline.examples,
+    changelog: offline.changelog,
   };
 }
 

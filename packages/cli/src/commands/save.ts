@@ -201,12 +201,9 @@ export async function saveCommand(
   
   // Update offline library cache immediately
   const savedPrompt: SyncedPrompt = {
+    ...prompt,
     id: data.prompt_id || prompt.id,
     title: data.title || prompt.title,
-    content: prompt.content,
-    description: prompt.description,
-    category: prompt.category,
-    tags: prompt.tags,
     saved_at: data.saved_at || new Date().toISOString(),
   };
   updateOfflineLibrary(savedPrompt);

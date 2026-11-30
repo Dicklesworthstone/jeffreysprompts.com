@@ -11,9 +11,12 @@
  * - Network detection (mocked)
  */
 import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
-import { mkdirSync, rmSync, existsSync, writeFileSync } from "fs";
+import { mkdirSync, rmSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
+import { generateSkillMd } from "@jeffreysprompts/core/export";
+import { prompts as registryPrompts } from "@jeffreysprompts/core/prompts";
+import { resolvePromptById } from "../../src/lib/prompt-resolution";
 import {
   getLibraryDir,
   getLibraryPath,
@@ -44,6 +47,7 @@ let FAKE_HOME: string;
 
 // Store original env vars
 const originalJfpHome = process.env.JFP_HOME;
+const originalXdgConfigHome = process.env.XDG_CONFIG_HOME;
 
 // Sample test data
 const samplePrompts: SyncedPrompt[] = [
@@ -93,6 +97,7 @@ beforeEach(() => {
 
   // Set JFP_HOME for testing
   process.env.JFP_HOME = FAKE_HOME;
+  delete process.env.XDG_CONFIG_HOME;
 });
 
 afterEach(() => {
@@ -101,6 +106,11 @@ afterEach(() => {
     process.env.JFP_HOME = originalJfpHome;
   } else {
     delete process.env.JFP_HOME;
+  }
+  if (originalXdgConfigHome === undefined) {
+    delete process.env.XDG_CONFIG_HOME;
+  } else {
+    process.env.XDG_CONFIG_HOME = originalXdgConfigHome;
   }
 
   // Cleanup test directory
@@ -237,6 +247,146 @@ describe("getOfflinePromptById", () => {
 });
 
 describe("getOfflinePromptAsPrompt", () => {
+  it("preserves rich metadata through the real sync, save, and offline render commands", async () => {
+    const contextPath = join(TEST_DIR, "template-context.txt");
+    writeFileSync(contextPath, "File context: café 🚀");
+    const variables = [
+      { name: "TARGET", label: "Target", type: "text", required: true },
+      { name: "MODE", label: "Mode", type: "select", options: ["careful", "fast"], default: "careful" },
+      { name: "INPUT", label: "Input", type: "file", required: true, default: contextPath },
+    ];
+    const template = {
+      id: "private-template",
+      title: "Private template",
+      description: "A reusable private template",
+      content: "Target {{TARGET}}; mode {{MODE}}; {{INPUT}}",
+      category: "workflow",
+      tags: ["private"],
+      author: "Template author",
+      twitter: "@author",
+      version: "2.3.0",
+      created_at: "2026-01-02T03:04:05.000Z",
+      updated_at: "2026-05-04T00:00:00.000Z",
+      featured: true,
+      difficulty: "advanced",
+      estimated_tokens: 321,
+      variables: variables as unknown,
+      when_to_use: ["Review a project"],
+      tips: ["Provide concrete context"],
+      examples: ["Review a release"],
+      changelog: [{ version: "2.3.0", date: "2026-05-04", type: "improvement", summary: "Adds mode selection" }],
+    };
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        if (request.headers.get("Authorization") !== "Bearer template-sync-test") {
+          return Response.json({ error: "Unauthorized" }, { status: 401 });
+        }
+        const url = new URL(request.url);
+        if (url.pathname === "/api/cli/prompts") {
+          return Response.json({
+            ok: true,
+            data: { prompts: [template], pagination: { page: 1, limit: 100, total: 1, hasMore: false } },
+          });
+        }
+        if (url.pathname === "/api/cli/saved-prompts" && request.method === "POST") {
+          return Response.json({ saved: true, prompt_id: template.id, title: template.title, saved_at: "2026-05-05" });
+        }
+        return Response.json({ error: "Unexpected request" }, { status: 404 });
+      },
+    });
+    const env = {
+      ...process.env,
+      JFP_HOME: FAKE_HOME,
+      XDG_CONFIG_HOME: "",
+      JFP_TOKEN: "template-sync-test",
+      JFP_PREMIUM_API_URL: new URL("/api", server.url).href,
+      JFP_REGISTRY_URL: new URL("/registry", server.url).href,
+    };
+    const configDir = join(FAKE_HOME, ".config", "jfp");
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "config.json"), JSON.stringify({
+      registry: { autoRefresh: false }, updates: { autoCheck: false }, localPrompts: { enabled: false },
+    }));
+    writeFileSync(join(configDir, "registry.json"), JSON.stringify({ prompts: [registryPrompts[0]] }));
+
+    const invoke = async (args: string[]) => {
+      const child = Bun.spawn([
+        process.execPath, join(import.meta.dir, "../../../../jfp.ts"), ...args, "--json",
+      ], { env, stdout: "pipe", stderr: "pipe" });
+      const [stdout, stderr, exit] = await Promise.all([
+        new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+      ]);
+      expect(stderr).toBe("");
+      return { exit, payload: JSON.parse(stdout) };
+    };
+
+    try {
+      const synced = await invoke(["sync"]);
+      expect(synced.exit).toBe(0);
+      expect(synced.payload).toMatchObject({ synced: true, totalPrompts: 1 });
+      const cached = readOfflineLibrary(env);
+      expect(cached[0]).toMatchObject({
+        variables, author: "Template author", version: "2.3.0",
+        whenToUse: template.when_to_use, changelog: template.changelog,
+      });
+
+      // A malformed definition cannot silently remove constraints or replace
+      // the last complete snapshot. Exercise the real HTTP sync entry point.
+      const beforeLibrary = readFileSync(getLibraryPath(env), "utf8");
+      const beforeMeta = readFileSync(getMetaPath(env), "utf8");
+      for (const invalid of [
+        [{ name: "TARGET", label: "Target", type: "select", options: "invalid" }],
+        [variables[0], { ...variables[0], default: "ambiguous duplicate" }],
+      ]) {
+        template.variables = invalid;
+        const failed = await invoke(["sync"]);
+        expect(failed.exit).toBe(1);
+        expect(failed.payload.code).toBe("invalid_sync_payload");
+        expect(readFileSync(getLibraryPath(env), "utf8")).toBe(beforeLibrary);
+        expect(readFileSync(getMetaPath(env), "utf8")).toBe(beforeMeta);
+      }
+      template.variables = variables;
+
+      const saved = await invoke(["save", template.id]);
+      expect(saved.exit).toBe(0);
+      expect(saved.payload.saved).toBe(true);
+      expect(readOfflineLibrary(env)[0]).toMatchObject({ variables, version: "2.3.0", author: "Template author" });
+
+      server.stop(true);
+      env.JFP_TOKEN = "";
+      const resolved = await resolvePromptById(template.id, {
+        env, registry: { prompts: [], bundles: [], workflows: [], meta: null, source: "bundled" },
+      });
+      expect(resolved.source).toBe("offline");
+      expect(resolved.prompt).toMatchObject({
+        author: "Template author", version: "2.3.0", created: "2026-01-02", updatedAt: "2026-05-04",
+        twitter: "@author", featured: true, difficulty: "advanced", estimatedTokens: 321,
+        variables, whenToUse: template.when_to_use, tips: template.tips,
+        examples: template.examples, changelog: template.changelog,
+      });
+      const skill = generateSkillMd(resolved.prompt!);
+      expect(skill).toContain("Template author");
+      expect(skill).toContain("Review a project");
+      expect(skill).toContain("Provide concrete context");
+
+      const rendered = await invoke(["render", template.id, "--TARGET=Ada"]);
+      expect(rendered.exit).toBe(0);
+      expect(rendered.payload.rendered).toBe("Target Ada; mode careful; File context: café 🚀");
+
+      const missing = await invoke(["render", template.id]);
+      expect(missing.exit).toBe(1);
+      expect(missing.payload).toMatchObject({ error: "missing_variables", missing: ["TARGET"] });
+
+      const invalid = await invoke(["render", template.id, "--TARGET=Ada", "--MODE=invalid"]);
+      expect(invalid.exit).toBe(2);
+      expect(invalid.payload.error).toBe("invalid_variables");
+    } finally {
+      server.stop(true);
+    }
+  }, 30000);
+
   it("normalizes offline prompts into schema-compatible Prompt objects", () => {
     setupLibrary();
     const prompt = getOfflinePromptAsPrompt("idea-wizard");
