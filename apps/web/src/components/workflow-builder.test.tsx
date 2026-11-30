@@ -56,7 +56,8 @@ vi.mock("@/lib/clipboard", () => ({
 }));
 
 const mockDownload = vi.fn().mockResolvedValue(undefined);
-vi.mock("@/lib/workflow-export", () => ({
+vi.mock("@/lib/workflow-export", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/workflow-export")>(),
   downloadWorkflow: (...args: unknown[]) => mockDownload(...args),
 }));
 
@@ -445,6 +446,58 @@ describe("WorkflowBuilder", () => {
     expect(mockDownload.mock.calls[0][2].get(fresh.id)).toEqual(fresh);
     expect(fetch).toHaveBeenCalledOnce();
     expect(mockError).not.toHaveBeenCalled();
+  });
+
+  it("round-trips editable JSON with repeated prompts, unresolved references, edited notes, and the original ID", async () => {
+    const definition = {
+      id: "stable-id", title: "Different display title", description: "", whenToUse: ["Before release"],
+      steps: [
+        { id: "one", promptId: "prompt-alpha", note: "First visit" },
+        { id: "two", promptId: "offline-prompt", note: "Keep this handoff" },
+        { id: "three", promptId: "prompt-alpha", note: "Second visit" },
+      ],
+    };
+    const confirm = vi.fn().mockReturnValue(false);
+    vi.stubGlobal("confirm", confirm);
+    const downloads: Blob[] = [];
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL(blob: Blob) { downloads.push(blob); return "blob:workflow-test"; }
+      static revokeObjectURL() {}
+    });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const real = await vi.importActual<typeof import("@/lib/workflow-export")>("@/lib/workflow-export");
+    mockDownload.mockImplementationOnce(real.downloadWorkflow);
+    const pickFile = (file: File) => fireEvent.change(screen.getByLabelText("Choose workflow JSON file"), {
+      target: { files: [file] },
+    });
+    const asFile = (data: unknown) => new File([JSON.stringify(data)], "example.json", { type: "application/json" });
+    try {
+      render(<WorkflowBuilder />);
+      fireEvent.change(screen.getByLabelText("Workflow title"), { target: { value: "My existing draft" } });
+      pickFile(asFile({ ...definition, steps: [definition.steps[0], definition.steps[0]] }));
+      await waitFor(() => expect(mockError).toHaveBeenCalledWith("Import failed", expect.stringContaining("unique")));
+      expect(confirm).not.toHaveBeenCalled();
+      pickFile(asFile(definition));
+      await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+      expect(screen.getByLabelText("Workflow title")).toHaveValue("My existing draft");
+      confirm.mockReturnValue(true);
+      pickFile(asFile(definition));
+      await waitFor(() => expect(screen.getByText("Steps (3)")).toBeInTheDocument());
+      expect(screen.getByRole("button", { name: "Download Markdown" })).toBeDisabled();
+      fireEvent.click(screen.getAllByText("Handoff note")[1]);
+      fireEvent.change(screen.getByLabelText("Handoff note for step 2"), { target: { value: "Edited while offline" } });
+      fireEvent.click(screen.getByRole("button", { name: "Download editable JSON" }));
+      await waitFor(() => expect(downloads).toHaveLength(1));
+      const expected = { ...definition, steps: definition.steps.map((step, index) =>
+        index === 1 ? { ...step, note: "Edited while offline" } : step) };
+      expect(JSON.parse(await downloads[0].text())).toEqual(expected);
+      fireEvent.click(screen.getByText("Clear all"));
+      pickFile(new File(downloads, "stable-id.workflow.json"));
+      await waitFor(() => expect(JSON.parse(storedDraft!)).toEqual(expected));
+      expect(screen.getByLabelText("Workflow title")).toHaveValue(definition.title);
+    } finally {
+      click.mockRestore();
+    }
   });
 
   it("shows incomplete curated workflows without copying partial content", async () => {

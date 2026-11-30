@@ -36,6 +36,8 @@ const workflowExportSchema = z.object({
   }),
 }).strict();
 
+export const workflowDefinitionSchema = workflowExportSchema.shape.workflow;
+
 const exportSchema = z.union([promptExportSchema, workflowExportSchema]);
 
 export class ExportError extends Error {

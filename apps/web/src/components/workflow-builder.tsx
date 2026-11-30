@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useMemo, useRef, useEffect, type ChangeEvent } from "react";
 import { motion, AnimatePresence, Reorder } from "framer-motion";
 import {
   Plus,
@@ -9,6 +9,7 @@ import {
   ArrowRight,
   Copy,
   Download,
+  Upload,
   Search,
   X,
   ChevronDown,
@@ -23,7 +24,7 @@ import { useRegistry } from "@/contexts/registry-context";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { workflows, type Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import { compileExport } from "@/lib/export-request";
-import { downloadWorkflow, type WorkflowExportFormat } from "@/lib/workflow-export";
+import { downloadWorkflow, readWorkflowDefinition, type WorkflowExportFormat } from "@/lib/workflow-export";
 
 interface WorkflowBuilderProps {
   className?: string;
@@ -37,6 +38,7 @@ interface DraftStep {
 }
 
 interface DraftWorkflow {
+  id?: string;
   title: string;
   description: string;
   steps: DraftStep[];
@@ -73,6 +75,11 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const hasDraft = !!(draft.steps.length || draft.title.trim() || draft.description.trim());
+  const hasDraftRef = useRef(hasDraft);
+  useEffect(() => { hasDraftRef.current = hasDraft; }, [hasDraft]);
   const { success, error } = useToast();
 
   // Filter prompts by search query
@@ -154,36 +161,55 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
 
   const hasUnavailableSteps = draft.steps.some((step) => !promptsMap.has(step.promptId));
 
-  const handleUseTemplate = useCallback((id: string) => {
-    const template = workflows.find((item) => item.id === id);
-    if (!template) return;
-    const hasDraft = draft.steps.length > 0 || draft.title.trim().length > 0 || draft.description.trim().length > 0;
-    if (hasDraft && !window.confirm("Replace your current draft with this workflow template?")) {
-      return;
-    }
+  const replaceDraft = useCallback((replacement: Workflow, message: string) => {
+    if (hasDraftRef.current && !window.confirm(message)) return false;
     setDraft({
-      title: template.title,
-      description: template.description,
-      steps: template.steps.map((step) => ({ ...step })),
-      whenToUse: [...template.whenToUse],
+      ...replacement,
+      steps: replacement.steps.map((step) => ({ ...step })),
+      whenToUse: [...replacement.whenToUse],
     });
     setShowSearch(false);
     setSearchQuery("");
-  }, [draft, setDraft]);
+    return true;
+  }, [setDraft]);
+
+  const handleUseTemplate = useCallback((id: string) => {
+    const template = workflows.find((item) => item.id === id);
+    if (template) replaceDraft(template, "Replace your current draft with this workflow template?");
+  }, [replaceDraft]);
+
+  const handleImport = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file || importing) return;
+    setImporting(true);
+    try {
+      const imported = await readWorkflowDefinition(file);
+      if (replaceDraft(imported, "Replace your current draft with the imported workflow?")) {
+        success("Workflow imported", imported.title);
+      }
+    } catch (cause) {
+      error("Import failed", cause instanceof Error ? cause.message : "Unable to read this file.");
+    } finally {
+      setImporting(false);
+    }
+  };
 
   const handleDownload = useCallback(async (format: WorkflowExportFormat) => {
     if (workflow.steps.length === 0 || exporting) return;
     setExporting(true);
     try {
-      await downloadWorkflow(workflow, format, promptsMap);
-      onExport?.(workflow);
-      success("Workflow downloaded", format === "skill" ? "SKILL.md is ready to install" : "Markdown is ready to use");
+      const document = format === "json" ? { ...workflow, id: draft.id || workflow.id, description: draft.description } : workflow;
+      await downloadWorkflow(document, format, promptsMap);
+      onExport?.(document);
+      const messages = { skill: "SKILL.md is ready to install", md: "Markdown is ready to use", json: "Editable JSON is ready" };
+      success("Workflow downloaded", messages[format]);
     } catch (cause) {
       error("Export failed", cause instanceof Error ? cause.message : "Please try again");
     } finally {
       setExporting(false);
     }
-  }, [workflow, promptsMap, exporting, onExport, success, error]);
+  }, [workflow, draft.id, draft.description, promptsMap, exporting, onExport, success, error]);
 
   // Export workflow
   const handleExport = useCallback(async () => {
@@ -215,6 +241,12 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
     <div className={cn("space-y-6", className)}>
       {/* Header */}
       <div className="space-y-4">
+        <input type="file" accept=".json,application/json" hidden ref={fileInput}
+          aria-label="Choose workflow JSON file" onChange={handleImport} />
+        <Button type="button" variant="outline" disabled={importing} onClick={() => fileInput.current?.click()}>
+          <Upload className="w-4 h-4 mr-2" />
+          {importing ? "Importing…" : "Import workflow JSON"}
+        </Button>
         {workflows.length > 0 && (
           <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300">
             Start from a template
@@ -381,11 +413,15 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
       {hasUnavailableSteps && (
         <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
           Some steps are unavailable in this catalog. Your draft and notes are saved.
-          Remove those steps or wait for the catalog to refresh before exporting.
+          Download editable JSON to keep them, or remove them to export Markdown and SKILL.md.
         </p>
       )}
       {draft.steps.length > 0 && (
         <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => handleDownload("json")} disabled={exporting}>
+            <Download className="w-4 h-4 mr-2" />
+            Download editable JSON
+          </Button>
           <Button onClick={handleExport} disabled={exporting || hasUnavailableSteps}>
             <Copy className="w-4 h-4 mr-2" />
             Copy as Markdown
