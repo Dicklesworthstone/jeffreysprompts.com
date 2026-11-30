@@ -123,6 +123,19 @@ function getConfigFile(env = process.env): string {
 const DEFAULT_REGISTRY_URL = "https://jeffreysprompts.com/api/prompts";
 const DEFAULT_CACHE_TTL = 3600;
 
+function storedRegistryUrl(
+  registry?: Partial<JfpConfig["registry"]>,
+  fallback = DEFAULT_REGISTRY_URL,
+): string {
+  // Both names have been exposed by `config set`. Older writes could leave
+  // the other name at its default; retain the custom URL in that case. If
+  // both are custom and disagree, remote remains authoritative as before.
+  if (registry?.url && (!registry.remote || registry.remote === DEFAULT_REGISTRY_URL)) {
+    return registry.url;
+  }
+  return registry?.remote ?? fallback;
+}
+
 // Create default config with dynamic paths (respects JFP_HOME/XDG_CONFIG_HOME env vars)
 export function createDefaultConfig(env = process.env): JfpConfig {
   const configDir = getConfigDir(env);
@@ -256,10 +269,11 @@ export function loadStoredConfig(env = process.env, options: { strict?: boolean 
       else if (env.JFP_DEBUG) console.warn("[Config] budgets errors:", res.error.flatten());
     }
 
+    const registryUrl = storedRegistryUrl(parsed.registry);
     const merged: JfpConfig = {
       ...defaultConfig,
       ...parsed,
-      registry: { ...defaultConfig.registry, ...parsed.registry },
+      registry: { ...defaultConfig.registry, ...parsed.registry, url: registryUrl, remote: registryUrl },
       updates: { ...defaultConfig.updates, ...parsed.updates },
       skills: { ...defaultConfig.skills, ...parsed.skills },
       output: { ...defaultConfig.output, ...parsed.output },
@@ -281,10 +295,14 @@ export function loadConfig(env = process.env, options: { strict?: boolean } = {}
 export function saveConfig(config: Partial<JfpConfig>, env = process.env): void {
   const configFile = getConfigFile(env);
   const base = loadStoredConfig(env);
+  // Normalize only the supplied endpoints so partial writes can replace the
+  // stored URL, while unrelated settings preserve it. Full/default-spread
+  // callers receive the same compatibility behavior as stored config reads.
+  const registryUrl = storedRegistryUrl(config.registry, base.registry.remote);
   const merged: JfpConfig = {
     ...base,
     ...config,
-    registry: { ...base.registry, ...config.registry },
+    registry: { ...base.registry, ...config.registry, url: registryUrl, remote: registryUrl },
     updates: { ...base.updates, ...config.updates },
     skills: { ...base.skills, ...config.skills },
     output: { ...base.output, ...config.output },

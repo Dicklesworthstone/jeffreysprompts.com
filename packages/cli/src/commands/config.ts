@@ -221,6 +221,8 @@ export async function configSetCommand(
   const expectedType = existingValue === null ? undefined : typeof existingValue;
   const parsedValue = parseValue(value, expectedType);
   setNestedValue(config, key, parsedValue);
+  if (key === "registry.url") setNestedValue(config, "registry.remote", parsedValue);
+  if (key === "registry.remote") setNestedValue(config, "registry.url", parsedValue);
 
   // Validate the updated config before writing it to disk. This prevents
   // persisting values that would make the stored config invalid (and cause

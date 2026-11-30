@@ -202,6 +202,32 @@ describe("loadConfig", () => {
     expect(config.registry.url).toBe(defaults.registry.url);
   });
 
+  for (const [name, registry, expected] of [
+    ["url only", { url: "https://url.example.com/prompts" }, "https://url.example.com/prompts"],
+    ["remote only", { remote: "https://remote.example.com/prompts" }, "https://remote.example.com/prompts"],
+    ["custom url beside the old default remote", {
+      url: "https://url.example.com/prompts", remote: "https://jeffreysprompts.com/api/prompts",
+    }, "https://url.example.com/prompts"],
+    ["custom remote beside the old default url", {
+      remote: "https://remote.example.com/prompts", url: "https://jeffreysprompts.com/api/prompts",
+    }, "https://remote.example.com/prompts"],
+    ["two conflicting custom URLs", {
+      url: "https://url.example.com/prompts", remote: "https://remote.example.com/prompts",
+    }, "https://remote.example.com/prompts"],
+  ] as const) {
+    it("resolves the registry endpoint consistently for " + name, () => {
+      const configDir = getConfigDir();
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(join(configDir, "config.json"), JSON.stringify({ registry }));
+
+      for (const strict of [false, true]) {
+        const config = loadConfig(process.env, { strict });
+        expect(config.registry.url).toBe(expected);
+        expect(config.registry.remote).toBe(expected);
+      }
+    });
+  }
+
   it("merges partial config with defaults", () => {
     const configDir = join(FAKE_HOME, ".config", "jfp");
     mkdirSync(configDir, { recursive: true });
@@ -271,6 +297,21 @@ describe("saveConfig", () => {
 
     expect(() => JSON.parse(raw)).not.toThrow();
   });
+
+  for (const key of ["url", "remote"] as const) {
+    it("preserves a custom " + key + " supplied alongside registry defaults", () => {
+      const customUrl = "https://saved.example.com/prompts";
+      saveConfig({ registry: { ...createDefaultConfig().registry, [key]: customUrl } });
+
+      expect(loadConfig().registry).toMatchObject({ url: customUrl, remote: customUrl });
+      const stored = JSON.parse(readFileSync(join(getConfigDir(), "config.json"), "utf8"));
+      expect(stored.registry).toMatchObject({ url: customUrl, remote: customUrl });
+
+      // Updating unrelated preferences must retain the chosen registry.
+      saveConfig({ analytics: { enabled: true } });
+      expect(loadConfig().registry).toMatchObject({ url: customUrl, remote: customUrl });
+    });
+  }
 });
 
 describe("environment variable overrides", () => {
