@@ -1,60 +1,9 @@
-/**
- * Unit tests for /api/prompts route (GET)
- * @module api/prompts/route.test
- *
- * Uses real registry data via submodule imports, injected through vi.mock
- * to avoid zod import chain from barrel modules.
- * Only node:crypto is mocked for deterministic ETag generation.
- */
-
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import { NextRequest } from "next/server";
 import { prompts } from "@jeffreysprompts/core/prompts/registry";
+import { createHash } from "node:crypto";
+import { buildRegistryPayload } from "@jeffreysprompts/core/export";
 import { GET } from "./route";
-
-// Provide real registry data for the barrel import used by the route handler
-vi.mock("@jeffreysprompts/core/prompts", async () => {
-  const registry = await vi.importActual<typeof import("@jeffreysprompts/core/prompts/registry")>(
-    "@jeffreysprompts/core/prompts/registry"
-  );
-  const bundlesMod = await vi.importActual<typeof import("@jeffreysprompts/core/prompts/bundles")>(
-    "@jeffreysprompts/core/prompts/bundles"
-  );
-  const workflowsMod = await vi.importActual<typeof import("@jeffreysprompts/core/prompts/workflows")>(
-    "@jeffreysprompts/core/prompts/workflows"
-  );
-  return {
-    ...registry,
-    ...bundlesMod,
-    ...workflowsMod,
-  };
-});
-
-// Provide real export functions by redirecting to the actual module
-vi.mock("@jeffreysprompts/core/export", async () => {
-  return vi.importActual("@jeffreysprompts/core/export");
-});
-
-// Only mock crypto for deterministic ETag values
-vi.mock("node:crypto", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:crypto")>();
-  return {
-    ...actual,
-    default: {
-      ...actual,
-      createHash: () => ({
-        update: () => ({
-          digest: () => "abcdef01",
-        }),
-      }),
-    },
-    createHash: () => ({
-      update: () => ({
-        digest: () => "abcdef01",
-      }),
-    }),
-  };
-});
 
 function makeRequest(url: string, headers?: Record<string, string>): NextRequest {
   return new NextRequest(url, { headers });
@@ -71,10 +20,6 @@ const tagForFilter = "brainstorming";
 const promptsWithTag = prompts.filter((p) => p.tags.includes(tagForFilter));
 
 describe("/api/prompts GET", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
   it("returns 200 with full registry", async () => {
     const res = await GET(makeRequest("http://localhost/api/prompts"));
     const data = await res.json();
@@ -147,6 +92,24 @@ describe("/api/prompts GET", () => {
     expect(data.meta.count).toBe(docPrompts.length);
   });
 
+  it("uses the same serialized payload as the static catalog build", async () => {
+    const response = await GET(makeRequest("http://localhost/api/prompts"));
+    const body = await response.text();
+    const { version, generatedAt } = JSON.parse(body);
+    expect(body).toBe(JSON.stringify(buildRegistryPayload(version, generatedAt)));
+    expect(response.headers.get("ETag")).toBe(`"${createHash("sha256").update(body).digest("hex")}"`);
+  });
+
+  it("projects the same filtered selection for minimal and full requests", async () => {
+    const url = "http://localhost/api/prompts?featured=true";
+    const full = await (await GET(makeRequest(url))).json();
+    const minimal = await (await GET(makeRequest(url + "&minimal=true"))).json();
+    expect(minimal.prompts.map((p: { id: string }) => p.id))
+      .toEqual(full.prompts.map((p: { id: string }) => p.id));
+    expect(minimal.meta.count).toBe(full.meta.promptCount);
+    expect(minimal.prompts.every((p: object) => !("content" in p))).toBe(true);
+  });
+
   it("sets ETag header", async () => {
     const res = await GET(makeRequest("http://localhost/api/prompts"));
 
@@ -159,6 +122,14 @@ describe("/api/prompts GET", () => {
 
     const secondRes = await GET(makeRequest("http://localhost/api/prompts", { "if-none-match": etag }));
     expect(secondRes.status).toBe(304);
+    expect(secondRes.headers.get("ETag")).toBe(etag);
+    expect(secondRes.headers.get("Cache-Control")).toBe(firstRes.headers.get("Cache-Control"));
+
+    const weak = await GET(makeRequest("http://localhost/api/prompts", {
+      "if-none-match": `"previous", W/${etag}`,
+    }));
+    expect(weak.status).toBe(304);
+    expect(await weak.text()).toBe("");
   });
 
   it("sets cache-control headers", async () => {

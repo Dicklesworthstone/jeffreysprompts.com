@@ -15,6 +15,8 @@ export interface RegistryPayload {
   workflows: typeof workflows;
   meta: {
     promptCount: number;
+    bundleCount: number;
+    workflowCount: number;
     categories: string[];
     tags: string[];
   };
@@ -23,16 +25,18 @@ export interface RegistryPayload {
 /**
  * Build the full registry payload for API responses
  */
-export function buildRegistryPayload(version: string = "1.0.0"): RegistryPayload {
+export function buildRegistryPayload(version = "1.0.0", generatedAt = new Date().toISOString()): RegistryPayload {
   return {
     schemaVersion: 1,
     version,
-    generatedAt: new Date().toISOString(),
+    generatedAt,
     prompts,
     bundles,
     workflows,
     meta: {
       promptCount: prompts.length,
+      bundleCount: bundles.length,
+      workflowCount: workflows.length,
       categories: categories as string[],
       tags,
     },
@@ -42,8 +46,8 @@ export function buildRegistryPayload(version: string = "1.0.0"): RegistryPayload
 /**
  * Build minimal prompt list for listing
  */
-export function buildPromptList(): Pick<Prompt, "id" | "title" | "description" | "category" | "tags">[] {
-  return prompts.map(({ id, title, description, category, tags }) => ({
+export function buildPromptList(selection: Prompt[] = prompts): Pick<Prompt, "id" | "title" | "description" | "category" | "tags">[] {
+  return selection.map(({ id, title, description, category, tags }) => ({
     id,
     title,
     description,

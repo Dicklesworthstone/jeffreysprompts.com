@@ -17,6 +17,7 @@ import { join } from "path";
 import { prompts, categories, tags } from "@jeffreysprompts/core/prompts/registry";
 import { bundles } from "@jeffreysprompts/core/prompts/bundles";
 import { workflows } from "@jeffreysprompts/core/prompts/workflows";
+import { buildRegistryPayload } from "@jeffreysprompts/core/export";
 import { validatePrompts } from "@jeffreysprompts/core/prompts/schema";
 
 const OUTPUT_DIR = join(import.meta.dir, "..", "apps", "web", "public");
@@ -39,7 +40,6 @@ async function main() {
 
   // Step 1: Validate prompts
   console.log("📋 Validating prompts...");
-  const errors: string[] = [];
 
   try {
     validatePrompts(prompts);
@@ -64,21 +64,7 @@ async function main() {
   console.log("📦 Building registry payload...");
   const version = process.env.JFP_REGISTRY_VERSION ?? "1.0.0";
 
-  const registry = {
-    schemaVersion: 1,
-    version,
-    generatedAt: new Date().toISOString(),
-    prompts,
-    bundles,
-    workflows,
-    meta: {
-      promptCount: prompts.length,
-      bundleCount: bundles.length,
-      workflowCount: workflows.length,
-      categories: categories as string[],
-      tags,
-    },
-  };
+  const registry = buildRegistryPayload(version);
 
   const registryJson = JSON.stringify(registry, null, 2);
   const registryMinified = JSON.stringify(registry);
@@ -91,7 +77,7 @@ async function main() {
   const manifest = {
     schemaVersion: 1,
     version,
-    generatedAt: new Date().toISOString(),
+    generatedAt: registry.generatedAt,
     checksums: {
       registry: `sha256:${registryHash}`,
       prompts: Object.fromEntries(
