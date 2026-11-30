@@ -5,7 +5,15 @@ import {
   getReferralByReferee,
   REFERRAL_CONSTANTS,
 } from "@/lib/referral/referral-store";
-import { createSignedToken, getOrCreateUserId, parseSignedToken } from "@/lib/user-id";
+import { createSignedToken, getOrCreateUserId, parseSignedToken, withUserId } from "@/lib/user-id";
+import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
+
+// Count attempts independently of the replaceable anonymous/claim cookies.
+const referralApplyRateLimiter = createRateLimiter({
+  name: "referral-apply",
+  windowMs: 60 * 60 * 1000,
+  maxRequests: 10,
+});
 
 const REFERRAL_CLAIM_COOKIE_NAME = "jfp_referral_claim";
 const REFERRAL_CLAIM_COOKIE_MAX_AGE = 60 * 60 * 24 * 365; // 1 year
@@ -59,7 +67,7 @@ function setClaimedReferralCookie(response: NextResponse, code: string) {
  *   rewards: { ... };
  * }
  */
-export async function GET(request: NextRequest) {
+export const GET = withUserId(async function GET(request: NextRequest) {
   const code = request.nextUrl.searchParams.get("code")?.trim();
   if (!code) {
     return NextResponse.json(
@@ -126,7 +134,7 @@ export async function GET(request: NextRequest) {
       message: `You'll get a ${REFERRAL_CONSTANTS.REFEREE_EXTENDED_TRIAL_DAYS}-day trial or ${REFERRAL_CONSTANTS.REFEREE_DISCOUNT_PERCENT}% off your first month!`,
     },
   });
-}
+});
 
 /**
  * POST /api/referral/apply
@@ -146,8 +154,27 @@ export async function GET(request: NextRequest) {
  *   rewards: { ... };
  * }
  */
-export async function POST(request: NextRequest) {
-  let payload: { code?: string };
+export const POST = withUserId(async function POST(request: NextRequest) {
+  const rateLimit = await referralApplyRateLimiter.check(getTrustedClientIp(request));
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: rateLimit.backendUnavailable
+          ? "Referral applications are temporarily unavailable. Please try again shortly."
+          : "Too many referral applications. Please try again later.",
+      },
+      {
+        status: rateLimit.backendUnavailable ? 503 : 429,
+        headers: {
+          "Retry-After": String(rateLimit.retryAfterSeconds),
+          "Cache-Control": "no-store",
+        },
+      }
+    );
+  }
+
+  let payload: unknown;
 
   try {
     payload = await request.json();
@@ -158,8 +185,14 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const code = typeof payload.code === "string" ? payload.code.trim() : undefined;
-  const { userId: refereeId, cookie } = getOrCreateUserId(request);
+  const code =
+    payload !== null &&
+    typeof payload === "object" &&
+    !Array.isArray(payload) &&
+    "code" in payload &&
+    typeof payload.code === "string"
+      ? payload.code.trim()
+      : undefined;
 
   if (!code) {
     return NextResponse.json(
@@ -167,6 +200,8 @@ export async function POST(request: NextRequest) {
       { status: 400 }
     );
   }
+
+  const { userId: refereeId, cookie } = getOrCreateUserId(request);
 
   // Check if user already has a referral
   if (getClaimedReferralCode(request) || getReferralByReferee(refereeId)) {
@@ -206,4 +241,4 @@ export async function POST(request: NextRequest) {
   setClaimedReferralCookie(response, result.codeUsed);
 
   return response;
-}
+});

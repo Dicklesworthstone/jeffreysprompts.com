@@ -4,7 +4,7 @@ import {
   getFeatureComments,
   hasUserVoted,
 } from "@/lib/roadmap/roadmap-store";
-import { getUserIdFromRequest } from "@/lib/user-id";
+import { getUserIdFromRequest, withUserId } from "@/lib/user-id";
 
 /**
  * GET /api/roadmap/[id]
@@ -13,7 +13,7 @@ import { getUserIdFromRequest } from "@/lib/user-id";
  *
  * Uses the signed anonymous user cookie to include voting status.
  */
-export async function GET(
+export const GET = withUserId(async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -50,4 +50,4 @@ export async function GET(
       },
     }
   );
-}
+});

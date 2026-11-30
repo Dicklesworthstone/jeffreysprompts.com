@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { getReviewById, voteReview, getVote } from "@/lib/reviews/review-store";
-import { getOrCreateUserId, getUserIdFromRequest } from "@/lib/user-id";
+import { getOrCreateUserId, getUserIdFromRequest, withUserId } from "@/lib/user-id";
 import { checkMultipleLimits, createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const reviewVoteRateLimiter = createRateLimiter({
@@ -19,7 +19,7 @@ interface RouteParams {
  *
  * Returns the current user's vote on a review
  */
-export async function GET(request: NextRequest, context: RouteParams) {
+export const GET = withUserId(async function GET(request: NextRequest, context: RouteParams) {
   const { id: reviewId } = await context.params;
   const userId = getUserIdFromRequest(request);
 
@@ -39,7 +39,7 @@ export async function GET(request: NextRequest, context: RouteParams) {
     reviewId,
     vote: vote ? { isHelpful: vote.isHelpful } : null,
   });
-}
+});
 
 /**
  * POST /api/reviews/[id]/vote
@@ -49,7 +49,7 @@ export async function GET(request: NextRequest, context: RouteParams) {
  * Body:
  * - isHelpful: boolean
  */
-export async function POST(request: NextRequest, context: RouteParams) {
+export const POST = withUserId(async function POST(request: NextRequest, context: RouteParams) {
   const { id: reviewId } = await context.params;
 
   if (!reviewId) {
@@ -126,4 +126,4 @@ export async function POST(request: NextRequest, context: RouteParams) {
   }
 
   return response;
-}
+});

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { clearHistory, listHistory, recordView } from "@/lib/history/history-store";
 import { isHistoryResourceType } from "@/lib/history/types";
-import { getOrCreateUserId } from "@/lib/user-id";
+import { getOrCreateUserId, withUserId } from "@/lib/user-id";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const MAX_ID_LENGTH = 200;
@@ -20,7 +20,7 @@ function normalizeText(value: string) {
   return value.trim();
 }
 
-export async function GET(request: NextRequest) {
+export const GET = withUserId(async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
   const { userId, cookie } = getOrCreateUserId(request);
   const resourceType = searchParams.get("resourceType") ?? "";
@@ -62,9 +62,9 @@ export async function GET(request: NextRequest) {
   }
 
   return response;
-}
+});
 
-export async function POST(request: NextRequest) {
+export const POST = withUserId(async function POST(request: NextRequest) {
   const writeLimit = await historyWriteLimiter.check(getTrustedClientIp(request));
   if (!writeLimit.allowed) {
     return NextResponse.json(
@@ -141,9 +141,9 @@ export async function POST(request: NextRequest) {
   }
 
   return response;
-}
+});
 
-export async function DELETE(request: NextRequest) {
+export const DELETE = withUserId(async function DELETE(request: NextRequest) {
   const { userId, cookie } = getOrCreateUserId(request);
 
   clearHistory(userId);
@@ -155,4 +155,4 @@ export async function DELETE(request: NextRequest) {
   }
 
   return response;
-}
+});

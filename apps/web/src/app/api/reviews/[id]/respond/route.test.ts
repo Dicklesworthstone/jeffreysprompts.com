@@ -4,7 +4,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-vi.mock("@/lib/user-id", () => ({
+vi.mock("@/lib/user-id", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/user-id")>()),
   getUserIdFromRequest: vi.fn(() => null),
 }));
 

@@ -1,3 +1,5 @@
+import { createHmac } from "crypto";
+import { NextRequest, NextResponse } from "next/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createUserIdCookieValue, parseUserIdCookie } from "./user-id";
 
@@ -92,110 +94,130 @@ describe("user-id", () => {
   });
 
   describe("secret configuration", () => {
-    const originalUserSecret = process.env.JFP_USER_ID_SECRET;
-    const originalAnonSecret = process.env.JFP_ANON_ID_SECRET;
-    const originalVercelDeploymentId = process.env.VERCEL_DEPLOYMENT_ID;
-    const originalVercelProductionUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL;
-    const originalVercelProjectId = process.env.VERCEL_PROJECT_ID;
-    const originalVercelOrgId = process.env.VERCEL_ORG_ID;
-
     afterEach(() => {
       vi.restoreAllMocks();
       vi.unstubAllEnvs();
       vi.resetModules();
-
-      if (originalUserSecret === undefined) {
-        delete process.env.JFP_USER_ID_SECRET;
-      } else {
-        process.env.JFP_USER_ID_SECRET = originalUserSecret;
-      }
-
-      if (originalAnonSecret === undefined) {
-        delete process.env.JFP_ANON_ID_SECRET;
-      } else {
-        process.env.JFP_ANON_ID_SECRET = originalAnonSecret;
-      }
-
-      if (originalVercelDeploymentId === undefined) {
-        delete process.env.VERCEL_DEPLOYMENT_ID;
-      } else {
-        process.env.VERCEL_DEPLOYMENT_ID = originalVercelDeploymentId;
-      }
-
-      if (originalVercelProductionUrl === undefined) {
-        delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
-      } else {
-        process.env.VERCEL_PROJECT_PRODUCTION_URL = originalVercelProductionUrl;
-      }
-
-      if (originalVercelProjectId === undefined) {
-        delete process.env.VERCEL_PROJECT_ID;
-      } else {
-        process.env.VERCEL_PROJECT_ID = originalVercelProjectId;
-      }
-
-      if (originalVercelOrgId === undefined) {
-        delete process.env.VERCEL_ORG_ID;
-      } else {
-        process.env.VERCEL_ORG_ID = originalVercelOrgId;
-      }
-
     });
 
-    it("throws in production when no secret or deployment fallback is configured", async () => {
-      delete process.env.JFP_USER_ID_SECRET;
-      delete process.env.JFP_ANON_ID_SECRET;
-      delete process.env.VERCEL_DEPLOYMENT_ID;
-      delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
+    function configureProduction(secret?: string) {
       vi.stubEnv("NODE_ENV", "production");
+      vi.stubEnv("JFP_USER_ID_SECRET", secret);
+      vi.stubEnv("JFP_ANON_ID_SECRET", undefined);
+      vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_public");
+      vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "jeffreysprompts.com");
+      vi.stubEnv("VERCEL_PROJECT_ID", undefined);
+      vi.stubEnv("VERCEL_ORG_ID", undefined);
       vi.resetModules();
+    }
 
+    it.each([undefined, "", " \t "])(
+      "fails closed with a missing or blank private secret (%j), even on Vercel",
+      async (secret) => {
+        configureProduction(secret);
+        const log = vi.spyOn(console, "error").mockImplementation(() => {});
+        const userIdModule = await import("./user-id");
+        expect(() => userIdModule.createUserIdCookieValue("test-user")).toThrow(
+          userIdModule.UserIdConfigurationError
+        );
+        expect(() => userIdModule.parseUserIdCookie("victim.fake-signature")).toThrow(
+          userIdModule.UserIdConfigurationError
+        );
+        expect(log).toHaveBeenCalledTimes(1);
+        expect(log).toHaveBeenCalledWith(expect.stringContaining("JFP_USER_ID_SECRET"));
+      }
+    );
+
+    it("rejects attacker-crafted signatures made from public deployment metadata", async () => {
+      configureProduction("test-private-production-key");
       const userIdModule = await import("./user-id");
-      expect(() => userIdModule.createUserIdCookieValue("test-user")).toThrow(
-        /Missing JFP_USER_ID_SECRET/
-      );
+      for (const publicKey of [
+        "vercel-project:jeffreysprompts.com",
+        "vercel-project:team_public:prj_public:jeffreysprompts.com",
+        "vercel-deployment:jeffreysprompts.com:dpl_public",
+      ]) {
+        const signature = createHmac("sha256", publicKey)
+          .update("user-id:victim").digest("base64url");
+        expect(userIdModule.parseUserIdCookie("victim." + signature)).toBeNull();
+      }
     });
 
-    it("uses a Vercel project-scoped fallback in production when explicit secrets are missing", async () => {
-      delete process.env.JFP_USER_ID_SECRET;
-      delete process.env.JFP_ANON_ID_SECRET;
-      process.env.VERCEL_DEPLOYMENT_ID = "dpl_test_123";
-      process.env.VERCEL_PROJECT_PRODUCTION_URL = "jeffreysprompts.com";
-      vi.stubEnv("NODE_ENV", "production");
-      vi.resetModules();
-
-      const userIdModule = await import("./user-id");
-      const cookieValue = userIdModule.createUserIdCookieValue("test-user");
-      expect(userIdModule.parseUserIdCookie(cookieValue)).toBe("test-user");
-    });
-
-    it("keeps cookies valid across deployment changes when the project scope stays the same", async () => {
-      delete process.env.JFP_USER_ID_SECRET;
-      delete process.env.JFP_ANON_ID_SECRET;
-      process.env.VERCEL_PROJECT_PRODUCTION_URL = "jeffreysprompts.com";
-      process.env.VERCEL_DEPLOYMENT_ID = "dpl_test_123";
-      vi.stubEnv("NODE_ENV", "production");
-      vi.resetModules();
-
+    it("preserves exact configured key bytes and cookies across deployment changes", async () => {
+      const secret = " test-private-production-key ";
+      configureProduction(secret);
       const firstDeployment = await import("./user-id");
       const cookieValue = firstDeployment.createUserIdCookieValue("test-user");
+      const expectedSignature = createHmac("sha256", secret)
+        .update("user-id:test-user").digest("base64url");
+      expect(cookieValue).toBe("test-user." + expectedSignature);
 
-      process.env.VERCEL_DEPLOYMENT_ID = "dpl_test_456";
+      vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_next");
+      vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "new-public-host.example");
       vi.resetModules();
-
       const secondDeployment = await import("./user-id");
       expect(secondDeployment.parseUserIdCookie(cookieValue)).toBe("test-user");
     });
 
-    it("allows JFP_ANON_ID_SECRET as production fallback", async () => {
-      delete process.env.JFP_USER_ID_SECRET;
-      process.env.JFP_ANON_ID_SECRET = "fallback-secret";
-      vi.stubEnv("NODE_ENV", "production");
-      vi.resetModules();
-
+    it("accepts the private alias when primary is blank and gives primary precedence", async () => {
+      configureProduction(" ");
+      vi.stubEnv("JFP_ANON_ID_SECRET", "test-private-alias");
       const userIdModule = await import("./user-id");
       const cookieValue = userIdModule.createUserIdCookieValue("test-user");
       expect(userIdModule.parseUserIdCookie(cookieValue)).toBe("test-user");
+      const aliasSignature = createHmac("sha256", "test-private-alias")
+        .update("user-id:test-user").digest("base64url");
+      expect(cookieValue).toBe("test-user." + aliasSignature);
+
+      vi.stubEnv("JFP_USER_ID_SECRET", "test-private-primary");
+      expect(userIdModule.parseUserIdCookie(cookieValue)).toBeNull();
+    });
+
+    it("uses a random process-local development key without private configuration", async () => {
+      configureProduction();
+      vi.stubEnv("NODE_ENV", "development");
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const firstProcess = await import("./user-id");
+      const cookieValue = firstProcess.createUserIdCookieValue("test-user");
+      expect(firstProcess.parseUserIdCookie(cookieValue)).toBe("test-user");
+
+      vi.resetModules();
+      const secondProcess = await import("./user-id");
+      expect(secondProcess.parseUserIdCookie(cookieValue)).toBeNull();
+      const nextCookie = secondProcess.createUserIdCookieValue("test-user");
+      expect(secondProcess.parseUserIdCookie(nextCookie)).toBe("test-user");
+    });
+
+    it("returns a generic, non-cacheable 503 for configuration errors only", async () => {
+      configureProduction();
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const { withUserId, getOrCreateUserId } = await import("./user-id");
+      const handler = withUserId(async (request: NextRequest, label: string) => {
+        const { userId } = getOrCreateUserId(request);
+        return NextResponse.json({ userId, label });
+      });
+      const response = await handler(new NextRequest("http://localhost"), "test");
+      expect(response.status).toBe(503);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      expect(response.headers.get("retry-after")).toBe("60");
+      expect(response.cookies.get("jfp_uid")).toBeUndefined();
+      expect(await response.json()).toEqual({
+        error: "identity_unavailable",
+        message: "This service is temporarily unavailable. Please try again later.",
+      });
+
+      const unrelatedError = new Error("unrelated failure");
+      await expect(withUserId(async () => { throw unrelatedError; })()).rejects.toBe(unrelatedError);
+    });
+
+    it("keeps public requests without cookies available when no secret is configured", async () => {
+      configureProduction();
+      const { withUserId, getUserIdFromRequest } = await import("./user-id");
+      const handler = withUserId(async (request: NextRequest) => {
+        return NextResponse.json({ userId: getUserIdFromRequest(request) });
+      });
+      const response = await handler(new NextRequest("http://localhost"));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ userId: null });
     });
   });
 });

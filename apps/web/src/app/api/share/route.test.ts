@@ -43,7 +43,8 @@ vi.mock("@/lib/share-links/share-link-store", async (importOriginal) => ({
   createShareLink: (...args: unknown[]) => mockCreateShareLink(...args),
 }));
 
-vi.mock("@/lib/user-id", () => ({
+vi.mock("@/lib/user-id", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/user-id")>()),
   getOrCreateUserId: () => ({
     userId: "test-user-123",
     cookie: null,

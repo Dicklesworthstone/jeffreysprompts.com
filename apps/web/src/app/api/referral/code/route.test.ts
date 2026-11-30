@@ -99,8 +99,8 @@ describe("/api/referral/code", () => {
       expect(res.headers.get("cache-control")).toContain("private");
     });
 
-    it("keeps the same referral code after a simulated deployment change", async () => {
-      delete process.env.JFP_USER_ID_SECRET;
+    it("keeps the same referral code across deployments with a stable private secret", async () => {
+      process.env.JFP_USER_ID_SECRET = "test-private-referral-signing-key";
       delete process.env.JFP_ANON_ID_SECRET;
       process.env.VERCEL_PROJECT_PRODUCTION_URL = "jeffreysprompts.com";
       process.env.VERCEL_DEPLOYMENT_ID = "dpl_before";

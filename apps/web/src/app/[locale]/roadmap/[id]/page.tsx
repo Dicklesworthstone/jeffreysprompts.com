@@ -19,7 +19,7 @@ import {
   CheckCircle2,
   AlertCircle,
 } from "lucide-react";
-import { USER_ID_COOKIE_NAME, parseUserIdCookie } from "@/lib/user-id";
+import { USER_ID_COOKIE_NAME, UserIdConfigurationError, parseUserIdCookie } from "@/lib/user-id";
 import { localizeHref } from "@/i18n/config";
 import { FeatureVotePanel } from "./FeatureVotePanel";
 
@@ -60,7 +60,13 @@ export default async function FeatureDetailPage({ params }: Props) {
   const comments = getFeatureComments(id);
   const statusConfig = STATUS_CONFIG[feature.status];
   const cookieStore = await cookies();
-  const userId = parseUserIdCookie(cookieStore.get(USER_ID_COOKIE_NAME)?.value);
+  let userId: string | null = null;
+  try {
+    userId = parseUserIdCookie(cookieStore.get(USER_ID_COOKIE_NAME)?.value);
+  } catch (error) {
+    if (!(error instanceof UserIdConfigurationError)) throw error;
+    // Public feature details remain readable while personal voting is unavailable.
+  }
   const initialHasVoted = userId ? hasUserVoted(id, userId) : false;
 
   return (

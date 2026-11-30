@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Gift, ArrowRight, Sparkles, Check } from "lucide-react";
 import { getReferralCodeByCode, REFERRAL_CONSTANTS } from "@/lib/referral/referral-store";
+import { UserIdConfigurationError } from "@/lib/user-id";
 import { localizeHref } from "@/i18n/config";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,14 +11,25 @@ interface ReferralLandingPageProps {
   params: Promise<{ locale: string; code: string }>;
 }
 
+function lookupReferralCode(code: string) {
+  try {
+    return { referralCode: getReferralCodeByCode(code), unavailable: false };
+  } catch (error) {
+    if (!(error instanceof UserIdConfigurationError)) throw error;
+    return { referralCode: null, unavailable: true };
+  }
+}
+
 export async function generateMetadata({ params }: ReferralLandingPageProps): Promise<Metadata> {
   const { code } = await params;
-  const referralCode = getReferralCodeByCode(code);
+  const { referralCode, unavailable } = lookupReferralCode(code);
 
   if (!referralCode) {
     return {
       title: "Referral Link Unavailable - JeffreysPrompts",
-      description: "This referral link is invalid or has expired. You can still explore the free JeffreysPrompts library.",
+      description: unavailable
+        ? "Referrals are temporarily unavailable. You can still explore the free JeffreysPrompts library."
+        : "This referral link is invalid or has expired. You can still explore the free JeffreysPrompts library.",
     };
   }
 
@@ -36,7 +48,7 @@ export default async function ReferralLandingPage({ params }: ReferralLandingPag
   const locale = resolvedParams.locale;
   const code = resolvedParams.code;
   const normalizedCode = code.trim();
-  const referralCode = getReferralCodeByCode(normalizedCode);
+  const { referralCode, unavailable } = lookupReferralCode(normalizedCode);
   const homeHref = localizeHref(locale, "/");
 
   if (!referralCode) {
@@ -50,12 +62,13 @@ export default async function ReferralLandingPage({ params }: ReferralLandingPag
             </div>
 
             <h1 className="mb-4 text-4xl font-bold text-neutral-900 dark:text-white sm:text-5xl">
-              This Referral Link Isn&apos;t Active
+              {unavailable ? "Referrals Are Temporarily Unavailable" : "This Referral Link Isn't Active"}
             </h1>
 
             <p className="mb-8 text-lg text-neutral-600 dark:text-neutral-400">
-              The referral code you followed is invalid or has expired. You can still browse the
-              free JeffreysPrompts library and explore the prompt collection directly.
+              {unavailable
+                ? "Please try this referral link again later. You can still browse the free JeffreysPrompts library."
+                : "The referral code you followed is invalid or has expired. You can still browse the free JeffreysPrompts library and explore the prompt collection directly."}
             </p>
 
             <div className="flex justify-center">

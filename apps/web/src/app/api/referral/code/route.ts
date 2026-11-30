@@ -4,7 +4,8 @@ import {
   getReferralUrl,
   REFERRAL_CONSTANTS,
 } from "@/lib/referral/referral-store";
-import { getOrCreateUserId } from "@/lib/user-id";
+import { getOrCreateUserId, withUserId } from "@/lib/user-id";
+import { checkReferralCodeQuota } from "@/lib/referral/referral-rate-limit";
 
 /**
  * GET /api/referral/code
@@ -21,7 +22,10 @@ import { getOrCreateUserId } from "@/lib/user-id";
  *   createdAt: string;
  * }
  */
-export async function GET(request: NextRequest) {
+export const GET = withUserId(async function GET(request: NextRequest) {
+  const denied = await checkReferralCodeQuota(request);
+  if (denied) return denied;
+
   const { userId, cookie } = getOrCreateUserId(request);
   const referralCode = getOrCreateReferralCode(userId);
 
@@ -52,7 +56,7 @@ export async function GET(request: NextRequest) {
   }
 
   return response;
-}
+});
 
 /**
  * POST /api/referral/code
@@ -61,7 +65,10 @@ export async function GET(request: NextRequest) {
  *
  * Uses the signed anonymous user cookie to identify the requester.
  */
-export async function POST(request: NextRequest) {
+export const POST = withUserId(async function POST(request: NextRequest) {
+  const denied = await checkReferralCodeQuota(request);
+  if (denied) return denied;
+
   const { userId, cookie } = getOrCreateUserId(request);
   const referralCode = getOrCreateReferralCode(userId);
 
@@ -84,4 +91,4 @@ export async function POST(request: NextRequest) {
   }
 
   return response;
-}
+});

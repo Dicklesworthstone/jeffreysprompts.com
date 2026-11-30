@@ -6,7 +6,7 @@ import {
   submitFeature,
   type FeatureStatus,
 } from "@/lib/roadmap/roadmap-store";
-import { getOrCreateUserId } from "@/lib/user-id";
+import { getOrCreateUserId, UserIdConfigurationError, withUserId } from "@/lib/user-id";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const roadmapRateLimiter = createRateLimiter({
@@ -99,7 +99,7 @@ export async function GET(request: NextRequest) {
  *
  * Uses the signed anonymous user cookie to track the submitter.
  */
-export async function POST(request: NextRequest) {
+export const POST = withUserId(async function POST(request: NextRequest) {
   const clientIp = getTrustedClientIp(request);
   const rateLimit = await roadmapRateLimiter.check(clientIp);
   if (!rateLimit.allowed) {
@@ -207,10 +207,11 @@ export async function POST(request: NextRequest) {
     }
 
     return response;
-  } catch {
+  } catch (error) {
+    if (error instanceof UserIdConfigurationError) throw error;
     return NextResponse.json(
       { error: "invalid_json", message: "Invalid JSON body" },
       { status: 400 }
     );
   }
-}
+});

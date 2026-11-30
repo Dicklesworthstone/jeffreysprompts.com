@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ReferralLandingPage, { generateMetadata } from "./page";
 import { getOrCreateReferralCode } from "@/lib/referral/referral-store";
 import { createSignedToken } from "@/lib/user-id";
@@ -29,6 +29,29 @@ function clearReferralStore() {
 describe("ReferralLandingPage", () => {
   beforeEach(() => {
     clearReferralStore();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it("shows temporary unavailability without a claim link when production signing is unconfigured", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("JFP_USER_ID_SECRET", undefined);
+    vi.stubEnv("JFP_ANON_ID_SECRET", undefined);
+    vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "jeffreysprompts.com");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const params = { locale: "es", code: "u_referrer.signed-token" };
+
+    const page = await ReferralLandingPage({ params: Promise.resolve(params) });
+    const metadata = await generateMetadata({ params: Promise.resolve(params) });
+    render(page);
+
+    expect(screen.getByRole("heading", { name: "Referrals Are Temporarily Unavailable" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Explore JeffreysPrompts" })).toHaveAttribute("href", "/es");
+    expect(screen.queryByRole("link", { name: "Claim Your Reward" })).not.toBeInTheDocument();
+    expect(metadata.description).toContain("temporarily unavailable");
   });
 
   it("uses locale-aware links for a valid referral code", async () => {

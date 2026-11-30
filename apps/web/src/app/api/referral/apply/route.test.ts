@@ -353,8 +353,8 @@ describe("/api/referral/apply POST", () => {
     expect(payload.error).toBe("You have already used a referral code.");
   });
 
-  it("rejects a second referral after a simulated deployment change when the claim cookie is present", async () => {
-    delete process.env.JFP_USER_ID_SECRET;
+  it("rejects a second referral across deployments with a stable private secret and claim cookie", async () => {
+    process.env.JFP_USER_ID_SECRET = "test-private-referral-signing-key";
     delete process.env.JFP_ANON_ID_SECRET;
     process.env.VERCEL_PROJECT_PRODUCTION_URL = "jeffreysprompts.com";
     process.env.VERCEL_DEPLOYMENT_ID = "dpl_before";

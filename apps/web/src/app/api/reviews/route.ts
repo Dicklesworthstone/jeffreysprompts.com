@@ -10,7 +10,7 @@ import {
 } from "@/lib/reviews/review-store";
 import { isRatingContentType } from "@/lib/ratings/rating-store";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
-import { getOrCreateUserId, getUserIdFromRequest } from "@/lib/user-id";
+import { getOrCreateUserId, getUserIdFromRequest, withUserId } from "@/lib/user-id";
 
 const MAX_ID_LENGTH = 200;
 
@@ -47,7 +47,7 @@ const VALID_SORT_VALUES = new Set<ReviewSortBy>(["newest", "oldest", "most-helpf
  *
  * Returns list of reviews with pagination info
  */
-export async function GET(request: NextRequest) {
+export const GET = withUserId(async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
   const contentType = normalizeText(searchParams.get("contentType") ?? "");
   const contentId = normalizeText(searchParams.get("contentId") ?? "");
@@ -109,7 +109,7 @@ export async function GET(request: NextRequest) {
       },
     }
   );
-}
+});
 
 /**
  * POST /api/reviews
@@ -123,7 +123,7 @@ export async function GET(request: NextRequest) {
  *
  * Returns the created/updated review
  */
-export async function POST(request: NextRequest) {
+export const POST = withUserId(async function POST(request: NextRequest) {
   const clientIp = getTrustedClientIp(request);
   const rateLimit = await reviewRateLimiter.check(clientIp);
   if (!rateLimit.allowed) {
@@ -206,4 +206,4 @@ export async function POST(request: NextRequest) {
   }
 
   return response;
-}
+});

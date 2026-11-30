@@ -8,7 +8,7 @@ import {
 } from "@/lib/moderation/appeal-store";
 import { getModerationAction } from "@/lib/moderation/action-store";
 import { checkContentForSpam } from "@/lib/moderation/spam-check";
-import { getUserIdFromRequest } from "@/lib/user-id";
+import { getUserIdFromRequest, withUserId } from "@/lib/user-id";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const appealRateLimiter = createRateLimiter({
@@ -43,7 +43,7 @@ const MIN_EXPLANATION_LENGTH = 50;
  * - userName: string (optional) - The user's display name
  * - explanation: string - Why the user is appealing (50-2000 chars)
  */
-export async function POST(request: NextRequest) {
+export const POST = withUserId(async function POST(request: NextRequest) {
   const clientIp = getTrustedClientIp(request);
   const rateLimit = await appealRateLimiter.check(clientIp);
   if (!rateLimit.allowed) {
@@ -167,7 +167,7 @@ export async function POST(request: NextRequest) {
     },
     message: "Your appeal has been submitted and will be reviewed.",
   });
-}
+});
 
 /**
  * GET /api/appeals

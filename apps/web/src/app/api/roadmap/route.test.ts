@@ -19,7 +19,8 @@ vi.mock("@/lib/roadmap/roadmap-store", () => ({
   submitFeature: (...args: unknown[]) => mockSubmitFeature(...args),
 }));
 
-vi.mock("@/lib/user-id", () => ({
+vi.mock("@/lib/user-id", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/user-id")>()),
   getOrCreateUserId: () => ({
     userId: "test-user-456",
     cookie: null,

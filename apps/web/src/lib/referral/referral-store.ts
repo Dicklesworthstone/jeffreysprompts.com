@@ -6,10 +6,10 @@ import { createSignedToken, parseSignedToken } from "@/lib/user-id";
  * Manages referral codes and tracking for user growth.
  *
  * Referral codes use a deterministic deploy-stable format so they remain valid
- * across serverless instances and future deployments. Anonymous user cookies
- * now prefer a Vercel project-scoped fallback secret for cross-deploy stability,
- * but referral stats still remain in-memory and are therefore best-effort only
- * until this subsystem gets durable storage.
+ * across serverless instances and future deployments when JFP_USER_ID_SECRET
+ * (or JFP_ANON_ID_SECRET) is kept stable and private. Referral stats still remain
+ * in-memory and are therefore best-effort only until this subsystem gets
+ * durable storage.
  */
 
 export type ReferralStatus = "pending" | "converted" | "rewarded";

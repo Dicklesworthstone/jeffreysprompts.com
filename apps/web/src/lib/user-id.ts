@@ -1,86 +1,50 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "crypto";
-import type { NextRequest } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 
 export const USER_ID_COOKIE_NAME = "jfp_uid";
 const MAX_USER_ID_LENGTH = 200;
 const USER_ID_COOKIE_MAX_AGE = 60 * 60 * 24 * 365; // 1 year
+const MISSING_SECRET_MESSAGE =
+  "Missing JFP_USER_ID_SECRET (or JFP_ANON_ID_SECRET) in production. Configure a stable private signing secret; public deployment metadata cannot authenticate anonymous users.";
 
-let cachedSecret: Buffer | null = null;
+let ephemeralSecret: Buffer | null = null;
 let warnedMissingSecret = false;
+let reportedConfigurationError = false;
 
-function warnMissingSecret(message: string) {
-  if (warnedMissingSecret) return;
-  warnedMissingSecret = true;
-  console.warn(message);
-}
-
-function getVercelProjectFallbackSecret(): Buffer | null {
-  const scopeParts = [
-    process.env.VERCEL_ORG_ID?.trim(),
-    process.env.VERCEL_PROJECT_ID?.trim(),
-    process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim(),
-  ].filter((value): value is string => Boolean(value));
-
-  if (scopeParts.length === 0) {
-    return null;
+export class UserIdConfigurationError extends Error {
+  constructor() {
+    super(MISSING_SECRET_MESSAGE);
+    this.name = "UserIdConfigurationError";
   }
-
-  return Buffer.from(`vercel-project:${scopeParts.join(":")}`, "utf8");
-}
-
-function getVercelDeploymentFallbackSecret(): Buffer | null {
-  const deploymentId = process.env.VERCEL_DEPLOYMENT_ID?.trim();
-  if (!deploymentId) {
-    return null;
-  }
-
-  const scope = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() || "jeffreysprompts";
-  return Buffer.from(`vercel-deployment:${scope}:${deploymentId}`, "utf8");
 }
 
 function getSecret(): Buffer {
-  if (cachedSecret) return cachedSecret;
+  const primarySecret = process.env.JFP_USER_ID_SECRET;
+  const aliasSecret = process.env.JFP_ANON_ID_SECRET;
+  // Preserve the exact bytes of configured keys. Whitespace-only values are
+  // missing configuration, never a predictable signing key.
+  const configuredSecret = primarySecret?.trim() ? primarySecret
+    : aliasSecret?.trim() ? aliasSecret : undefined;
+  if (configuredSecret) return Buffer.from(configuredSecret, "utf8");
 
-  const envSecret =
-    process.env.JFP_USER_ID_SECRET || process.env.JFP_ANON_ID_SECRET;
-
-  if (envSecret) {
-    cachedSecret = Buffer.from(envSecret, "utf8");
-    return cachedSecret;
+  // Hostnames, project IDs and deployment IDs are public identifiers, not
+  // secrets. Never verify or issue ownership cookies using those values.
+  if (process.env.NODE_ENV === "production") {
+    if (!reportedConfigurationError) {
+      reportedConfigurationError = true;
+      console.error(MISSING_SECRET_MESSAGE);
+    }
+    throw new UserIdConfigurationError();
   }
 
-  if (process.env.NODE_ENV === "production") {
-    const vercelProjectFallback = getVercelProjectFallbackSecret();
-    if (vercelProjectFallback) {
-      cachedSecret = vercelProjectFallback;
-      warnMissingSecret(
-        "JFP_USER_ID_SECRET is not set in production. Falling back to a Vercel project-scoped secret so anonymous user IDs stay stable across deploys. Configure JFP_USER_ID_SECRET for stronger tamper resistance."
-      );
-      return cachedSecret;
-    }
-
-    const vercelDeploymentFallback = getVercelDeploymentFallbackSecret();
-    if (vercelDeploymentFallback) {
-      cachedSecret = vercelDeploymentFallback;
-      warnMissingSecret(
-        "JFP_USER_ID_SECRET is not set in production. Falling back to a Vercel deployment-scoped secret; anonymous user IDs may reset on deploy. Configure JFP_USER_ID_SECRET for stable cross-deploy identities."
-      );
-      return cachedSecret;
-    }
-
-    throw new Error(
-      "Missing JFP_USER_ID_SECRET (or JFP_ANON_ID_SECRET) in production. Configure a stable secret to avoid anonymous user identity churn."
+  if (!ephemeralSecret) ephemeralSecret = randomBytes(32);
+  if (!warnedMissingSecret) {
+    warnedMissingSecret = true;
+    console.warn(
+      "JFP_USER_ID_SECRET is not set. Using an ephemeral secret in non-production; anonymous user IDs will reset when the process restarts."
     );
   }
-
-  const fallback = `dev-${process.pid}-${Date.now()}-${randomUUID()}`;
-  cachedSecret = Buffer.from(fallback, "utf8");
-
-  warnMissingSecret(
-    "JFP_USER_ID_SECRET is not set. Falling back to an ephemeral secret in non-production; anonymous user IDs will reset when the process restarts."
-  );
-
-  return cachedSecret;
+  return ephemeralSecret;
 }
 
 function toBase64Url(value: Buffer): string {
@@ -208,5 +172,31 @@ export function getOrCreateUserId(
         maxAge: USER_ID_COOKIE_MAX_AGE,
       },
     },
+  };
+}
+
+/** Fail predictably when production cannot safely authenticate anonymous users. */
+export function withUserId<Args extends unknown[]>(
+  handler: (...args: Args) => Promise<NextResponse>
+): (...args: Args) => Promise<NextResponse> {
+  return async (...args) => {
+    try {
+      return await handler(...args);
+    } catch (error) {
+      if (!(error instanceof UserIdConfigurationError)) throw error;
+      return NextResponse.json(
+        {
+          error: "identity_unavailable",
+          message: "This service is temporarily unavailable. Please try again later.",
+        },
+        {
+          status: 503,
+          headers: {
+            "Cache-Control": "private, no-store, max-age=0",
+            "Retry-After": "60",
+          },
+        }
+      );
+    }
   };
 }

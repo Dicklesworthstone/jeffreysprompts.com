@@ -6,7 +6,7 @@ import {
   getReviewSummary,
   REVIEW_MAX_LENGTH,
 } from "@/lib/reviews/review-store";
-import { getUserIdFromRequest } from "@/lib/user-id";
+import { getUserIdFromRequest, withUserId } from "@/lib/user-id";
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -42,7 +42,7 @@ export async function GET(request: NextRequest, context: RouteParams) {
  *
  * Deletes a review (only by the author)
  */
-export async function DELETE(request: NextRequest, context: RouteParams) {
+export const DELETE = withUserId(async function DELETE(request: NextRequest, context: RouteParams) {
   const { id: reviewId } = await context.params;
   const userId = getUserIdFromRequest(request);
 
@@ -73,7 +73,7 @@ export async function DELETE(request: NextRequest, context: RouteParams) {
       contentId: review.contentId,
     }),
   });
-}
+});
 
 /**
  * PUT /api/reviews/[id]
@@ -84,7 +84,7 @@ export async function DELETE(request: NextRequest, context: RouteParams) {
  * - content?: string (new review text)
  * - rating?: "up" | "down" (new rating)
  */
-export async function PUT(request: NextRequest, context: RouteParams) {
+export const PUT = withUserId(async function PUT(request: NextRequest, context: RouteParams) {
   const { id: reviewId } = await context.params;
   const userId = getUserIdFromRequest(request);
 
@@ -149,4 +149,4 @@ export async function PUT(request: NextRequest, context: RouteParams) {
     review: result.review,
     summary: result.summary,
   });
-}
+});

@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
+import { withUserId } from "@/lib/user-id";
 import { ShareLinkStoreUnavailableError } from "./share-link-store";
 
 /** Access settings can change at any time, including for unprotected links. */
 export function withShareLinkStore<Args extends unknown[]>(
   handler: (...args: Args) => Promise<NextResponse>
 ): (...args: Args) => Promise<NextResponse> {
-  return async (...args) => {
+  return withUserId(async (...args) => {
     let response: NextResponse;
     try {
       response = await handler(...args);
@@ -18,5 +19,5 @@ export function withShareLinkStore<Args extends unknown[]>(
     }
     response.headers.set("Cache-Control", "private, no-store, max-age=0");
     return response;
-  };
+  });
 }

@@ -8,7 +8,7 @@ import {
   submitRating,
 } from "@/lib/ratings/rating-store";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
-import { getOrCreateUserId, getUserIdFromRequest } from "@/lib/user-id";
+import { getOrCreateUserId, getUserIdFromRequest, withUserId } from "@/lib/user-id";
 
 const MAX_ID_LENGTH = 200;
 
@@ -29,7 +29,7 @@ function unavailableResponse() {
   );
 }
 
-export async function GET(request: NextRequest) {
+export const GET = withUserId(async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
   const contentType = normalizeText(searchParams.get("contentType") ?? "");
   const contentId = normalizeText(searchParams.get("contentId") ?? "");
@@ -76,9 +76,9 @@ export async function GET(request: NextRequest) {
       },
     }
   );
-}
+});
 
-export async function POST(request: NextRequest) {
+export const POST = withUserId(async function POST(request: NextRequest) {
   const clientIp = getTrustedClientIp(request);
   const rateLimit = await ratingRateLimiter.check(clientIp);
   if (rateLimit.backendUnavailable) return unavailableResponse();
@@ -147,4 +147,4 @@ export async function POST(request: NextRequest) {
   }
 
   return response;
-}
+});

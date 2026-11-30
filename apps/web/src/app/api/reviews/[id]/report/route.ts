@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { getReviewById, reportReview } from "@/lib/reviews/review-store";
-import { getOrCreateUserId } from "@/lib/user-id";
+import { getOrCreateUserId, withUserId } from "@/lib/user-id";
 import { checkMultipleLimits, createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const reviewReportRateLimiter = createRateLimiter({
@@ -22,7 +22,7 @@ interface RouteParams {
  * Body:
  * - reason?: string (optional reason for reporting)
  */
-export async function POST(request: NextRequest, context: RouteParams) {
+export const POST = withUserId(async function POST(request: NextRequest, context: RouteParams) {
   const { id: reviewId } = await context.params;
 
   if (!reviewId) {
@@ -95,4 +95,4 @@ export async function POST(request: NextRequest, context: RouteParams) {
   }
 
   return response;
-}
+});

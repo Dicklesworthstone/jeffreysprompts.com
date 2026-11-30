@@ -6,7 +6,8 @@ import {
   getReferralUrl,
   REFERRAL_CONSTANTS,
 } from "@/lib/referral/referral-store";
-import { getOrCreateUserId } from "@/lib/user-id";
+import { getOrCreateUserId, withUserId } from "@/lib/user-id";
+import { checkReferralCodeQuota } from "@/lib/referral/referral-rate-limit";
 
 /**
  * GET /api/referral/stats
@@ -25,7 +26,10 @@ import { getOrCreateUserId } from "@/lib/user-id";
  *   referrals?: Referral[];
  * }
  */
-export async function GET(request: NextRequest) {
+export const GET = withUserId(async function GET(request: NextRequest) {
+  const denied = await checkReferralCodeQuota(request);
+  if (denied) return denied;
+
   const { userId, cookie } = getOrCreateUserId(request);
 
   const includeReferrals = request.nextUrl.searchParams.get("includeReferrals") === "true";
@@ -107,4 +111,4 @@ export async function GET(request: NextRequest) {
   }
 
   return res;
-}
+});

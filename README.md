@@ -553,6 +553,22 @@ bun run jfp.ts list
 bun build --compile ./jfp.ts --outfile jfp
 ```
 
+### Production anonymous identity
+
+Set `JFP_USER_ID_SECRET` to a stable, high-entropy private value in the server
+environment before deploying. `JFP_ANON_ID_SECRET` is also accepted as an alias;
+the primary variable takes precedence when both are set. Keep the same value
+across instances and deployments so anonymous ownership cookies and referral
+links remain valid. Never expose this value through a `NEXT_PUBLIC_` variable or
+commit it to the repository.
+
+Production operations that require these signatures return `503` when no private
+secret is configured. Public deployment metadata such as Vercel hostnames and
+project IDs cannot serve as signing keys. Cookies and referral tokens issued by
+older versions using those public fallbacks are intentionally rejected once a
+private secret is configured; those visitors will receive a new anonymous
+identity. Development uses an ephemeral random key if neither variable is set.
+
 ### Quality Gates
 
 ```bash

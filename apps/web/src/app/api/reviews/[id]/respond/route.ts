@@ -6,7 +6,7 @@ import {
   deleteAuthorResponse,
   RESPONSE_MAX_LENGTH,
 } from "@/lib/reviews/review-store";
-import { getUserIdFromRequest } from "@/lib/user-id";
+import { getUserIdFromRequest, withUserId } from "@/lib/user-id";
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -24,7 +24,7 @@ interface RouteParams {
  * The contentId from the review is used to look up the actual content author.
  * For MVP without a user/content ownership system, this is disabled.
  */
-export async function POST(request: NextRequest, context: RouteParams) {
+export const POST = withUserId(async function POST(request: NextRequest, context: RouteParams) {
   const { id: reviewId } = await context.params;
   const userId = getUserIdFromRequest(request);
 
@@ -101,14 +101,14 @@ export async function POST(request: NextRequest, context: RouteParams) {
     review: result.review,
     response: result.response,
   });
-}
+});
 
 /**
  * DELETE /api/reviews/[id]/respond
  *
  * Delete an author response
  */
-export async function DELETE(request: NextRequest, context: RouteParams) {
+export const DELETE = withUserId(async function DELETE(request: NextRequest, context: RouteParams) {
   const { id: reviewId } = await context.params;
   const userId = getUserIdFromRequest(request);
 
@@ -147,4 +147,4 @@ export async function DELETE(request: NextRequest, context: RouteParams) {
   }
 
   return NextResponse.json({ success: true });
-}
+});
