@@ -78,6 +78,33 @@ afterEach(() => {
 });
 
 describe("loadRegistry", () => {
+  it("merges Markdown scratchpad files with cached and local JSON prompts", async () => {
+    const dir = join(getConfigDir(), "local");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(getCachePath(), JSON.stringify({ prompts: [prompts[0]] }));
+    writeFileSync(getMetaPath(), JSON.stringify({ fetchedAt: new Date().toISOString() }));
+    writeFileSync(join(dir, "notes.json"), JSON.stringify([prompts[1]]));
+    const body = "Review the release checklist and flag missing steps.\n";
+    writeFileSync(join(dir, "Release Notes.md"), body);
+    writeFileSync(join(dir, "override.md"), [
+      "---", "id: " + prompts[0].id, 'title: "Review: launch"', "tags:", "  - launch",
+      "variables:", "  - name: PROJECT", "    label: Project", "    type: text", "---",
+      "Review the launch checklist for {{PROJECT}}.", "",
+    ].join("\r\n"));
+    writeFileSync(join(dir, "broken.md"), "---\ntitle: incomplete\n");
+    const registry = await loadRegistry();
+    expect(registry.source).toBe("cache");
+    expect(registry.prompts.find(p => p.id === "release-notes")).toMatchObject({
+      title: "Release Notes", category: "workflow", tags: ["local"], content: body,
+    });
+    expect(registry.prompts.find(p => p.id === prompts[0].id)).toMatchObject({
+      title: "Review: launch", tags: ["launch"], content: "Review the launch checklist for {{PROJECT}}.\n",
+      variables: [{ name: "PROJECT", type: "text", label: "Project" }],
+    });
+    expect(registry.prompts.map(p => p.id)).toContain(prompts[1].id);
+    expect(registry.prompts).toHaveLength(3);
+  });
+
   it("returns cached prompts when cache is fresh", async () => {
     // Create cache directory and files
     const configDir = getConfigDir();

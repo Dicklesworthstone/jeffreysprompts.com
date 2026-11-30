@@ -315,6 +315,30 @@ jfp --version
 jfp --help
 ```
 
+### Local Markdown prompts
+
+With the Bun CLI, save a Markdown file in `~/.config/jfp/local/` to use it with
+`jfp search`, `jfp show`, `jfp render`, and `jfp serve`. The directory follows
+`XDG_CONFIG_HOME` and can also be set with `localPrompts.dir`. The filename
+supplies the default ID and title. For example, `release-review.md` can contain:
+
+```markdown
+---
+title: Release review
+tags: [release, review]
+variables:
+  - name: PROJECT
+    label: Project
+    type: text
+    required: true
+---
+Review the release checklist for {{PROJECT}} and identify any missing steps.
+```
+
+Run `jfp render release-review --PROJECT=Atlas` to fill the template.
+Frontmatter is optional. The body must contain at least 20 characters. A local
+prompt with the same ID as a catalog prompt takes precedence on your machine.
+
 ### Robot Mode
 
 The CLI is designed **agent-first**. When an AI coding agent uses `jfp`:

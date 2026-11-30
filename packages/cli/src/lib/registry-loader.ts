@@ -1,6 +1,6 @@
 // Registry loader with stale-while-revalidate pattern
 
-import { existsSync, readFileSync, readdirSync } from "fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "fs";
 import { join } from "path";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import type { Bundle } from "@jeffreysprompts/core/prompts/bundles";
@@ -107,29 +107,69 @@ function isCacheFresh(meta: RegistryMeta | null, cacheTtlSeconds: number): boole
   return Date.now() - fetchedAt < cacheTtlSeconds * 1000;
 }
 
+function readMarkdownPrompt(path: string, filename: string): unknown {
+  const source = readFileSync(path, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  let body = source;
+  let metadata: Record<string, unknown> = {};
+  if (/^---[ \t]*\n/.test(source)) {
+    const header = /^---[ \t]*\n([\s\S]*?)^---[ \t]*(?:\n|$)/m.exec(source);
+    if (!header) throw new Error("Unclosed YAML frontmatter");
+    const parsed: unknown = Bun.YAML.parse(header[1]);
+    if (parsed !== null && (typeof parsed !== "object" || Array.isArray(parsed))) {
+      throw new Error("Expected a YAML mapping");
+    }
+    metadata = (parsed ?? {}) as Record<string, unknown>;
+    body = source.slice(header[0].length);
+  }
+  const stem = filename.slice(0, -3);
+  const title = metadata.title ?? stem.replace(/[-_]+/g, " ");
+  return {
+    id: stem.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+    title,
+    description: title,
+    category: "workflow",
+    tags: ["local"],
+    author: "Local",
+    version: "1.0.0",
+    created: statSync(path).mtime.toISOString().slice(0, 10),
+    ...metadata,
+    content: body,
+  };
+}
+
 function loadLocalPrompts(dir: string): Prompt[] {
   if (!existsSync(dir)) return [];
   const prompts: Prompt[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    console.warn(chalk.yellow("Warning: Cannot read local prompt directory: " + dir));
+    return [];
+  }
+  for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+    if (!entry.isFile() || !/\.(?:md|json)$/i.test(entry.name)) continue;
     const path = join(dir, entry.name);
-    const parsed = readJsonFile<unknown>(path);
-    if (!parsed) continue;
+    let parsed: unknown;
+    try {
+      parsed = entry.name.toLowerCase().endsWith(".md")
+        ? readMarkdownPrompt(path, entry.name)
+        : JSON.parse(readFileSync(path, "utf8"));
+    } catch (error) {
+      console.warn(chalk.yellow("Warning: Invalid local prompt in " + entry.name + ":"), (error as Error).message);
+      continue;
+    }
 
     const items = Array.isArray(parsed) ? parsed : [parsed];
     for (const item of items) {
       const result = PromptSchema.safeParse(item);
       if (result.success) {
         prompts.push(result.data as Prompt);
-      } else {
-        // Warn about invalid local prompts but don't crash
-        // Only warn if it looks somewhat like a prompt (has id/title) to avoid noise
-        if (item && typeof item === "object" && "id" in item) {
-          console.warn(
-            chalk.yellow(`Warning: Invalid local prompt in ${entry.name}:`),
-            result.error.issues[0]?.message
-          );
-        }
+      } else if (item && typeof item === "object" && "id" in item) {
+        console.warn(
+          chalk.yellow("Warning: Invalid local prompt in " + entry.name + ":"),
+          result.error.issues[0]?.message
+        );
       }
     }
   }
