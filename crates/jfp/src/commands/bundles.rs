@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use serde::Serialize;
 
-use crate::registry::bundled_prompts;
+use crate::registry::{CatalogBundle, bundled_bundles, bundled_prompts};
 
 #[derive(Serialize)]
 struct BundlesOutput {
@@ -41,34 +41,6 @@ struct BundlePrompt {
     title: String,
 }
 
-struct BundleDefinition {
-    id: &'static str,
-    title: &'static str,
-    description: &'static str,
-    prompt_ids: &'static [&'static str],
-}
-
-const BUNDLE_DEFINITIONS: &[BundleDefinition] = &[
-    BundleDefinition {
-        id: "getting-started",
-        title: "Getting Started",
-        description: "Essential prompts for new users",
-        prompt_ids: &["code-review", "debug", "explain-code"],
-    },
-    BundleDefinition {
-        id: "quality-essentials",
-        title: "Quality Essentials",
-        description: "Core prompts for code quality and refactoring",
-        prompt_ids: &["write-tests", "refactor", "optimize"],
-    },
-    BundleDefinition {
-        id: "docs-and-design",
-        title: "Docs & Design",
-        description: "Prompts for documentation and API design",
-        prompt_ids: &["documentation", "api-design", "explain-code"],
-    },
-];
-
 fn prompt_title_map() -> HashMap<String, String> {
     bundled_prompts()
         .into_iter()
@@ -77,33 +49,33 @@ fn prompt_title_map() -> HashMap<String, String> {
 }
 
 fn build_bundle_summary(
-    bundle: &BundleDefinition,
+    bundle: &CatalogBundle,
     titles_by_id: &HashMap<String, String>,
 ) -> BundleSummary {
     let prompt_count = bundle
         .prompt_ids
         .iter()
-        .filter(|id| titles_by_id.contains_key(**id))
+        .filter(|id| titles_by_id.contains_key(*id))
         .count();
 
     BundleSummary {
         id: bundle.id.to_string(),
         title: bundle.title.to_string(),
-        description: Some(bundle.description.to_string()),
+        description: bundle.description.clone(),
         prompt_count,
     }
 }
 
 fn build_bundle_output(
-    bundle: &BundleDefinition,
+    bundle: &CatalogBundle,
     titles_by_id: &HashMap<String, String>,
 ) -> BundleOutput {
     let prompts = bundle
         .prompt_ids
         .iter()
         .filter_map(|prompt_id| {
-            titles_by_id.get(*prompt_id).map(|title| BundlePrompt {
-                id: (*prompt_id).to_string(),
+            titles_by_id.get(prompt_id).map(|title| BundlePrompt {
+                id: prompt_id.clone(),
                 title: title.clone(),
             })
         })
@@ -112,7 +84,7 @@ fn build_bundle_output(
     BundleOutput {
         id: bundle.id.to_string(),
         title: bundle.title.to_string(),
-        description: Some(bundle.description.to_string()),
+        description: bundle.description.clone(),
         prompts,
     }
 }
@@ -120,7 +92,7 @@ fn build_bundle_output(
 /// List all available bundles
 pub fn list_bundles(use_json: bool) -> ExitCode {
     let titles_by_id = prompt_title_map();
-    let bundles: Vec<BundleSummary> = BUNDLE_DEFINITIONS
+    let bundles: Vec<BundleSummary> = bundled_bundles()
         .iter()
         .map(|bundle| build_bundle_summary(bundle, &titles_by_id))
         .collect();
@@ -160,9 +132,9 @@ pub fn list_bundles(use_json: bool) -> ExitCode {
 /// Show details for a specific bundle
 pub fn show_bundle(id: &str, use_json: bool) -> ExitCode {
     let titles_by_id = prompt_title_map();
-    let Some(bundle) = BUNDLE_DEFINITIONS.iter().find(|bundle| bundle.id == id) else {
+    let Some(bundle) = bundled_bundles().iter().find(|bundle| bundle.id == id) else {
         if use_json {
-            println!(r#"{{"error": "not_found", "id": "{}"}}"#, id);
+            println!("{}", serde_json::json!({ "error": "not_found", "id": id }));
         } else {
             eprintln!("Bundle '{}' not found.", id);
             eprintln!("\nUse 'jfp bundles' to list available bundles");
@@ -204,9 +176,9 @@ mod tests {
     #[test]
     fn bundle_ids_are_unique() {
         let mut seen = HashSet::new();
-        for bundle in BUNDLE_DEFINITIONS {
+        for bundle in bundled_bundles() {
             assert!(
-                seen.insert(bundle.id),
+                seen.insert(&bundle.id),
                 "duplicate bundle id found: {}",
                 bundle.id
             );
@@ -216,10 +188,10 @@ mod tests {
     #[test]
     fn bundle_prompt_ids_exist_in_embedded_prompts() {
         let titles_by_id = prompt_title_map();
-        for bundle in BUNDLE_DEFINITIONS {
-            for prompt_id in bundle.prompt_ids {
+        for bundle in bundled_bundles() {
+            for prompt_id in &bundle.prompt_ids {
                 assert!(
-                    titles_by_id.contains_key(*prompt_id),
+                    titles_by_id.contains_key(prompt_id),
                     "bundle '{}' references missing prompt id '{}'",
                     bundle.id,
                     prompt_id
@@ -231,11 +203,15 @@ mod tests {
     #[test]
     fn bundle_output_prompt_count_matches_definition() {
         let titles_by_id = prompt_title_map();
-        let bundle = BUNDLE_DEFINITIONS
+        let bundle = bundled_bundles()
             .iter()
             .find(|bundle| bundle.id == "getting-started")
             .expect("missing getting-started bundle");
         let output = build_bundle_output(bundle, &titles_by_id);
-        assert_eq!(output.prompts.len(), bundle.prompt_ids.len());
+        assert_eq!(
+            output.prompts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            bundle.prompt_ids.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        assert_eq!(output.prompts.first().unwrap().id, "idea-wizard");
     }
 }
