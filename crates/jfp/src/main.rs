@@ -357,11 +357,26 @@ fn normalize_template_args(args: impl IntoIterator<Item = std::ffi::OsString>) -
 fn main() -> ExitCode {
     let cli = Cli::parse_from(normalize_template_args(std::env::args_os()));
 
-    // Handle no-color globally (treat NO_COLOR/JFP_NO_COLOR as presence-based toggles).
-    let no_color = resolve_no_color(cli.no_color);
-
-    // Determine if JSON output should be used
-    let use_json = cli.json || !std::io::stdout().is_terminal();
+    let default_json = cli.json || !std::io::stdout().is_terminal();
+    // Config path/reset must remain usable with a malformed file. Protocol
+    // serving and completion output have their own fixed output contracts.
+    let settings = match &cli.command {
+        Some(Commands::Config { .. } | Commands::Serve { .. } | Commands::Completion { .. }) => None,
+        _ => match config::load() {
+            Ok(settings) => Some(settings),
+            Err(error) => {
+                if default_json {
+                    println!("{}", serde_json::json!({"error": "config_error", "message": error.to_string()}));
+                } else {
+                    eprintln!("Configuration error: {error}");
+                }
+                return ExitCode::FAILURE;
+            }
+        },
+    };
+    let no_color = resolve_no_color(cli.no_color)
+        || settings.as_ref().is_some_and(|settings| !settings.output.color);
+    let use_json = default_json || settings.as_ref().is_some_and(|settings| settings.output.json);
 
     // If no command, show help
     let Some(command) = cli.command else {

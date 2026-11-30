@@ -10,9 +10,9 @@ use crate::types::{RegistryPayload, RegistryResponse};
 
 pub const DEFAULT_REGISTRY_URL: &str = "https://jeffreysprompts.com/api/prompts";
 
-pub fn fetch_registry(url: &str, etag: Option<&str>) -> Result<RegistryResponse> {
+pub fn fetch_registry(url: &str, etag: Option<&str>, timeout_ms: u64) -> Result<RegistryResponse> {
     let client = Client::builder()
-        .timeout(Duration::from_secs(2))
+        .timeout(Duration::from_millis(timeout_ms))
         .build()
         .context("Failed to build registry HTTP client")?;
     let mut request = client.get(url)

@@ -456,7 +456,30 @@ The web app prebuild step validates prompt data and generates `registry.json` / 
 
 In the Bun CLI, `jfp config set registry.verifyIntegrity true` enables SHA-256 verification of full registry downloads. Run `jfp refresh` to fetch a verified snapshot. For a mirror, configure `registry.remote` and `registry.manifestUrl` together. A failed check preserves the previous verified cache, with the bundled catalog available on a first run. Verification defaults to off for compatibility with feeds that publish no manifest.
 
-The Rust CLI ships an offline catalog. Its `jfp refresh` command installs public prompts and ordered bundle memberships together in SQLite, preserving saved prompts and local overrides. Run `jfp bundles` or `jfp bundle <id>` to see the installed groups. Set `JFP_REGISTRY_URL` to refresh from a compatible mirror.
+The Rust CLI ships an offline catalog. Its `jfp refresh` command installs public prompts and ordered bundle memberships together in SQLite, preserving saved prompts and local overrides. Run `jfp bundles` or `jfp bundle <id>` to see the installed groups.
+
+Native CLI settings live in `config.toml`, separate from the Bun CLI's `config.json`.
+Use `jfp config path` to locate the file. The native CLI honors `XDG_CONFIG_HOME`,
+then `JFP_HOME/.config`, then the user's `.config` directory. Configuration reads
+include defaults; writes validate types and update the file atomically under a
+lock so concurrent commands retain each other's changes.
+
+```bash
+jfp config set registry.url https://example.com/api/prompts
+jfp config set registry.timeoutMs 5000
+jfp config set registry.cacheTtl 3600
+jfp refresh
+jfp status
+```
+
+`registry.url` and `registry.remote` select the same endpoint. The refresh timeout
+covers the complete response, and `status` uses the configured cache lifetime in
+seconds. `JFP_REGISTRY_URL` and `JFP_CACHE_TTL` override these settings for the
+current process without being saved by unrelated configuration edits. Native
+`output.json` and `output.color` settings control ordinary command output;
+explicit document streams and MCP retain their own output contracts. A malformed
+configuration returns an error instead of silently selecting another registry;
+`jfp config path` and `jfp config reset` remain available for recovery.
 
 The native Rust binary also supports `jfp serve` over MCP stdio. It exposes the
 installed SQLite catalog through native prompt pickers, `prompt://<id>` resources,

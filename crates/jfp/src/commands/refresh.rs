@@ -6,7 +6,8 @@ use anyhow::Result;
 use chrono::Utc;
 use serde::Serialize;
 
-use crate::registry::{DEFAULT_REGISTRY_URL, fetch_registry};
+use crate::config::RegistryConfig;
+use crate::registry::fetch_registry;
 use crate::types::RegistryResponse;
 use crate::storage::Database;
 
@@ -17,10 +18,10 @@ struct RefreshOutput {
     source: &'static str,
 }
 
-fn refresh(db: &mut Database, url: &str) -> Result<RefreshOutput> {
+fn refresh(db: &mut Database, settings: &RegistryConfig) -> Result<RefreshOutput> {
     // A URL with credentials or query parameters can still serve a snapshot,
     // but keep that URL out of on-disk metadata and re-fetch it unconditionally.
-    let endpoint = reqwest::Url::parse(url)?;
+    let endpoint = reqwest::Url::parse(&settings.remote)?;
     let source_key = if endpoint.username().is_empty() && endpoint.password().is_none()
         && endpoint.query().is_none() && endpoint.fragment().is_none() {
         endpoint.as_str()
@@ -28,7 +29,7 @@ fn refresh(db: &mut Database, url: &str) -> Result<RefreshOutput> {
         ""
     };
     let state = db.registry_state(source_key)?;
-    let response = fetch_registry(endpoint.as_str(), state.etag.as_deref())?;
+    let response = fetch_registry(endpoint.as_str(), state.etag.as_deref(), settings.timeout_ms)?;
     let source = match &response {
         RegistryResponse::NotModified => "cache",
         RegistryResponse::Snapshot { .. } => "remote",
@@ -54,13 +55,16 @@ fn report_error(code: &str, message: &str, use_json: bool) -> ExitCode {
 }
 
 pub fn run(use_json: bool) -> ExitCode {
+    let settings = match crate::config::load() {
+        Ok(settings) => settings,
+        Err(error) => return report_error("config_error", &error.to_string(), use_json),
+    };
     let mut db = match Database::open() {
         Ok(db) => db,
         Err(error) => return report_error("database_error", &error.to_string(), use_json),
     };
 
-    let url = std::env::var("JFP_REGISTRY_URL").unwrap_or_else(|_| DEFAULT_REGISTRY_URL.to_owned());
-    let result = refresh(&mut db, &url);
+    let result = refresh(&mut db, &settings.registry);
     let output = match result {
         Ok(output) => output,
         Err(error) => return report_error("refresh_failed", &error.to_string(), use_json),
@@ -84,6 +88,7 @@ pub fn run(use_json: bool) -> ExitCode {
 mod tests {
     use super::*;
     use crate::types::Prompt;
+    use crate::registry::DEFAULT_REGISTRY_URL;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::thread;
@@ -109,19 +114,20 @@ mod tests {
             requests
         });
 
+        let settings = RegistryConfig { remote: url, ..RegistryConfig::default() };
         let mut db = Database::in_memory()?;
         db.upsert_prompt(&Prompt::new("retired", "Retired", "retiredword"))?;
-        assert_eq!(refresh(&mut db, &url)?.source, "remote");
+        assert_eq!(refresh(&mut db, &settings)?.source, "remote");
         let (bundles, titles) = db.catalog_bundles()?;
         assert_eq!(bundles[0].id, "release");
         assert_eq!(titles[&bundles[0].prompt_ids[0]], "New");
         assert!(db.search("retiredword", 10)?.is_empty());
         let version = db.get_meta("data_version")?;
-        assert_eq!(refresh(&mut db, &url)?.source, "cache");
+        assert_eq!(refresh(&mut db, &settings)?.source, "cache");
         assert_eq!(db.get_meta("data_version")?, version);
         let last_sync = db.get_meta("last_sync")?;
-        assert!(refresh(&mut db, &url).is_err());
-        assert!(refresh(&mut db, &url).is_err());
+        assert!(refresh(&mut db, &settings).is_err());
+        assert!(refresh(&mut db, &settings).is_err());
         assert_eq!(db.get_meta("last_sync")?, last_sync);
         assert_eq!(db.search("newword", 10)?.len(), 1);
         assert_eq!(server.join().unwrap(), [false, true, true, true]);

@@ -35,6 +35,17 @@ struct CacheStatus {
 }
 
 pub fn run(use_json: bool) -> ExitCode {
+    let settings = match crate::config::load() {
+        Ok(settings) => settings,
+        Err(error) => {
+            if use_json {
+                println!("{}", serde_json::json!({"error": "config_error", "message": error.to_string()}));
+            } else {
+                eprintln!("Configuration error: {error}");
+            }
+            return ExitCode::FAILURE;
+        }
+    };
     // Get database status
     let db_path = crate::storage::db_path();
     let db_exists = db_path.exists();
@@ -53,12 +64,12 @@ pub fn run(use_json: bool) -> ExitCode {
         (0, None, None)
     };
 
-    // Determine cache staleness (> 1 hour old or no sync)
+    // Use the same effective TTL shown by config get, including environment overrides.
     let stale = match &last_sync {
         Some(ts) => {
             if let Ok(dt) = ts.parse::<DateTime<Utc>>() {
                 let age = Utc::now().signed_duration_since(dt);
-                age.num_hours() >= 1
+                age.num_seconds() >= settings.registry.cache_ttl as i64
             } else {
                 true
             }
