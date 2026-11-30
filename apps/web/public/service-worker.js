@@ -9,6 +9,7 @@ const STATIC_PRECACHE = [
   "/icons/icon-192x192.svg",
   "/icons/icon-512x512.svg",
 ];
+const OFFLINE_CATALOG_URL = "/offline.html";
 const NETWORK_TIMEOUT_MS = 5000;
 
 let cachedSnapshotPromise;
@@ -47,7 +48,8 @@ function publicPath(pathname) {
 function isPublicPage(url) {
   if (url.origin !== self.location.origin) return false;
   const path = publicPath(url.pathname);
-  return path === "/"
+  return url.pathname === OFFLINE_CATALOG_URL
+    || path === "/"
     || path === "/contribute"
     || /^\/(?:prompts|bundles|workflows)(?:\/[^/]+)?\/?$/.test(path);
 }
@@ -226,7 +228,17 @@ async function promptApiResponse(request) {
   }
 }
 
+// The reader is a single public document, so a first offline visit to a prompt
+// needs neither a previously visited detail page nor a lazy-loaded Next chunk.
+async function precacheCatalogReader() {
+  const response = await fetchWithTimeout(OFFLINE_CATALOG_URL, { cache: "reload", credentials: "omit" });
+  if (response.url && response.url !== new URL(OFFLINE_CATALOG_URL, self.location.origin).href) return;
+  if (!response.headers.get("Content-Type")?.includes("text/html")) return;
+  await cachePublicResponse(OFFLINE_CATALOG_URL, response);
+}
+
 async function publicNavigation(request, url) {
+  let serverFailure;
   try {
     const response = await fetchWithTimeout(request);
     if (response.status < 500) {
@@ -234,15 +246,22 @@ async function publicNavigation(request, url) {
         !response.url || isPublicPage(new URL(response.url)) ? response : null);
       return response;
     }
-    const cached = await matchPublicResponse(request);
-    return cached || response;
-  } catch {
-    const locale = url.pathname.match(/^\/(en|es|fr|de|ja|zh)(?=\/|$)/)?.[1];
-    return await matchPublicResponse(request)
-      || (locale && await matchPublicResponse(`/${locale}`))
-      || await matchPublicResponse("/")
-      || offlineResponse();
+    serverFailure = response;
+  } catch { /* Try the saved page and catalog below. */ }
+
+  const cached = await matchPublicResponse(request);
+  if (cached) return cached;
+  if (url.pathname === OFFLINE_CATALOG_URL) return serverFailure || offlineResponse();
+  const path = publicPath(url.pathname);
+  if (path === "/" || /^\/prompts(?:\/[^/]+)?\/?$/.test(path)) {
+    const reader = await matchPublicResponse(OFFLINE_CATALOG_URL);
+    if (reader) return reader;
   }
+  if (serverFailure) return serverFailure;
+  const locale = url.pathname.match(/^\/(en|es|fr|de|ja|zh)(?=\/|$)/)?.[1];
+  return (locale && await matchPublicResponse(`/${locale}`))
+    || await matchPublicResponse("/")
+    || offlineResponse();
 }
 
 // ---------------------------------------------------------------------------
@@ -250,7 +269,7 @@ async function publicNavigation(request, url) {
 // ---------------------------------------------------------------------------
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(Promise.allSettled([refreshRegistry(), precacheShell()]));
+  event.waitUntil(Promise.allSettled([refreshRegistry(), precacheShell(), precacheCatalogReader()]));
   // Existing pages activate an update only when the user chooses Reload.
 });
 

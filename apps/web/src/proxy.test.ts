@@ -7,7 +7,7 @@ import { config } from "./proxy";
 vi.mock("next-intl/middleware", () => ({ default: () => () => undefined }));
 
 describe("locale proxy routing", () => {
-  it.each(["/service-worker.js", "/sw.js", "/registry.json", "/registry.manifest.json"])(
+  it.each(["/offline.html", "/service-worker.js", "/sw.js", "/registry.json", "/registry.manifest.json"])(
     "serves %s directly even with a non-default locale cookie", (url) => {
       expect(unstable_doesMiddlewareMatch({ config, url, cookies: { NEXT_LOCALE: "fr" } })).toBe(false);
     }

@@ -95,7 +95,8 @@ export function OfflineBanner({ className, isOffline, isRegistered, hasUpdate }:
 
             {/* Message */}
             <p className="flex-1 text-sm text-amber-800 dark:text-amber-200">
-              Showing cached prompts. Some features may be limited offline.
+              You’re offline.{" "}
+              <a href="/offline.html" className="font-medium underline underline-offset-2">Browse cached prompts</a>
             </p>
 
             {/* Dismiss button */}

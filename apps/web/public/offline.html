@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Offline prompt catalog · Jeffrey’s Prompts</title>
+  <style>
+    :root { color-scheme: light dark; font: 100%/1.55 system-ui, sans-serif; }
+    body { max-width: 48rem; margin: auto; padding: 1.5rem; }
+    h1 { line-height: 1.2; }
+    input, button { font: inherit; padding: .6rem .85rem; }
+    input { display: block; width: 100%; box-sizing: border-box; }
+    li { margin: 1rem 0; }
+    li p { margin: .25rem 0; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem; border: 1px solid GrayText; border-radius: .4rem; }
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 3px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Offline prompt catalog</h1>
+    <p id="status" role="status">Loading saved prompts…</p>
+    <section id="browse" hidden aria-label="Browse saved prompts">
+      <label for="search">Search saved prompts</label>
+      <input id="search" type="search" autocomplete="off">
+      <ul id="results"></ul>
+    </section>
+    <section id="detail" hidden aria-labelledby="prompt-title">
+      <a href="#browse">Browse all saved prompts</a>
+      <h2 id="prompt-title" tabindex="-1"></h2>
+      <p id="description"></p>
+      <pre><code id="content"></code></pre>
+      <button id="copy" type="button">Copy prompt</button>
+      <span id="copied" role="status"></span>
+    </section>
+    <noscript>Enable JavaScript to read the saved catalog.</noscript>
+  </main>
+  <script>
+    (() => {
+      const get = (id) => document.getElementById(id);
+      let prompts = [];
+      let activePrompt;
+
+      function renderList() {
+        const terms = get("search").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const results = document.createDocumentFragment();
+        let count = 0;
+        for (const prompt of prompts) {
+          const text = [prompt.id, prompt.title, prompt.description, prompt.category, ...(Array.isArray(prompt.tags) ? prompt.tags : []), prompt.content].join(" ").toLowerCase();
+          if (!terms.every((term) => text.includes(term))) continue;
+          count++;
+          const item = document.createElement("li");
+          const link = document.createElement("a");
+          link.href = "#prompt=" + encodeURIComponent(prompt.id);
+          link.textContent = prompt.title || prompt.id;
+          item.append(link);
+          if (prompt.description) {
+            const description = document.createElement("p");
+            description.textContent = prompt.description;
+            item.append(description);
+          }
+          results.append(item);
+        }
+        get("results").replaceChildren(results);
+        get("status").textContent = count === 1 ? "1 saved prompt" : count + " saved prompts";
+      }
+
+      function readRoute() {
+        const detailPath = location.pathname.match(/\/prompts\/([^/]+)\/?$/);
+        if (location.hash === "#browse") return null;
+        if (location.hash.startsWith("#prompt=")) return new URLSearchParams(location.hash.slice(1)).get("prompt");
+        return detailPath ? decodeURIComponent(detailPath[1]) : null;
+      }
+
+      function render() {
+        let id;
+        try { id = readRoute(); } catch { id = ""; }
+        activePrompt = prompts.find((prompt) => prompt.id === id);
+        get("copied").textContent = "";
+        get("browse").hidden = Boolean(activePrompt);
+        get("detail").hidden = !activePrompt;
+        if (!activePrompt) {
+          renderList();
+          if (id !== null) get("status").textContent = "This prompt is unavailable in the saved catalog.";
+          return;
+        }
+        get("status").textContent = "Saved prompt";
+        get("prompt-title").textContent = activePrompt.title || activePrompt.id;
+        get("description").textContent = activePrompt.description || "";
+        get("content").textContent = activePrompt.content;
+        get("prompt-title").focus();
+      }
+
+      get("copy").addEventListener("click", async () => {
+        const prompt = activePrompt;
+        if (!prompt) return;
+        try {
+          await navigator.clipboard.writeText(prompt.content);
+          if (activePrompt === prompt) get("copied").textContent = "Copied";
+        } catch {
+          if (activePrompt !== prompt) return;
+          window.getSelection()?.selectAllChildren(get("content"));
+          get("copied").textContent = "Use your device’s Copy action to copy the selected text.";
+        }
+      });
+
+      get("search").value = new URLSearchParams(location.search).get("q") || "";
+      get("search").addEventListener("input", renderList);
+      fetch("/registry.json")
+        .then((response) => {
+          if (!response.ok) throw new Error("registry unavailable");
+          return response.json();
+        })
+        .then((registry) => {
+          if (!Array.isArray(registry.prompts)) throw new Error("invalid registry");
+          prompts = registry.prompts;
+          window.addEventListener("hashchange", render);
+          render();
+        })
+        .catch(() => {
+          get("status").textContent = "No saved catalog is available. Reconnect and open Jeffrey’s Prompts to save it on this device.";
+        });
+    })();
+  </script>
+</body>
+</html>
