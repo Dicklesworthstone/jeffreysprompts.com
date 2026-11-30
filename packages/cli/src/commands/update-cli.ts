@@ -1,6 +1,8 @@
 import chalk from "chalk";
 import { version } from "../../package.json";
-import { chmodSync, createWriteStream, existsSync, readFileSync, renameSync, unlinkSync } from "fs";
+import { chmodSync, constants, copyFileSync, createWriteStream, existsSync, linkSync, renameSync, unlinkSync } from "node:fs";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { createHash, randomBytes } from "crypto";
 import { spawn } from "child_process";
 import { loadConfig, saveConfig } from "../lib/config";
@@ -28,30 +30,10 @@ const RELEASE_API = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}
 const NETWORK_TIMEOUT_MS = 30_000;
 
 async function fetchWithTimeout(url: string, options: RequestInit = {}, timeoutMs = NETWORK_TIMEOUT_MS): Promise<Response> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-  const onAbort = () => controller.abort();
-  const upstreamSignal = options.signal ?? undefined;
-
-  if (upstreamSignal) {
-    if (upstreamSignal.aborted) {
-      controller.abort();
-    } else {
-      upstreamSignal.addEventListener("abort", onAbort, { once: true });
-    }
-  }
-
-  try {
-    return await fetch(url, {
-      ...options,
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timeoutId);
-    if (upstreamSignal) {
-      upstreamSignal.removeEventListener("abort", onAbort);
-    }
-  }
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+  // The response body shares the deadline, including reads after headers arrive.
+  return fetch(url, { ...options, signal });
 }
 
 interface UpdateCliOptions {
@@ -86,13 +68,10 @@ function getBinaryName(): string {
   const platform = process.platform;
   const arch = process.arch;
 
-  if (platform === "darwin") {
-    return arch === "arm64" ? "jfp-darwin-arm64" : "jfp-darwin-x64";
-  } else if (platform === "linux") {
-    return arch === "arm64" ? "jfp-linux-arm64" : "jfp-linux-x64";
-  } else if (platform === "win32") {
-    return "jfp-windows-x64.exe";
+  if ((platform === "darwin" || platform === "linux") && (arch === "arm64" || arch === "x64")) {
+    return `jfp-${platform}-${arch}`;
   }
+  if (platform === "win32" && arch === "x64") return "jfp-windows-x64.exe";
 
   throw new Error(`Unsupported platform: ${platform}-${arch}`);
 }
@@ -118,62 +97,47 @@ async function fetchLatestRelease(): Promise<GithubRelease> {
   return (await response.json()) as GithubRelease;
 }
 
-async function downloadFile(url: string, destPath: string, expectedSize?: number): Promise<void> {
+async function downloadFile(url: string, destPath: string, expectedSize: number, jsonOutput: boolean): Promise<string> {
+  if (!Number.isSafeInteger(expectedSize) || expectedSize <= 0) {
+    throw new Error("The release has no valid binary size.");
+  }
   const response = await fetchWithTimeout(url, {
     headers: { "User-Agent": `jfp-cli/${version}` },
-  });
-
-  if (!response.ok) {
+  }, 10 * 60_000);
+  if (!response.ok || !response.body) {
     throw new Error(`Download failed: ${response.status} ${response.statusText}`);
   }
 
-  const totalSize = expectedSize || parseInt(response.headers.get("content-length") || "0", 10);
-  let downloadedSize = 0;
-  const startTime = Date.now();
-
-  const body = response.body;
-  if (!body) throw new Error("No response body");
-
-  const reader = body.getReader();
-  // Create with secure permissions (rwx------)
-  const fileStream = createWriteStream(destPath, { mode: 0o700 });
-  const showProgress = process.stdout.isTTY && totalSize > 0;
-  let lastProgressUpdate = 0;
-
+  const hash = createHash("sha256");
+  const showProgress = !jsonOutput && process.stderr.isTTY;
+  let downloaded = 0;
+  let lastUpdate = 0;
+  const meter = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      downloaded += chunk.length;
+      if (downloaded > expectedSize) {
+        callback(new Error("Downloaded binary exceeds the published size."));
+        return;
+      }
+      hash.update(chunk);
+      if (showProgress && Date.now() - lastUpdate > 150) {
+        process.stderr.write(`\rDownloading: ${Math.floor(100 * downloaded / expectedSize)}%`);
+        lastUpdate = Date.now();
+      }
+      callback(null, chunk);
+    },
+  });
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      downloadedSize += value.length;
-      if (!fileStream.write(value)) {
-        await new Promise<void>((resolve) => fileStream.once("drain", () => resolve()));
-      }
-
-      if (showProgress && Date.now() - lastProgressUpdate > 100) {
-        const percent = Math.round((downloadedSize / totalSize) * 100);
-        const elapsed = (Date.now() - startTime) / 1000;
-        const speed = downloadedSize / elapsed / 1024;
-        process.stdout.write(`\r${chalk.dim("Downloading:")} ${percent}% (${speed.toFixed(1)} KB/s)  `);
-        lastProgressUpdate = Date.now();
-      }
-    }
-
-    if (showProgress) {
-      process.stdout.write("\r" + " ".repeat(50) + "\r");
-    }
+    await pipeline(
+      Readable.from(response.body),
+      meter,
+      createWriteStream(destPath, { flags: "wx", mode: 0o700 }),
+    );
   } finally {
-    fileStream.end();
-    await new Promise<void>((resolve, reject) => {
-      fileStream.on("finish", resolve);
-      fileStream.on("error", reject);
-    });
+    if (showProgress) process.stderr.write("\n");
   }
-}
-
-function computeSha256(path: string): string {
-  const data = readFileSync(path);
-  return createHash("sha256").update(data).digest("hex");
+  if (downloaded !== expectedSize) throw new Error("Downloaded binary is incomplete.");
+  return hash.digest("hex");
 }
 
 async function fetchChecksumForAsset(
@@ -243,33 +207,28 @@ function getCurrentBinaryPath(): string {
   return execPath;
 }
 
-async function verifyBinary(path: string): Promise<boolean> {
+async function verifyBinary(path: string, expectedVersion: string): Promise<boolean> {
   return new Promise((resolve) => {
     const child = spawn(path, ["--version"], {
-      stdio: "pipe",
+      stdio: ["ignore", "pipe", "ignore"],
     });
 
     let timedOut = false;
     const timeout = setTimeout(() => {
       timedOut = true;
-      child.kill();
+      child.kill("SIGKILL");
     }, 5000);
 
     let output = "";
     child.stdout?.on("data", (data) => {
-      output += data.toString();
+      if (output.length < 1024) output += data.toString().slice(0, 1024 - output.length);
     });
 
     child.on("close", (code) => {
       clearTimeout(timeout);
-      const trimmed = output.trim();
-      const hasSemver = /\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\b/.test(trimmed);
-      resolve(
-        !timedOut &&
-          code === 0 &&
-          trimmed.length > 0 &&
-          (hasSemver || trimmed.toLowerCase().includes("jfp"))
-      );
+      const versionField = output.trim().split(/\s+/)[0];
+      resolve(!timedOut && code === 0 &&
+        (versionField === expectedVersion || versionField === `jfp/${expectedVersion}`));
     });
 
     child.on("error", () => {
@@ -279,53 +238,36 @@ async function verifyBinary(path: string): Promise<boolean> {
   });
 }
 
-async function replaceBinary(
-  currentPath: string,
-  newPath: string
-): Promise<{ success: boolean; error?: string }> {
+function replaceBinary(currentPath: string, newPath: string): void {
   const backupPath = `${currentPath}.bak`;
-
-  try {
-    if (existsSync(backupPath)) {
-      try {
-        renameSync(backupPath, `${backupPath}.prev-${Date.now()}`);
-      } catch {
-        // best effort
-      }
-    }
-
-    if (existsSync(currentPath)) {
-      renameSync(currentPath, backupPath);
-    }
-
-    renameSync(newPath, currentPath);
-
-    if (process.platform !== "win32") {
-      chmodSync(currentPath, 0o755);
-    }
-
-    const works = await verifyBinary(currentPath);
-    if (!works) {
-      if (existsSync(backupPath)) {
-        renameSync(backupPath, currentPath);
-      }
-      return { success: false, error: "New binary failed verification, rolled back" };
-    }
-
-    return { success: true };
-  } catch (err) {
+  // Windows requires moving the running image before replacing it.
+  if (process.platform === "win32") {
+    if (existsSync(backupPath)) renameSync(backupPath, `${backupPath}.prev-${Date.now()}`);
+    renameSync(currentPath, backupPath);
     try {
-      if (existsSync(backupPath)) {
-        renameSync(backupPath, currentPath);
-      }
-    } catch {
-      // Rollback failed
+      renameSync(newPath, currentPath);
+    } catch (error) {
+      renameSync(backupPath, currentPath);
+      throw error;
     }
+    return;
+  }
 
-    return {
-      success: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
+  // Keep the live path executable until the verified replacement is ready.
+  const stagedBackup = `${newPath}.bak`;
+  try {
+    try {
+      linkSync(currentPath, stagedBackup);
+    } catch {
+      copyFileSync(currentPath, stagedBackup, constants.COPYFILE_EXCL);
+    }
+    if (existsSync(backupPath)) {
+      renameSync(backupPath, `${backupPath}.prev-${Date.now()}`);
+    }
+    renameSync(stagedBackup, backupPath);
+    renameSync(newPath, currentPath);
+  } finally {
+    if (existsSync(stagedBackup)) unlinkSync(stagedBackup);
   }
 }
 
@@ -379,17 +321,7 @@ export async function updateCliCommand(options: UpdateCliOptions = {}) {
     const binaryName = getBinaryName();
     const asset = release.assets.find((a) => a.name === binaryName);
 
-    if (!asset) {
-      result.error = `No binary found for ${process.platform}-${process.arch}`;
-      if (jsonOutput) {
-        console.log(JSON.stringify(result, null, 2));
-      } else {
-        console.log(chalk.yellow("! Update available: " + version + " -> " + result.latestVersion));
-        console.log(chalk.red("x " + result.error));
-        console.log(chalk.dim("Available assets: " + release.assets.map((a) => a.name).join(", ")));
-      }
-      return;
-    }
+    if (!asset) throw new Error(`No binary found for ${process.platform}-${process.arch}`);
 
     result.downloadUrl = asset.browser_download_url;
     result.assetName = asset.name;
@@ -411,69 +343,28 @@ export async function updateCliCommand(options: UpdateCliOptions = {}) {
       }
     }
 
-    let currentPath: string;
-    try {
-      currentPath = getCurrentBinaryPath();
-    } catch (err) {
-      result.error = err instanceof Error ? err.message : String(err);
-      if (jsonOutput) {
-        console.log(JSON.stringify(result, null, 2));
-      } else {
-        console.log(chalk.red("x " + result.error));
-      }
-      return;
-    }
+    const currentPath = getCurrentBinaryPath();
 
     // Use random suffix to prevent predictable temp file attacks (TOCTOU mitigation)
     const randomSuffix = randomBytes(8).toString("hex");
-    tempPath = `${currentPath}.update-${randomSuffix}`;
+    tempPath = `${currentPath}.update-${randomSuffix}${process.platform === "win32" ? ".exe" : ""}`;
     if (!jsonOutput) {
       console.log(chalk.dim("Downloading " + asset.name + "..."));
     }
 
-    await downloadFile(asset.browser_download_url, tempPath, asset.size);
-
-    // Verify checksum (required)
     const expectedHash = await fetchChecksumForAsset(release, asset.name);
-    if (!expectedHash) {
-      if (existsSync(tempPath)) {
-        unlinkSync(tempPath);
-      }
-      throw new Error("Checksum file not found. Refusing to update without verification.");
+    if (!expectedHash || !/^[0-9a-f]{64}$/.test(expectedHash)) {
+      throw new Error("Missing or invalid release checksum. Refusing to update without verification.");
     }
+    const actualHash = await downloadFile(asset.browser_download_url, tempPath, asset.size, jsonOutput);
+    if (actualHash !== expectedHash) throw new Error("Checksum verification failed.");
 
-    const actualHash = computeSha256(tempPath);
-    if (actualHash !== expectedHash) {
-      // Clean up temp file before throwing
-      if (existsSync(tempPath)) {
-        unlinkSync(tempPath);
-      }
-      throw new Error(
-        `Checksum verification failed.\nExpected: ${expectedHash.slice(0, 16)}...\nGot: ${actualHash.slice(0, 16)}...`
-      );
+    if (process.platform !== "win32") chmodSync(tempPath, 0o755);
+    if (!(await verifyBinary(tempPath, result.latestVersion))) {
+      throw new Error(`New binary failed to report the expected version ${result.latestVersion}.`);
     }
-    if (!jsonOutput) {
-      console.log(chalk.dim("Checksum verified ✓"));
-    }
-
-    if (!jsonOutput) {
-      console.log(chalk.dim("Installing update..."));
-    }
-
-    const replaceResult = await replaceBinary(currentPath, tempPath);
-
-    if (!replaceResult.success) {
-      result.error = replaceResult.error || "Update failed";
-      if (existsSync(tempPath)) {
-        unlinkSync(tempPath);
-      }
-      if (jsonOutput) {
-        console.log(JSON.stringify(result, null, 2));
-      } else {
-        console.log(chalk.red("x " + result.error));
-      }
-      return;
-    }
+    replaceBinary(currentPath, tempPath);
+    tempPath = null;
 
     result.message = `Successfully updated to ${result.latestVersion}`;
     if (jsonOutput) {

@@ -1,12 +1,10 @@
 /**
- * Tests for update-cli command — version check logic
- *
- * Tests the check-only mode and version comparison.
- * Does not test actual binary download/replacement.
+ * Exercise release checks and installation using local binary fixtures.
  */
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from "bun:test";
 import { join } from "path";
-import { mkdtempSync, rmSync } from "fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "os";
 
 let testDir: string;
@@ -122,4 +120,59 @@ describe("updateCliCommand", () => {
     const json = JSON.parse(allOutput);
     expect(json.error).toBeDefined();
   });
+});
+
+// Shell fixtures can run directly on the Unix platforms we publish for.
+describe.skipIf(process.platform === "win32")("install a compiled CLI update", () => {
+  it.each(["valid", "wrong-version", "truncated", "oversize", "bad-hash", "broken-stream"])(
+    "%s release", async (scenario) => {
+      const root = mkdtempSync(join(testDir, "compiled-"));
+      const installed = join(root, "jfp");
+      const original = "#!/bin/sh\necho jfp/1.0.0\n";
+      const advertised = "99.99.99";
+      const actual = scenario === "wrong-version" ? "0.0.1" : advertised;
+      const binary = `#!/bin/sh\n[ "$1" = --version ] && echo jfp/${actual}\n`;
+      writeFileSync(installed, original, { mode: 0o755 });
+      const descriptor = Object.getOwnPropertyDescriptor(process, "execPath")!;
+      Object.defineProperty(process, "execPath", { ...descriptor, value: installed });
+      const name = `jfp-${process.platform}-${process.arch}`;
+      const hash = createHash("sha256").update(binary).digest("hex");
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        switch (String(input)) {
+          case "https://fixture.test/checksum":
+            return new Response(scenario === "bad-hash" ? "0".repeat(64) : hash);
+          case "https://fixture.test/binary": {
+            if (scenario === "truncated") return new Response(binary.slice(0, -1));
+            if (scenario === "oversize") return new Response(binary + "!");
+            if (scenario === "broken-stream") {
+              return new Response(new ReadableStream({
+                pull(controller) { controller.error(new Error("Connection lost")); },
+              }));
+            }
+            return new Response(binary);
+          }
+          default:
+            return Response.json({ tag_name: `v${advertised}`, assets: [
+              { name, browser_download_url: "https://fixture.test/binary", size: Buffer.byteLength(binary) },
+              { name: name + ".sha256", browser_download_url: "https://fixture.test/checksum" },
+            ] });
+        }
+      }) as typeof fetch;
+      try {
+        if (scenario === "valid") {
+          await updateCliCommand({ json: true });
+          expect(readFileSync(installed, "utf8")).toBe(binary);
+          expect(readFileSync(installed + ".bak", "utf8")).toBe(original);
+          expect(JSON.parse(output.join("")).message).toContain(advertised);
+        } else {
+          await expect(updateCliCommand({ json: true })).rejects.toThrow("process.exit(1)");
+          expect(readFileSync(installed, "utf8")).toBe(original);
+          expect(readdirSync(root)).toEqual(["jfp"]);
+          expect(JSON.parse(output.join("")).error).toBeTruthy();
+        }
+      } finally {
+        Object.defineProperty(process, "execPath", descriptor);
+      }
+    },
+  );
 });
