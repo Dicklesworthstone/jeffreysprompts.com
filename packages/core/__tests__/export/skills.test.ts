@@ -1,3 +1,7 @@
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, symlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect } from "bun:test";
 import {
   generateSkillMd,
@@ -241,4 +245,46 @@ describe("createManifestEntry", () => {
     const entry = createManifestEntry(promptWithUpdate);
     expect(entry.updatedAt).toBe("2025-06-15");
   });
+});
+
+
+describe("generated Bash skill installers", () => {
+  for (const [name, generate] of [
+    ["download", (prompt: Prompt) => generateInstallScript([prompt], ".claude/skills")],
+    ["clipboard", (prompt: Prompt) => generateInstallOneLiner(prompt, { project: true })],
+  ] as const) {
+    it(`${name} updates unchanged files while preserving local edits and foreign skills`, () => {
+      const cwd = mkdtempSync(join(tmpdir(), "jfp-install-update-"));
+      const run = (prompt: Prompt) => spawnSync("bash", [], { cwd, input: generate(prompt), encoding: "utf8" });
+      const dir = join(cwd, ".claude", "skills", testPrompt.id);
+      const skill = join(dir, "SKILL.md");
+      const state = join(dir, ".jfp-installed.sha256");
+      const updated = { ...testPrompt, version: "2.0.0", content: "Updated instructions from the publisher." };
+      expect(run(testPrompt).status).toBe(0);
+      expect(readFileSync(skill, "utf8")).toContain(testPrompt.content);
+      expect(run(updated).status).toBe(0);
+      expect(readFileSync(skill, "utf8")).toContain(updated.content);
+      expect(run(updated).status).toBe(0);
+
+      const previousDigest = readFileSync(state, "utf8");
+      writeFileSync(skill, "My hand-edited instructions.");
+      expect(run(updated).status).toBe(1);
+      expect(readFileSync(skill, "utf8")).toBe("My hand-edited instructions.");
+      expect(readFileSync(state, "utf8")).toBe(previousDigest);
+      expect(existsSync(join(dir, ".jfp-installing"))).toBe(false);
+
+      const other = { ...testPrompt, id: "foreign" };
+      const foreignDir = join(cwd, ".claude", "skills", other.id);
+      mkdirSync(foreignDir);
+      writeFileSync(join(foreignDir, "SKILL.md"), "Created by another tool.");
+      expect(run(other).status).toBe(1);
+      expect(readFileSync(join(foreignDir, "SKILL.md"), "utf8")).toBe("Created by another tool.");
+      expect(existsSync(join(foreignDir, ".jfp-installed.sha256"))).toBe(false);
+
+      const linkDir = join(cwd, ".claude", "skills", "linked");
+      symlinkSync(foreignDir, linkDir);
+      expect(run({ ...testPrompt, id: "linked" }).status).toBe(1);
+      expect(readFileSync(join(foreignDir, "SKILL.md"), "utf8")).toBe("Created by another tool.");
+    });
+  }
 });

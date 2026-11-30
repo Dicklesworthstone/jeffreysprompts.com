@@ -126,11 +126,49 @@ function getSafeSkillPathId(promptId: string): string {
   if (SAFE_SKILL_PATH_ID.test(trimmed)) return trimmed;
   const sanitized = trimmed
     .replace(/[^A-Za-z0-9._-]+/g, "-")
-    .replace(/^-+/, "")
+    .replace(/^[^A-Za-z0-9]+/, "")
     .replace(/-+$/, "")
     .slice(0, 200);
   return sanitized || "skill";
 }
+
+/**
+ * Runs inside a subshell with dir set and the complete skill on stdin. The
+ * checksum records the bytes we installed, so a later update can distinguish
+ * an untouched copy from a local edit. Never adopt a differing legacy file.
+ */
+const installSkillBody = `set -e
+if [ -L "$dir" ]; then echo "Refusing linked skill directory: $dir" >&2; exit 1; fi
+cd "$dir"
+lock=.jfp-installing
+if ! mkdir "$lock"; then echo "Cannot acquire installation lock in $dir" >&2; exit 1; fi
+trap 'rm -f "$lock/content" "$lock/checksum"; rmdir "$lock"' EXIT
+trap 'exit 1' HUP INT TERM
+cat > "$lock/content"
+target="SKILL.md"
+state=.jfp-installed.sha256
+for entry in "$target" "$state"; do
+  if [ -L "$entry" ] || { [ -e "$entry" ] && [ ! -f "$entry" ]; }; then
+    echo "Refusing non-regular skill file: $dir/$entry" >&2
+    exit 1
+  fi
+done
+digest() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi
+}
+incoming=$(digest "$lock/content")
+printf '%s\\n' "\${incoming%% *}" > "$lock/checksum"
+if ! cmp -s "$target" "$lock/content"; then
+  if [ -f "$target" ]; then
+    current=$(digest "$target")
+    if [ ! -f "$state" ] || [ "\${current%% *}" != "$(cat "$state")" ]; then
+      echo "Preserved existing skill at $dir/$target. Move it aside to install this version." >&2
+      exit 1
+    fi
+  fi
+  mv "$lock/content" "$target"
+fi
+mv "$lock/checksum" "$state"`;
 
 /** Generate a self-contained shell installer for a collection of prompts. */
 export function generateInstallScript(prompts: Prompt[], targetDir?: string): string {
@@ -138,42 +176,44 @@ export function generateInstallScript(prompts: Prompt[], targetDir?: string): st
   const lines = [
     "#!/usr/bin/env bash",
     "# JeffreysPrompts.com skill installer",
-    "# Generated automatically - installs prompts as Claude Code skills",
-    "",
     "set -e",
-    "",
     `SKILLS_DIR="${skillsDir}"`,
-    "",
-    "echo \"Installing JeffreysPrompts skills to \$SKILLS_DIR...\"",
+    'echo "Installing JeffreysPrompts skills to $SKILLS_DIR..."',
+    `jfp_install() (
+  dir="$1"
+${installSkillBody}
+)`,
     "",
   ];
 
   for (const prompt of prompts) {
-    const safePromptId = getSafeSkillPathId(prompt.id);
-    const skillDir = `\$SKILLS_DIR/${safePromptId}`;
-    const skillContent = generateSkillMd(prompt);
-    const delimiter = getUniqueDelimiter(skillContent);
-    const safeTitle = prompt.title.replace(/[\r\n]+/g, " ").replace(/[^\x20-\x7E]/g, "");
-    lines.push(`# Install ${safeTitle}`);
-    lines.push(`mkdir -p "${skillDir}"`);
-    lines.push(`cat > "${skillDir}/SKILL.md" << '${delimiter}'`);
-    lines.push(skillContent, delimiter);
-    lines.push(`echo "  ✓ Installed ${safePromptId}"`, "");
+    const dir = `$SKILLS_DIR/${getSafeSkillPathId(prompt.id)}`;
+    const content = generateSkillMd(prompt);
+    const delimiter = getUniqueDelimiter(content);
+    lines.push(`mkdir -p "${dir}"`);
+    // Calling in an if/OR list disables errexit inside a bash function. Run
+    // each install normally; a conflict stops the script with a nonzero status.
+    lines.push(`jfp_install "${dir}" << '${delimiter}'`, content, delimiter);
   }
 
-  lines.push("echo \"\"");
-  lines.push(`echo "✓ Installed ${prompts.length} skill(s) to \$SKILLS_DIR"`);
-  lines.push("echo \"  Skills will be available in your next Claude Code session.\"", "");
+  lines.push(`echo "✓ Installed ${prompts.length} skill(s) to $SKILLS_DIR"`, "");
   return lines.join("\n");
 }
 
 /** Generate a self-contained, quoted shell command to install one skill. */
 export function generateInstallOneLiner(prompt: Prompt, options: { project?: boolean } = {}): string {
-  const skillContent = generateSkillMd(prompt);
+  const content = generateSkillMd(prompt);
   const baseDir = options.project ? ".claude/skills" : "$HOME/.config/claude/skills";
-  const skillDir = `${baseDir}/${getSafeSkillPathId(prompt.id)}`;
-  const delimiter = getUniqueDelimiter(skillContent);
-  return `mkdir -p "${skillDir}" && cat > "${skillDir}/SKILL.md" << '${delimiter}'\n${skillContent}\n${delimiter}`;
+  const dir = `${baseDir}/${getSafeSkillPathId(prompt.id)}`;
+  const delimiter = getUniqueDelimiter(content);
+  return `(
+set -e
+dir="${dir}"
+mkdir -p "$dir"
+${installSkillBody}
+) << '${delimiter}'
+${content}
+${delimiter}`;
 }
 
 /** Generate skill folders as entries ready for ZIP creation. */

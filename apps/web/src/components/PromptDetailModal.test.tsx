@@ -245,7 +245,8 @@ describe("PromptDetailModal", () => {
 
     await waitFor(() => expect(mockCopyToClipboard).toHaveBeenCalledTimes(1));
     const copiedText = mockCopyToClipboard.mock.calls[0][0] as string;
-    expect(copiedText).toContain('cat > "$HOME/.config/claude/skills/test-prompt/SKILL.md"');
+    expect(copiedText).toContain('dir="$HOME/.config/claude/skills/test-prompt"');
+    expect(copiedText).toContain('target="SKILL.md"');
     expect(copiedText).toContain(basePrompt.content);
     expect(copiedText).toContain("x_jfp_generated: true");
     expect(offlineFetch).not.toHaveBeenCalled();
