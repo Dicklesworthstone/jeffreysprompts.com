@@ -682,5 +682,28 @@
       "featured": false,
       "icon": "star"
     }
+  ],
+  "workflows": [
+    {
+      "id": "new-feature",
+      "title": "New Feature Development",
+      "description": "End-to-end workflow for implementing a new feature",
+      "whenToUse": [
+        "When planning a new product feature",
+        "When you need a repeatable prompt chain for delivery"
+      ],
+      "steps": [
+        {
+          "id": "ideate",
+          "promptId": "idea-wizard",
+          "note": "Generate and evaluate improvement ideas"
+        },
+        {
+          "id": "document",
+          "promptId": "readme-reviser",
+          "note": "Update documentation for new feature"
+        }
+      ]
+    }
   ]
 }

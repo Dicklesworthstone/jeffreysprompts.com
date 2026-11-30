@@ -32,5 +32,5 @@ pub fn fetch_registry(url: &str, etag: Option<&str>, timeout_ms: u64) -> Result<
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
     let payload: RegistryPayload = response.json().context("Failed to parse registry JSON")?;
-    Ok(RegistryResponse::Snapshot { prompts: payload.prompts, bundles: payload.bundles, etag })
+    Ok(RegistryResponse::Snapshot { prompts: payload.prompts, bundles: payload.bundles, workflows: payload.workflows, etag })
 }

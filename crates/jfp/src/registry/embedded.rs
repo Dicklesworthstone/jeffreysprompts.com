@@ -3,7 +3,7 @@
 
 use std::sync::LazyLock;
 
-use crate::types::{CatalogBundle, Prompt, RegistryPayload};
+use crate::types::{CatalogBundle, Prompt, RegistryPayload, Workflow};
 
 static CATALOG: LazyLock<RegistryPayload> = LazyLock::new(|| {
     serde_json::from_str(include_str!("catalog.json")).expect("valid embedded public catalog")
@@ -15,6 +15,10 @@ pub fn bundled_prompts() -> Vec<Prompt> {
 
 pub fn bundled_bundles() -> &'static [CatalogBundle] {
     &CATALOG.bundles
+}
+
+pub fn bundled_workflows() -> &'static [Workflow] {
+    &CATALOG.workflows
 }
 
 #[cfg(test)]

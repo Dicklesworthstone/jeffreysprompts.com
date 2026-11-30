@@ -180,6 +180,12 @@ enum Commands {
     /// List available tags
     Tags,
 
+    /// List published prompt workflows
+    Workflows,
+
+    /// Read an ordered workflow with its handoff notes and complete prompts
+    Workflow { id: String },
+
     /// List available bundles
     Bundles,
 
@@ -461,6 +467,8 @@ fn main() -> ExitCode {
         Commands::Suggest { task, limit, semantic } => {
             commands::suggest::run(&task, limit, semantic, use_json)
         }
+        Commands::Workflows => commands::workflows::list(use_json),
+        Commands::Workflow { id } => commands::workflows::show(&id, use_json),
         Commands::Bundles => {
             commands::bundles::list_bundles(use_json)
         }

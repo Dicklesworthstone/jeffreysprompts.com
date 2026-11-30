@@ -140,7 +140,7 @@ mod tests {
         let url = DEFAULT_REGISTRY_URL;
         let prompt = Prompt::new("keep", "Keep", "keepword");
         let state = db.registry_state(url)?;
-        let snapshot = RegistryResponse::Snapshot { prompts: vec![prompt.clone()], bundles: vec![], etag: Some("v1".into()) };
+        let snapshot = RegistryResponse::Snapshot { prompts: vec![prompt.clone()], bundles: vec![], workflows: vec![], etag: Some("v1".into()) };
         db.apply_registry_response(url, &state, snapshot, "v1-data")?;
         let installed = db.registry_state(url)?;
         assert!(db.registry_state("https://other.example/registry")?.etag.is_none());

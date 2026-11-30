@@ -15,7 +15,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::schema::{CREATE_SCHEMA, SCHEMA_VERSION};
 use crate::types::{Prompt, PromptVariable, VariableType};
-use crate::types::CatalogBundle;
+use crate::types::{CatalogBundle, Workflow};
 
 /// Identity of the installed catalog when an HTTP refresh starts.
 #[derive(Debug, PartialEq, Eq)]
@@ -68,6 +68,8 @@ impl Database {
                     Self::upsert_prompt_in(&tx, &prompt)?;
                 }
             }
+            Self::set_meta_in(&tx, "registry_workflows",
+                &serde_json::to_string(crate::registry::bundled_workflows())?)?;
             Self::set_meta_in(&tx, "catalog_initialized", "1")?;
             Self::set_meta_in(&tx, "data_version", &Utc::now().to_rfc3339())?;
         }
@@ -308,7 +310,9 @@ impl Database {
         // Read the validator and data version from the same SQLite snapshot.
         Ok(conn.query_row(
             "SELECT version, CASE WHEN version = snapshot_version AND source = ?1 AND ?1 != ''
-                 AND EXISTS (SELECT 1 FROM registry_meta WHERE key = 'registry_bundle_ids') THEN etag END
+                 AND EXISTS (SELECT 1 FROM registry_meta WHERE key = 'registry_bundle_ids')
+                 AND (SELECT value FROM registry_meta WHERE key = 'registry_workflow_version') = version
+                 THEN etag END
              FROM (SELECT
                  (SELECT value FROM registry_meta WHERE key = 'data_version') AS version,
                  (SELECT value FROM registry_meta WHERE key = 'registry_http_version') AS snapshot_version,
@@ -335,9 +339,10 @@ impl Database {
             RegistryResponse::NotModified => {
                 ensure!(expected.etag.is_some(), "Cannot revalidate an unknown registry snapshot");
             }
-            RegistryResponse::Snapshot { prompts, bundles, etag } => {
+            RegistryResponse::Snapshot { prompts, bundles, workflows, etag } => {
                 Self::replace_registry_rows(&tx, &prompts)?;
                 Self::replace_registry_bundles(&tx, &prompts, &bundles)?;
+                Self::store_workflows(&tx, &prompts, &workflows, synced_at)?;
                 Self::set_meta_in(&tx, "data_version", synced_at)?;
                 Self::set_meta_in(&tx, "registry_http_version", synced_at)?;
                 Self::set_meta_in(&tx, "registry_http_source", url)?;
@@ -355,7 +360,7 @@ impl Database {
         let url = crate::registry::DEFAULT_REGISTRY_URL;
         let state = self.registry_state(url)?;
         self.apply_registry_response(url, &state, crate::types::RegistryResponse::Snapshot {
-            prompts: prompts.to_vec(), bundles: Vec::new(), etag: None,
+            prompts: prompts.to_vec(), bundles: Vec::new(), workflows: Vec::new(), etag: None,
         }, synced_at)?;
         Ok(())
     }
@@ -457,6 +462,87 @@ impl Database {
         Ok((bundles, titles))
     }
 
+    // Workflows are replaced as one ordered collection by the publisher. Store
+    // their small definitions as JSON; prompt bodies stay in their own rows.
+    fn store_workflows(conn: &Connection, prompts: &[Prompt], workflows: &[Workflow], version: &str) -> Result<()> {
+        let available: HashSet<_> = prompts.iter().map(|p| p.id.as_str()).collect();
+        let mut ids = HashSet::new();
+        for workflow in workflows {
+            ensure!(!workflow.id.trim().is_empty() && !workflow.title.trim().is_empty() && !workflow.steps.is_empty(),
+                "Registry contains a workflow without an ID, title or steps");
+            ensure!(ids.insert(&workflow.id), "Duplicate workflow ID: {}", workflow.id);
+            for step in &workflow.steps {
+                ensure!(!step.id.trim().is_empty(), "Workflow {} contains an unnamed step", workflow.id);
+                ensure!(available.contains(step.prompt_id.as_str()),
+                    "Workflow {} references unknown prompt {}", workflow.id, step.prompt_id);
+            }
+        }
+        Self::set_meta_in(conn, "registry_workflows", &serde_json::to_string(workflows)?)?;
+        Self::set_meta_in(conn, "registry_workflow_version", version)
+    }
+
+    fn read_workflows(conn: &Connection) -> Result<Vec<Workflow>> {
+        // Older binaries can write a new remote snapshot without writing its
+        // workflows. Such a snapshot must fetch its definitions unconditionally.
+        let stored: Option<String> = conn.query_row(
+            "SELECT CASE
+                WHEN (SELECT value FROM registry_meta WHERE key = 'registry_http_version') =
+                     (SELECT value FROM registry_meta WHERE key = 'registry_workflow_version')
+                THEN (SELECT value FROM registry_meta WHERE key = 'registry_workflows')
+                WHEN EXISTS(SELECT 1 FROM registry_meta WHERE key IN ('last_sync', 'registry_workflow_version'))
+                THEN '[]'
+                ELSE (SELECT value FROM registry_meta WHERE key = 'registry_workflows') END",
+            [], |row| row.get(0),
+        )?;
+        if let Some(json) = stored {
+            return Ok(serde_json::from_str(&json)?);
+        }
+
+        // Before workflows had their own metadata, seeded catalogs and
+        // prompt-only restores shared the same initialization marker. Only
+        // recover the bundled definitions for a complete embedded catalog.
+        let bundled_ids: Vec<_> = crate::registry::bundled_prompts().into_iter().map(|p| p.id).collect();
+        let has_embedded_catalog: bool = conn.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM json_each(?1) j
+                 WHERE NOT EXISTS(SELECT 1 FROM prompts p WHERE p.id = j.value))",
+            [serde_json::to_string(&bundled_ids)?], |row| row.get(0),
+        )?;
+        Ok(if has_embedded_catalog { crate::registry::bundled_workflows().to_vec() } else { Vec::new() })
+    }
+
+    /// Used by MCP to publish definitions and prompt bodies from the same read transaction.
+    pub fn snapshot_catalog(&self) -> Result<(Vec<Prompt>, Vec<Workflow>)> {
+        let tx = self.conn.unchecked_transaction()?;
+        let workflows = Self::read_workflows(&tx)?;
+        let prompts = self.list_prompts()?;
+        tx.commit()?;
+        Ok((prompts, workflows))
+    }
+
+    pub fn workflow_summaries(&self) -> Result<(Vec<Workflow>, HashMap<String, String>)> {
+        let tx = self.conn.unchecked_transaction()?;
+        let workflows = Self::read_workflows(&tx)?;
+        let titles = self.prompt_titles()?;
+        tx.commit()?;
+        Ok((workflows, titles))
+    }
+
+    pub fn workflow_details(&self, id: &str) -> Result<Option<(Workflow, HashMap<String, Prompt>)>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let workflow = Self::read_workflows(&tx)?.into_iter().find(|w| w.id == id);
+        let Some(workflow) = workflow else { return Ok(None) };
+        let mut prompts = HashMap::new();
+        for step in &workflow.steps {
+            if !prompts.contains_key(&step.prompt_id) {
+                if let Some(prompt) = self.get_prompt(&step.prompt_id)? {
+                    prompts.insert(step.prompt_id.clone(), prompt);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(Some((workflow, prompts)))
+    }
+
     /// Restore a complete prompt snapshot and its version in one transaction.
     ///
     /// Unlike bulk upsert, recovery removes obsolete prompts and rebuilds FTS.
@@ -484,6 +570,10 @@ impl Database {
         Self::set_meta_in(&tx, "catalog_initialized", "1")?;
         // Restoring a snapshot (even one with the same version) invalidates its HTTP identity.
         Self::clear_registry_bundles(&tx)?;
+        // JSONL backups contain prompts only. Do not attach the previous
+        // publisher's workflows or the embedded workflow to this new catalog.
+        Self::set_meta_in(&tx, "registry_workflows", "[]")?;
+        tx.execute("DELETE FROM registry_meta WHERE key = 'registry_workflow_version'", [])?;
         tx.execute("DELETE FROM registry_meta WHERE key = 'registry_http_version'", [])?;
         Self::set_meta_in(&tx, "data_version", version)?;
         tx.commit()?;
@@ -937,6 +1027,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn workflows_refresh_atomically_and_revalidate_legacy_snapshots() -> Result<()> {
+        use crate::types::RegistryResponse;
+        let url = crate::registry::DEFAULT_REGISTRY_URL;
+        let mut db = Database::in_memory()?;
+        db.ensure_catalog()?;
+        assert_eq!(db.snapshot_catalog()?.1, crate::registry::bundled_workflows());
+        db.conn.execute("DELETE FROM registry_meta WHERE key = 'registry_workflows'", [])?;
+        assert_eq!(db.workflow_summaries()?.0, crate::registry::bundled_workflows());
+        let workflow: Workflow = serde_json::from_value(serde_json::json!({
+            "id": "review", "title": "Review", "description": "Two passes", "whenToUse": ["Review"],
+            "steps": [
+                {"id":"inspect","promptId":"check","note":"Gather notes"},
+                {"id":"recheck","promptId":"check","note":"Verify fixes"}
+            ]
+        }))?;
+        let snapshot = |text: &str, workflows| RegistryResponse::Snapshot {
+            prompts: vec![Prompt::new("check", "Check", text)], bundles: vec![], workflows,
+            etag: Some(text.into()),
+        };
+        db.apply_registry_response(url, &db.registry_state(url)?, snapshot("before", vec![workflow.clone()]), "v1")?;
+        let state = db.registry_state(url)?;
+        let mut broken = workflow.clone();
+        broken.steps[1].prompt_id = "missing".into();
+        for invalid in [vec![broken], vec![workflow.clone(), workflow.clone()]] {
+            assert!(db.apply_registry_response(url, &state, snapshot("after", invalid), "v2").is_err());
+            let (installed, prompts) = db.workflow_details("review")?.unwrap();
+            assert_eq!(installed, workflow);
+            assert_eq!(prompts["check"].content, "before");
+            assert_eq!(db.registry_state(url)?, state);
+        }
+        db.conn.execute("DELETE FROM registry_meta WHERE key = 'registry_workflow_version'", [])?;
+        // A validator from an earlier CLI cannot attest to a workflow snapshot.
+        let legacy = db.registry_state(url)?;
+        assert!(legacy.etag.is_none());
+        assert!(db.workflow_summaries()?.0.is_empty());
+        db.apply_registry_response(url, &legacy, snapshot("empty-workflows", vec![]), "v3")?;
+        assert!(db.workflow_summaries()?.0.is_empty());
+        assert!(db.registry_state(url)?.etag.is_some());
+        db.replace_prompts(&crate::registry::bundled_prompts(), "backup")?;
+        assert!(db.workflow_summaries()?.0.is_empty());
+        let mut old_restore = Database::in_memory()?;
+        old_restore.replace_prompts(&[], "old-backup")?;
+        old_restore.conn.execute("DELETE FROM registry_meta WHERE key = 'registry_workflows'", [])?;
+        assert!(old_restore.workflow_summaries()?.0.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn bundle_refresh_preserves_published_order_and_rolls_back_invalid_members() -> Result<()> {
         use crate::registry::DEFAULT_REGISTRY_URL;
         use crate::types::{CatalogBundle, RegistryResponse};
@@ -948,7 +1086,7 @@ mod tests {
         };
         let snapshot = |title: &str, bundles| RegistryResponse::Snapshot {
             prompts: vec![Prompt::new("one", title, "first body"), Prompt::new("two", "Second", "second body")],
-            bundles, etag: Some(title.into()),
+            bundles, workflows: vec![], etag: Some(title.into()),
         };
         let url = DEFAULT_REGISTRY_URL;
         let state = db.registry_state(url)?;

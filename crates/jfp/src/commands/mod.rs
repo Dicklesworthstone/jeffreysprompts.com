@@ -22,3 +22,4 @@ pub mod status;
 pub mod suggest;
 pub mod tags;
 pub mod update_cli;
+pub mod workflows;

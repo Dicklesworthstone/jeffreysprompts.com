@@ -92,7 +92,15 @@ fn server(body_delays: Vec<Duration>) -> (String, JoinHandle<Vec<String>>) {
                     "title": "Mirror prompt",
                     "content": "Fetched from the configured endpoint"
                 }],
-                "bundles": []
+                "bundles": [],
+                "workflows": [{
+                    "id": "mirror-review", "title": "Mirror review",
+                    "description": "Two passes", "whenToUse": ["After changes"],
+                    "steps": [
+                        {"id": "first", "promptId": "from-mirror", "note": "Identify changes"},
+                        {"id": "again", "promptId": "from-mirror", "note": "Review findings"}
+                    ]
+                }]
             }).to_string();
             write!(stream,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nETag: \"mirror\"\r\nConnection: close\r\n\r\n",
@@ -349,4 +357,38 @@ fn settings_writes_do_not_follow_a_stale_temporary_file_symlink() {
     set(root, "registry.cacheTtl", "90");
     assert_eq!(fs::read_to_string(outside).unwrap(), "keep this data");
     assert_eq!(get(root, "registry.cacheTtl"), 90);
+}
+
+#[test]
+fn workflow_commands_use_the_installed_snapshot_in_separate_processes() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let curated = successful(run(root, &["workflow", "new-feature", "--json"]));
+    assert_eq!(curated["steps"][0]["promptId"], "idea-wizard");
+    assert!(curated["steps"][0]["prompt"]["content"].as_str().unwrap().contains("30 ideas"));
+    assert_eq!(curated["steps"][1]["promptId"], "readme-reviser");
+
+    let (url, worker) = server(vec![Duration::ZERO]);
+    set(root, "registry.remote", &url);
+    successful(run(root, &["refresh", "--json"]));
+    worker.join().unwrap();
+
+    let summaries = successful(run(root, &["workflows", "--json"]));
+    assert_eq!(summaries, json!([{
+        "id": "mirror-review", "title": "Mirror review", "description": "Two passes",
+        "whenToUse": ["After changes"], "stepCount": 2, "missing": []
+    }]));
+    let workflow = successful(run(root, &["workflow", "mirror-review"]));
+    let steps = workflow["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0]["id"], "first");
+    assert_eq!(steps[1]["id"], "again");
+    assert_eq!(steps[1]["note"], "Review findings");
+    for step in steps {
+        assert_eq!(step["prompt"]["id"], "from-mirror");
+        assert_eq!(step["prompt"]["content"], "Fetched from the configured endpoint");
+    }
+    let old = run(root, &["workflow", "new-feature", "--json"]);
+    assert!(!old.status.success());
+    assert_eq!(value(&old)["code"], "not_found");
 }
