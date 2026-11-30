@@ -471,8 +471,10 @@ impl Database {
             ensure!(!workflow.id.trim().is_empty() && !workflow.title.trim().is_empty() && !workflow.steps.is_empty(),
                 "Registry contains a workflow without an ID, title or steps");
             ensure!(ids.insert(&workflow.id), "Duplicate workflow ID: {}", workflow.id);
+            let mut step_ids = HashSet::new();
             for step in &workflow.steps {
                 ensure!(!step.id.trim().is_empty(), "Workflow {} contains an unnamed step", workflow.id);
+                ensure!(step_ids.insert(&step.id), "Workflow {} has duplicate step ID {}", workflow.id, step.id);
                 ensure!(available.contains(step.prompt_id.as_str()),
                     "Workflow {} references unknown prompt {}", workflow.id, step.prompt_id);
             }
@@ -1050,7 +1052,9 @@ mod tests {
         let state = db.registry_state(url)?;
         let mut broken = workflow.clone();
         broken.steps[1].prompt_id = "missing".into();
-        for invalid in [vec![broken], vec![workflow.clone(), workflow.clone()]] {
+        let mut duplicate_steps = workflow.clone();
+        duplicate_steps.steps[1].id = duplicate_steps.steps[0].id.clone();
+        for invalid in [vec![broken], vec![duplicate_steps], vec![workflow.clone(), workflow.clone()]] {
             assert!(db.apply_registry_response(url, &state, snapshot("after", invalid), "v2").is_err());
             let (installed, prompts) = db.workflow_details("review")?.unwrap();
             assert_eq!(installed, workflow);

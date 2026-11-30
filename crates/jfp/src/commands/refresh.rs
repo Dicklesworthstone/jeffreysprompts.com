@@ -102,6 +102,7 @@ mod tests {
             for (status, body) in [
                 ("200 OK", r#"{"prompts":[{"id":"new","title":"New","content":"newword"}],"bundles":[{"id":"release","title":"Release","promptIds":["new"]}]}"#),
                 ("304 Not Modified", ""),
+                ("200 OK", r#"{"prompts":[{"id":"partial","title":"Partial","content":"incomplete"}],"meta":{"totalPromptCount":2}}"#),
                 ("200 OK", r#"{"prompts":[]}"#),
                 ("503 Service Unavailable", ""),
             ] {
@@ -126,11 +127,15 @@ mod tests {
         assert_eq!(refresh(&mut db, &settings)?.source, "cache");
         assert_eq!(db.get_meta("data_version")?, version);
         let last_sync = db.get_meta("last_sync")?;
+        let incomplete = refresh(&mut db, &settings).err().expect("reject incomplete snapshot");
+        assert!(incomplete.to_string().contains("totalPromptCount"));
+        assert!(db.get_prompt("partial")?.is_none());
+        assert_eq!(db.get_meta("data_version")?, version);
         assert!(refresh(&mut db, &settings).is_err());
         assert!(refresh(&mut db, &settings).is_err());
         assert_eq!(db.get_meta("last_sync")?, last_sync);
         assert_eq!(db.search("newword", 10)?.len(), 1);
-        assert_eq!(server.join().unwrap(), [false, true, true, true]);
+        assert_eq!(server.join().unwrap(), [false, true, true, true, true]);
         Ok(())
     }
 
