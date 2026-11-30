@@ -320,6 +320,7 @@ export async function refreshCommand(options: RefreshOptions) {
         version: result.meta?.version ?? null,
         fetchedAt: result.meta?.fetchedAt ?? null,
         etag: result.meta?.etag ?? null,
+        notModified: result.notModified === true,
         elapsedMs: elapsed,
       }, null, 2));
     } else {
@@ -329,7 +330,9 @@ export async function refreshCommand(options: RefreshOptions) {
         console.log(`  Prompts: ${result.prompts.length}`);
         console.log(chalk.dim(`  Completed in ${elapsed}ms`));
       } else if (result.source === "cache") {
-        console.log(chalk.yellow("⚠") + " Cache is already up-to-date (304 Not Modified)");
+        console.log(result.notModified
+          ? chalk.green("✓") + " Cache is up-to-date (304 Not Modified)"
+          : chalk.yellow("⚠") + " Could not refresh the registry; using the cached copy");
         console.log(`  Version: ${result.meta?.version ?? "unknown"}`);
         console.log(`  Prompts: ${result.prompts.length}`);
       } else {

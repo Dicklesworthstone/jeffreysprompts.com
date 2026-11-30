@@ -452,6 +452,8 @@ The repo is organized around a shared data/model layer with multiple consumers:
 
 The web app prebuild step validates prompt data and generates `registry.json` / `registry.manifest.json` from `packages/core`, keeping the published registry aligned with the typed source data.
 
+In the Bun CLI, `jfp config set registry.verifyIntegrity true` enables SHA-256 verification of full registry downloads. Run `jfp refresh` to fetch a verified snapshot. For a mirror, configure `registry.remote` and `registry.manifestUrl` together. A failed check preserves the previous verified cache, with the bundled catalog available on a first run. Verification defaults to off for compatibility with feeds that publish no manifest.
+
 ### Project Structure
 
 ```

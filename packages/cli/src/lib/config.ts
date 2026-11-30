@@ -11,6 +11,7 @@ const RegistryConfigSchema = z.object({
   url: z.string().url().optional(),
   remote: z.string().url().optional(),
   manifestUrl: z.string().url().optional(),
+  verifyIntegrity: z.boolean().optional(),
   cachePath: z.string().optional(),
   metaPath: z.string().optional(),
   autoRefresh: z.boolean().optional(),
@@ -67,6 +68,7 @@ export interface JfpConfig {
     url: string;
     remote: string;
     manifestUrl: string;
+    verifyIntegrity?: boolean;
     cachePath: string;
     metaPath: string;
     autoRefresh: boolean;
@@ -132,6 +134,7 @@ export function createDefaultConfig(env = process.env): JfpConfig {
       url: DEFAULT_REGISTRY_URL,
       remote: DEFAULT_REGISTRY_URL,
       manifestUrl: "https://jeffreysprompts.com/registry.manifest.json",
+      verifyIntegrity: false,
       cachePath: join(configDir, "registry.json"),
       metaPath: join(configDir, "registry.meta.json"),
       autoRefresh: true,

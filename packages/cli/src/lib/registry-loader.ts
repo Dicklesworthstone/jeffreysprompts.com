@@ -2,13 +2,14 @@
 
 import { existsSync, readFileSync, readdirSync, statSync } from "fs";
 import { join } from "path";
+import { createHash } from "node:crypto";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import type { Bundle } from "@jeffreysprompts/core/prompts/bundles";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import { prompts as bundledPrompts, bundles as bundledBundles, workflows as bundledWorkflows } from "@jeffreysprompts/core/prompts";
 import { PromptSchema } from "@jeffreysprompts/core/prompts/schema";
 import type { RegistryPayload } from "@jeffreysprompts/core/export";
-import { loadConfig } from "./config";
+import { loadConfig, type JfpConfig } from "./config";
 import { readCachedPackPrompts, readOfflineLibrary, toOfflineLibraryPrompt } from "./offline";
 import chalk from "chalk";
 import { atomicWriteFileSync } from "./utils";
@@ -18,6 +19,7 @@ export interface RegistryMeta {
   etag: string | null;
   fetchedAt: string;
   promptCount: number;
+  integrity?: { checksum: string; source: string };
 }
 
 export interface LoadedRegistry {
@@ -26,6 +28,7 @@ export interface LoadedRegistry {
   workflows: Workflow[];
   meta: RegistryMeta | null;
   source: "cache" | "remote" | "bundled";
+  notModified?: boolean;
 }
 
 interface RegistryPayloadLike {
@@ -181,16 +184,38 @@ function loadOfflinePrompts(env = process.env): Prompt[] {
   return offline.map(toOfflineLibraryPrompt);
 }
 
+type RegistrySettings = JfpConfig["registry"];
+
+function checksum(value: unknown): string {
+  return "sha256:" + createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function integritySource(settings: RegistrySettings): string {
+  // Bind verification and ETags to the selected feed without storing credentials from URLs.
+  return checksum([settings.remote, settings.manifestUrl]);
+}
+
+function readRegistryCache(settings: RegistrySettings) {
+  const cachedPayload = readJsonFile<RegistryPayloadLike>(settings.cachePath);
+  const cachedMeta = readJsonFile<RegistryMeta>(settings.metaPath);
+  if (settings.verifyIntegrity && (!cachedPayload || !cachedMeta?.integrity
+    || cachedMeta.integrity.source !== integritySource(settings)
+    || cachedMeta.integrity.checksum !== checksum(cachedPayload))) {
+    // An older, modified or partially replaced cache must be downloaded and verified first.
+    return { cachedPayload: null, cachedMeta: null };
+  }
+  return { cachedPayload, cachedMeta };
+}
+
 async function fetchRegistry(
-  url: string,
-  timeoutMs: number,
+  settings: RegistrySettings,
   etag?: string | null
 ): Promise<{ payload: RegistryPayload | null; meta: RegistryMeta | null; notModified: boolean }> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const timeout = setTimeout(() => controller.abort(), settings.timeoutMs);
 
   try {
-    const res = await fetch(url, {
+    const res = await fetch(settings.remote, {
       headers: etag ? { "If-None-Match": etag } : undefined,
       signal: controller.signal,
     });
@@ -212,6 +237,23 @@ async function fetchRegistry(
       promptCount,
     };
 
+    if (settings.verifyIntegrity) {
+      try {
+        const response = await fetch(settings.manifestUrl, { signal: controller.signal });
+        if (!response.ok) throw new Error("manifest unavailable");
+        const manifest = await response.json();
+        const digest = checksum(payload);
+        if (manifest?.schemaVersion !== 1 || payload.schemaVersion !== 1
+          || manifest.version !== payload.version || manifest.checksums?.registry !== digest) {
+          throw new Error("registry and manifest do not match");
+        }
+        meta.integrity = { checksum: digest, source: integritySource(settings) };
+      } catch {
+        console.warn("Registry verification failed; keeping the previous cache.");
+        return { payload: null, meta: null, notModified: false };
+      }
+    }
+
     return { payload, meta, notModified: false };
   } catch {
     return { payload: null, meta: null, notModified: false };
@@ -228,8 +270,7 @@ async function fetchRegistry(
  */
 export async function loadRegistry(env = process.env): Promise<LoadedRegistry> {
   const config = loadConfig(env);
-  const cachedPayload = readJsonFile<RegistryPayloadLike>(config.registry.cachePath);
-  const cachedMeta = readJsonFile<RegistryMeta>(config.registry.metaPath);
+  const { cachedPayload, cachedMeta } = readRegistryCache(config.registry);
   const cachedPromptValidation = validatePromptArray(cachedPayload?.prompts);
   const cachedPrompts = cachedPromptValidation.prompts;
   const cachedBundles = Array.isArray(cachedPayload?.bundles) ? cachedPayload.bundles : [];
@@ -256,21 +297,21 @@ export async function loadRegistry(env = process.env): Promise<LoadedRegistry> {
   }
 
   const remote = await fetchRegistry(
-    config.registry.remote,
-    config.registry.timeoutMs,
+    config.registry,
     getConditionalEtag(cachedPrompts, cachedMeta)
   );
 
   const remotePromptValidation = validatePromptArray(remote.payload?.prompts);
   const remotePrompts = remotePromptValidation.prompts;
-  if (remote.payload && remote.meta && remotePromptValidation.isArray) {
+  if (remote.payload && remote.meta && remotePromptValidation.isArray
+    && (!config.registry.verifyIntegrity || remotePromptValidation.invalidCount === 0)) {
     const sanitizedPayload: RegistryPayloadLike = {
       ...remote.payload,
       prompts: remotePrompts,
       bundles: Array.isArray(remote.payload.bundles) ? remote.payload.bundles : [],
       workflows: Array.isArray(remote.payload.workflows) ? remote.payload.workflows : [],
     };
-    writeJsonFile(config.registry.cachePath, sanitizedPayload);
+    writeJsonFile(config.registry.cachePath, remote.meta.integrity ? remote.payload : sanitizedPayload);
     writeJsonFile(config.registry.metaPath, remote.meta);
     
     return {
@@ -296,8 +337,7 @@ export async function loadRegistry(env = process.env): Promise<LoadedRegistry> {
  */
 export async function refreshRegistry(env = process.env): Promise<LoadedRegistry> {
   const config = loadConfig(env);
-  const cachedPayload = readJsonFile<RegistryPayloadLike>(config.registry.cachePath);
-  const cachedMeta = readJsonFile<RegistryMeta>(config.registry.metaPath);
+  const { cachedPayload, cachedMeta } = readRegistryCache(config.registry);
   const cachedPromptValidation = validatePromptArray(cachedPayload?.prompts);
   const cachedPrompts = cachedPromptValidation.prompts;
   const cachedBundles = Array.isArray(cachedPayload?.bundles) ? cachedPayload.bundles : [];
@@ -311,8 +351,7 @@ export async function refreshRegistry(env = process.env): Promise<LoadedRegistry
   const packPrompts = readCachedPackPrompts(env);
 
   const remote = await fetchRegistry(
-    config.registry.remote,
-    config.registry.timeoutMs,
+    config.registry,
     getConditionalEtag(cachedPrompts, cachedMeta)
   );
 
@@ -330,19 +369,21 @@ export async function refreshRegistry(env = process.env): Promise<LoadedRegistry
       workflows: cachedWorkflows,
       meta: refreshedMeta,
       source: "cache",
+      notModified: true,
     };
   }
 
   const remotePromptValidation = validatePromptArray(remote.payload?.prompts);
   const remotePrompts = remotePromptValidation.prompts;
-  if (remote.payload && remote.meta && remotePromptValidation.isArray) {
+  if (remote.payload && remote.meta && remotePromptValidation.isArray
+    && (!config.registry.verifyIntegrity || remotePromptValidation.invalidCount === 0)) {
     const sanitizedPayload: RegistryPayloadLike = {
       ...remote.payload,
       prompts: remotePrompts,
       bundles: Array.isArray(remote.payload.bundles) ? remote.payload.bundles : [],
       workflows: Array.isArray(remote.payload.workflows) ? remote.payload.workflows : [],
     };
-    writeJsonFile(config.registry.cachePath, sanitizedPayload);
+    writeJsonFile(config.registry.cachePath, remote.meta.integrity ? remote.payload : sanitizedPayload);
     writeJsonFile(config.registry.metaPath, remote.meta);
     
     return {

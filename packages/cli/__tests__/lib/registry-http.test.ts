@@ -13,6 +13,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "bun:test"
 import { join } from "path";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "fs";
 import { tmpdir } from "os";
+import { createHash } from "node:crypto";
 import { prompts } from "@jeffreysprompts/core/prompts";
 import type { Server } from "bun";
 
@@ -26,6 +27,7 @@ let lastRequestETag: string | null = null;
 
 // Test payload (subset of prompts for faster tests)
 const testPayload = {
+  schemaVersion: 1,
   prompts: prompts.slice(0, 3),
   bundles: [],
   workflows: [],
@@ -35,6 +37,8 @@ const testPayload = {
 // Current ETag for server responses
 let serverETag = "etag-v1";
 let serverPayload = testPayload;
+let manifestChecksum: string | null = null;
+let manifestRequests = 0;
 
 // Start a real HTTP test server
 function startTestServer(): Promise<number> {
@@ -42,6 +46,13 @@ function startTestServer(): Promise<number> {
     testServer = Bun.serve({
       port: 0, // Let OS assign port
       fetch(req) {
+        if (new URL(req.url).pathname === "/custom-manifest") {
+          manifestRequests++;
+          if (!manifestChecksum) return new Response(null, { status: 503 });
+          return Response.json({
+            schemaVersion: 1, version: serverPayload.version, checksums: { registry: manifestChecksum },
+          });
+        }
         requestCount++;
         const requestETag = req.headers.get("if-none-match");
         lastRequestETag = requestETag;
@@ -79,6 +90,8 @@ function stopTestServer(): void {
 
 function resetServerState(): void {
   requestCount = 0;
+  manifestRequests = 0;
+  manifestChecksum = null;
   lastRequestETag = null;
   serverETag = "etag-v1";
   serverPayload = testPayload;
@@ -449,5 +462,74 @@ describe("Request Counting (refreshRegistry)", () => {
         process.env.JFP_REGISTRY_URL = originalUrl;
       }
     }
+  });
+});
+
+describe("opt-in registry integrity", () => {
+  function configureVerification() {
+    const origin = `http://localhost:${serverPort}`;
+    writeFileSync(join(configModule.getConfigDir(), "config.json"), JSON.stringify({
+      registry: { remote: origin + "/api/prompts", manifestUrl: origin + "/custom-manifest", verifyIntegrity: true },
+    }));
+    return { ...process.env, JFP_REGISTRY_URL: origin + "/api/prompts" };
+  }
+
+  function publishManifest() {
+    manifestChecksum = "sha256:" + createHash("sha256").update(JSON.stringify(serverPayload)).digest("hex");
+  }
+
+  it("verifies the configured manifest and reuses a matching verified cache on 304", async () => {
+    const env = configureVerification();
+    // Keep the original bytes available for rechecking when validation strips
+    // a future publisher's extra prompt fields from the in-memory view.
+    serverPayload = {
+      ...testPayload,
+      prompts: testPayload.prompts.map((prompt) => ({ ...prompt, futureField: "retained on disk" })),
+    };
+    publishManifest();
+    const loaded = await loadRegistry(env);
+    expect(loaded.source).toBe("remote");
+    expect(loaded.prompts[0]).not.toHaveProperty("futureField");
+    expect(JSON.parse(readFileSync(getCachePath(), "utf8")).prompts[0].futureField).toBe("retained on disk");
+    expect((await loadRegistry(env)).source).toBe("cache");
+    expect(manifestRequests).toBe(1);
+    expect(readCacheMeta()).toMatchObject({ integrity: { checksum: manifestChecksum } });
+    expect((await refreshRegistry(env)).notModified).toBe(true);
+    expect(manifestRequests).toBe(1);
+  });
+
+  it("keeps the last good data and metadata when a new snapshot fails verification", async () => {
+    const env = configureVerification();
+    publishManifest();
+    expect((await refreshRegistry(env)).source).toBe("remote");
+    const previousData = readFileSync(getCachePath(), "utf8");
+    const previousMeta = readFileSync(getMetaPath(), "utf8");
+    serverPayload = { ...testPayload, prompts: testPayload.prompts.slice(1) };
+    serverETag = "etag-new";
+    for (const checksum of [manifestChecksum, null]) {
+      manifestChecksum = checksum;
+      const fallback = await refreshRegistry(env);
+      expect(fallback.source).toBe("cache");
+      expect(fallback.notModified).not.toBe(true);
+      expect(readFileSync(getCachePath(), "utf8")).toBe(previousData);
+      expect(readFileSync(getMetaPath(), "utf8")).toBe(previousMeta);
+    }
+  });
+
+  it("rechecks a modified cache before using its ETag and uses bundled data if verification fails", async () => {
+    const env = configureVerification();
+    publishManifest();
+    expect((await loadRegistry(env)).source).toBe("remote");
+    writeFileSync(getCachePath(), JSON.stringify({ ...testPayload, prompts: testPayload.prompts.slice(1) }));
+    manifestChecksum = null;
+    expect((await loadRegistry(env)).source).toBe("bundled");
+    expect(lastRequestETag).toBeNull();
+  });
+
+  it("fetches a custom registry without a manifest when verification is disabled", async () => {
+    const env = { ...process.env, JFP_REGISTRY_URL: `http://localhost:${serverPort}/api/prompts` };
+    expect((await loadRegistry(env)).source).toBe("remote");
+    expect(manifestRequests).toBe(0);
+    expect(readCacheMeta()).not.toHaveProperty("integrity");
   });
 });
