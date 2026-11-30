@@ -1,14 +1,18 @@
 /**
  * Tests for notes command — note management on prompts
  *
- * Tests error paths (no auth, prompt not found).
+ * Tests authentication and argument errors without network access.
  */
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { mkdtempSync } from "fs";
+import { join } from "path";
+import { tmpdir } from "os";
 import { notesCommand } from "../../src/commands/notes";
 
 let output: string[] = [];
 let errors: string[] = [];
 let exitCode: number | undefined;
+let env: NodeJS.ProcessEnv;
 
 const originalLog = console.log;
 const originalError = console.error;
@@ -18,6 +22,14 @@ beforeEach(() => {
   output = [];
   errors = [];
   exitCode = undefined;
+  const directory = mkdtempSync(join(tmpdir(), "jfp-notes-arguments-"));
+  env = {
+    ...process.env,
+    JFP_HOME: directory,
+    XDG_CONFIG_HOME: join(directory, ".config"),
+    JFP_TOKEN: undefined,
+    JFP_PREMIUM_API_URL: "http://127.0.0.1:1/api",
+  };
 
   console.log = (...args: unknown[]) => {
     output.push(args.join(" "));
@@ -38,44 +50,34 @@ afterEach(() => {
 });
 
 describe("notesCommand", () => {
-  it("exits with error for non-existent prompt (JSON)", async () => {
-    try {
-      await notesCommand("nonexistent-prompt-id", { json: true });
-    } catch (e) {
-      if ((e as Error).message !== "process.exit(1)") throw e;
-    }
+  it("requires authentication without requiring a local prompt first (JSON)", async () => {
+    await expect(notesCommand("unsynced-personal-prompt", { json: true }, env))
+      .rejects.toThrow("process.exit(1)");
     expect(exitCode).toBe(1);
     const json = JSON.parse(output.join(""));
     expect(json.error).toBe(true);
-    expect(json.code).toBe("not_found");
+    expect(json.code).toBe("not_authenticated");
   });
 
-  it("exits with error for non-existent prompt (text)", async () => {
-    try {
-      await notesCommand("nonexistent-prompt-id", {});
-    } catch (e) {
-      if ((e as Error).message !== "process.exit(1)") throw e;
-    }
+  it("explains how to authenticate for notes", async () => {
+    await expect(notesCommand("unsynced-personal-prompt", {}, env))
+      .rejects.toThrow("process.exit(1)");
     expect(exitCode).toBe(1);
-    // Error may go to console.log or console.error depending on implementation
     const allOutput = [...output, ...errors].join(" ");
-    expect(allOutput).toContain("not found");
+    expect(allOutput).toContain("logged in");
   });
 
-  it("requires authentication for valid prompt (JSON)", async () => {
-    // Use a known prompt ID from the registry
-    // The command checks prompt existence first, then auth
-    // With a valid prompt but no auth, should get not_authenticated
-    try {
-      // "analyze-code" is a common prompt in the registry
-      await notesCommand("analyze-code", { json: true });
-    } catch (e) {
-      if ((e as Error).message !== "process.exit(1)") throw e;
-    }
+  it.each(["", "   "])("rejects empty --add content instead of listing notes: %j", async (add) => {
+    await expect(notesCommand("idea-wizard", { json: true, add }, env))
+      .rejects.toThrow("process.exit(1)");
     expect(exitCode).toBe(1);
     const json = JSON.parse(output.join(""));
-    expect(json.error).toBe(true);
-    // Could be not_found (if prompt doesn't exist) or not_authenticated
-    expect(["not_found", "not_authenticated"]).toContain(json.code);
+    expect(json.code).toBe("empty_note");
+  });
+
+  it("rejects contradictory note mutations", async () => {
+    await expect(notesCommand("idea-wizard", { json: true, add: "A note", delete: "note-id" }, env))
+      .rejects.toThrow("process.exit(1)");
+    expect(JSON.parse(output.join("")).code).toBe("invalid_options");
   });
 });

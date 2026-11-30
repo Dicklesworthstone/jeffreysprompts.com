@@ -10,11 +10,10 @@
  */
 
 import chalk from "chalk";
-import boxen from "boxen";
-import { apiClient, isAuthError, requiresPremium } from "../lib/api-client";
+import { z } from "zod";
+import { ApiClient, isAuthError, requiresPremium } from "../lib/api-client";
 import { getAccessToken } from "../lib/credentials";
 import { shouldOutputJson } from "../lib/utils";
-import { loadRegistry } from "../lib/registry-loader";
 
 export interface NotesOptions {
   add?: string;
@@ -30,15 +29,25 @@ interface Note {
   updated_at: string;
 }
 
-interface NotesResponse {
-  notes: Note[];
-  prompt_id: string;
-}
+const timestampSchema = z.string().refine((value) => Number.isFinite(Date.parse(value)));
+const noteSchema = z.object({
+  id: z.string().min(1),
+  content: z.string(),
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema,
+});
+const notesResponseSchema = z.object({ promptId: z.string(), notes: z.array(noteSchema) });
+const createdNoteSchema = noteSchema.extend({ promptId: z.string() });
+const deletedNoteSchema = z.object({ deleted: z.literal(true), noteId: z.string() });
 
-interface NoteActionResponse {
-  success: boolean;
-  note?: Note;
-  message?: string;
+function normalizeNote(note: z.infer<typeof noteSchema>, promptId: string): Note {
+  return {
+    id: note.id,
+    prompt_id: promptId,
+    content: note.content,
+    created_at: note.createdAt,
+    updated_at: note.updatedAt,
+  };
 }
 
 function writeJson(payload: Record<string, unknown>): void {
@@ -49,25 +58,38 @@ function writeJsonError(code: string, message: string, extra: Record<string, unk
   writeJson({ error: true, code, message, ...extra });
 }
 
+function fail(options: NotesOptions, code: string, message: string): never {
+  if (shouldOutputJson(options)) writeJsonError(code, message);
+  else console.error(chalk.red(message));
+  process.exit(1);
+}
+
 /**
  * Notes command - view, add, or delete notes on prompts
  */
-export async function notesCommand(promptId: string, options: NotesOptions = {}): Promise<void> {
-  // Check if prompt exists in registry (including offline/synced)
-  const registry = await loadRegistry();
-  const prompt = registry.prompts.find((p) => p.id === promptId);
-
-  if (!prompt) {
-    if (shouldOutputJson(options)) {
-      writeJsonError("not_found", `Prompt not found: ${promptId}`);
-    } else {
-      console.error(chalk.red(`Prompt not found: ${promptId}`));
-    }
-    process.exit(1);
+export async function notesCommand(
+  promptId: string,
+  options: NotesOptions = {},
+  env = process.env
+): Promise<void> {
+  if (options.add !== undefined && options.delete !== undefined) {
+    fail(options, "invalid_options", "Use either --add or --delete, not both.");
+  }
+  if (options.add !== undefined && !options.add.trim()) {
+    fail(options, "empty_note", "Note content cannot be empty");
+  }
+  if (options.add !== undefined && options.add.trim().length > 10000) {
+    fail(options, "invalid_note", "Note content cannot exceed 10000 characters");
+  }
+  if (options.delete !== undefined && !options.delete.trim()) {
+    fail(options, "invalid_note_id", "A note ID is required for --delete");
+  }
+  if (!promptId.trim() || promptId === "." || promptId === "..") {
+    fail(options, "invalid_prompt_id", "A prompt ID is required");
   }
 
   // Check authentication
-  const token = await getAccessToken();
+  const token = await getAccessToken(env);
   if (!token) {
     if (shouldOutputJson(options)) {
       writeJsonError("not_authenticated", "You must be logged in to manage notes");
@@ -78,32 +100,36 @@ export async function notesCommand(promptId: string, options: NotesOptions = {})
     process.exit(1);
   }
 
-  // Handle delete
-  if (options.delete) {
-    return deleteNote(promptId, options.delete, options);
+  // The server owns prompt access. Requiring a local registry entry would make
+  // notes on unsynced personal prompts, or previously removed prompts, unusable.
+  const client = new ApiClient({ env });
+  if (options.delete !== undefined) {
+    return deleteNote(client, promptId, options.delete, options);
   }
 
-  // Handle add
-  if (options.add) {
-    return addNote(promptId, options.add, options);
+  if (options.add !== undefined) {
+    return addNote(client, promptId, options.add.trim(), options);
   }
 
-  // Default: list notes
-  return listNotes(promptId, options);
+  return listNotes(client, promptId, options);
 }
 
 /**
  * List notes for a prompt
  */
-async function listNotes(promptId: string, options: NotesOptions): Promise<void> {
-  const response = await apiClient.get<NotesResponse>(`/cli/notes/${promptId}`);
+async function listNotes(client: ApiClient, promptId: string, options: NotesOptions): Promise<void> {
+  const response = await client.get<unknown>(`/cli/notes/${encodeURIComponent(promptId)}`);
 
   if (!response.ok) {
     handleApiError(response, options);
     return;
   }
 
-  const { notes } = response.data!;
+  const parsed = notesResponseSchema.safeParse(response.data);
+  if (!parsed.success || parsed.data.promptId !== promptId) {
+    fail(options, "invalid_response", "The notes response is invalid or belongs to a different prompt.");
+  }
+  const notes = parsed.data.notes.map((note) => normalizeNote(note, promptId));
 
   if (shouldOutputJson(options)) {
     writeJson({
@@ -137,18 +163,9 @@ async function listNotes(promptId: string, options: NotesOptions): Promise<void>
 /**
  * Add a note to a prompt
  */
-async function addNote(promptId: string, content: string, options: NotesOptions): Promise<void> {
-  if (!content.trim()) {
-    if (shouldOutputJson(options)) {
-      writeJsonError("empty_note", "Note content cannot be empty");
-    } else {
-      console.log(chalk.red("Note content cannot be empty"));
-    }
-    process.exit(1);
-  }
-
-  const response = await apiClient.post<NoteActionResponse>(`/cli/notes/${promptId}`, {
-    content: content.trim(),
+async function addNote(client: ApiClient, promptId: string, content: string, options: NotesOptions): Promise<void> {
+  const response = await client.post<unknown>(`/cli/notes/${encodeURIComponent(promptId)}`, {
+    content,
   });
 
   if (!response.ok) {
@@ -156,7 +173,11 @@ async function addNote(promptId: string, content: string, options: NotesOptions)
     return;
   }
 
-  const { note } = response.data!;
+  const parsed = createdNoteSchema.safeParse(response.data);
+  if (!parsed.success || parsed.data.promptId !== promptId) {
+    fail(options, "invalid_response", "The created-note response is invalid or belongs to a different prompt.");
+  }
+  const note = normalizeNote(parsed.data, promptId);
 
   if (shouldOutputJson(options)) {
     writeJson({
@@ -168,19 +189,26 @@ async function addNote(promptId: string, content: string, options: NotesOptions)
   }
 
   console.log(chalk.green("✓") + " Note added to " + chalk.bold(promptId));
-  console.log(chalk.dim("  ID: " + note?.id));
-  console.log(chalk.dim("  Content: " + content.trim().substring(0, 50) + (content.length > 50 ? "..." : "")));
+  console.log(chalk.dim("  ID: " + note.id));
+  console.log(chalk.dim("  Content: " + note.content.substring(0, 50) + (note.content.length > 50 ? "..." : "")));
 }
 
 /**
  * Delete a note
  */
-async function deleteNote(promptId: string, noteId: string, options: NotesOptions): Promise<void> {
-  const response = await apiClient.delete<NoteActionResponse>(`/cli/notes/${promptId}/${noteId}`);
+async function deleteNote(client: ApiClient, promptId: string, noteId: string, options: NotesOptions): Promise<void> {
+  const response = await client.delete<unknown>(`/cli/notes/${encodeURIComponent(promptId)}`, {
+    body: JSON.stringify({ noteId }),
+  });
 
   if (!response.ok) {
     handleApiError(response, options);
     return;
+  }
+
+  const parsed = deletedNoteSchema.safeParse(response.data);
+  if (!parsed.success || parsed.data.noteId !== noteId) {
+    fail(options, "invalid_response", "The server did not confirm deletion of the requested note.");
   }
 
   if (shouldOutputJson(options)) {
@@ -216,6 +244,10 @@ function handleApiError(response: { ok: boolean; status: number; error?: string 
       console.log(chalk.dim("Upgrade at https://pro.jeffreysprompts.com/pricing"));
     }
     process.exit(1);
+  }
+
+  if (response.status === 404) {
+    fail(options, "not_found", response.error || "Prompt or note not found");
   }
 
   // Generic error

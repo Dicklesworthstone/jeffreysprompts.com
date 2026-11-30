@@ -7,7 +7,7 @@
  * - jfp collections <name> --add <prompt-id>: Add prompt to collection
  */
 import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync, existsSync } from "fs";
+import { mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { randomUUID } from "crypto";
@@ -36,14 +36,6 @@ function setupTestEnv(envOverrides: Record<string, string | undefined> = {}) {
   };
 
   const cleanup = () => {
-    try {
-      if (existsSync(testDir)) {
-        rmSync(testDir, { recursive: true, force: true });
-      }
-    } catch (e) {
-      // Ignore cleanup errors
-    }
-
     if (originalJfpHome === undefined) {
       delete process.env.JFP_HOME;
     } else {
@@ -256,7 +248,7 @@ describe("collectionsCommand - premium tier", () => {
 
       globalThis.fetch = mock(() =>
         Promise.resolve(
-          new Response(JSON.stringify(mockCollections), {
+          new Response(JSON.stringify({ ok: true, data: { collections: mockCollections } }), {
             status: 200,
             headers: { "Content-Type": "application/json" },
           })
@@ -285,7 +277,7 @@ describe("collectionsCommand - premium tier", () => {
 
       globalThis.fetch = mock(() =>
         Promise.resolve(
-          new Response(JSON.stringify([]), {
+          new Response(JSON.stringify({ ok: true, data: { collections: [] } }), {
             status: 200,
             headers: { "Content-Type": "application/json" },
           })
@@ -371,7 +363,7 @@ describe("collectionsCommand - premium tier", () => {
     try {
       globalThis.fetch = mock(() =>
         Promise.resolve(
-          new Response(JSON.stringify([]), {
+          new Response(JSON.stringify({ ok: true, data: { collections: [] } }), {
             status: 200,
             headers: { "Content-Type": "application/json" },
           })
@@ -482,8 +474,11 @@ describe("collectionShowCommand - add to collection", () => {
 
       globalThis.fetch = mock(() =>
         Promise.resolve(
-          new Response(JSON.stringify({ success: true, collection: "My Favorites", promptId: "idea-wizard" }), {
-            status: 200,
+          new Response(JSON.stringify({ ok: true, data: {
+            added: true, alreadyExists: false, collection: { id: "col-1", name: "My Favorites" },
+            addedItems: [{ id: "item-1", promptId: "idea-wizard", position: 0, notes: null }], skipped: 0,
+          } }), {
+            status: 201,
             headers: { "Content-Type": "application/json" },
           })
         )
@@ -502,10 +497,15 @@ describe("collectionShowCommand - add to collection", () => {
     }
   });
 
-  it("handles prompt not found in registry", async () => {
+  it("reports an inaccessible prompt without suggesting recreating the collection", async () => {
     const { fakeConfig, mockEnv, cleanup } = setupTestEnv();
     try {
       createCredentialsFile(fakeConfig, { tier: "premium" });
+
+      globalThis.fetch = mock(() => Promise.resolve(new Response(
+        JSON.stringify({ ok: false, error: { message: "Prompt not found" } }),
+        { status: 404, headers: { "Content-Type": "application/json" } }
+      )));
 
       try {
         await collectionShowCommand("My Favorites", { add: "nonexistent-prompt", json: true }, mockEnv);
@@ -517,23 +517,27 @@ describe("collectionShowCommand - add to collection", () => {
       const parsed = parseJson(output);
 
       expect(parsed.error).toBe(true);
-      // API client generic error handling wraps this
-      expect(parsed.code).toBe("api_error");
+      expect(parsed.code).toBe("not_found");
+      expect(parsed.message).toBe("Prompt not found");
+      expect(parsed.hint).toBeUndefined();
       expect(exitCode).toBe(1);
     } finally {
       cleanup();
     }
   });
 
-  it("handles already in collection (409)", async () => {
+  it("handles the canonical already-present receipt (200)", async () => {
     const { fakeConfig, mockEnv, cleanup } = setupTestEnv();
     try {
       createCredentialsFile(fakeConfig, { tier: "premium" });
 
       globalThis.fetch = mock(() =>
         Promise.resolve(
-          new Response(JSON.stringify({ error: "Already in collection" }), {
-            status: 409,
+          new Response(JSON.stringify({ ok: true, data: {
+            added: false, alreadyExists: true, collection: { id: "col-1", name: "My Favorites" },
+            promptIds: ["idea-wizard"], skipped: 1,
+          } }), {
+            status: 200,
             headers: { "Content-Type": "application/json" },
           })
         )
