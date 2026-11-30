@@ -11,7 +11,6 @@ use std::process::ExitCode;
 
 use serde::Serialize;
 
-use crate::registry::bundled_prompts;
 use crate::storage::Database;
 use crate::types::Prompt;
 
@@ -112,7 +111,7 @@ pub fn run(
     }
 
     // Open database
-    let db = match Database::open() {
+    let db = match Database::open_catalog() {
         Ok(db) => db,
         Err(e) => {
             if use_json {
@@ -123,15 +122,6 @@ pub fn run(
             return ExitCode::FAILURE;
         }
     };
-
-    // Seed if empty
-    let count = db.prompt_count().unwrap_or(0);
-    if count == 0 {
-        let prompts = bundled_prompts();
-        for prompt in &prompts {
-            let _ = db.upsert_prompt(prompt);
-        }
-    }
 
     // Get prompts to export
     let prompts: Vec<Prompt> = if ids.is_empty() || (ids.len() == 1 && ids[0] == "all") {

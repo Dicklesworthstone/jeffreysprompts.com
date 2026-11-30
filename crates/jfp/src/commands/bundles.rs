@@ -9,7 +9,8 @@ use std::process::ExitCode;
 
 use serde::Serialize;
 
-use crate::registry::{CatalogBundle, bundled_bundles, bundled_prompts};
+use crate::registry::{CatalogBundle, bundled_bundles};
+use crate::storage::Database;
 
 #[derive(Serialize)]
 struct BundlesOutput {
@@ -41,11 +42,15 @@ struct BundlePrompt {
     title: String,
 }
 
-fn prompt_title_map() -> HashMap<String, String> {
-    bundled_prompts()
-        .into_iter()
-        .map(|prompt| (prompt.id, prompt.title))
-        .collect()
+fn prompt_title_map(use_json: bool) -> Result<HashMap<String, String>, ExitCode> {
+    Database::open_catalog().and_then(|db| db.prompt_titles()).map_err(|e| {
+        if use_json {
+            println!("{}", serde_json::json!({"error": "database_error", "message": e.to_string()}));
+        } else {
+            eprintln!("Could not load the prompt catalog: {e}");
+        }
+        ExitCode::FAILURE
+    })
 }
 
 fn build_bundle_summary(
@@ -91,7 +96,10 @@ fn build_bundle_output(
 
 /// List all available bundles
 pub fn list_bundles(use_json: bool) -> ExitCode {
-    let titles_by_id = prompt_title_map();
+    let titles_by_id = match prompt_title_map(use_json) {
+        Ok(titles) => titles,
+        Err(code) => return code,
+    };
     let bundles: Vec<BundleSummary> = bundled_bundles()
         .iter()
         .map(|bundle| build_bundle_summary(bundle, &titles_by_id))
@@ -131,7 +139,10 @@ pub fn list_bundles(use_json: bool) -> ExitCode {
 
 /// Show details for a specific bundle
 pub fn show_bundle(id: &str, use_json: bool) -> ExitCode {
-    let titles_by_id = prompt_title_map();
+    let titles_by_id = match prompt_title_map(use_json) {
+        Ok(titles) => titles,
+        Err(code) => return code,
+    };
     let Some(bundle) = bundled_bundles().iter().find(|bundle| bundle.id == id) else {
         if use_json {
             println!("{}", serde_json::json!({ "error": "not_found", "id": id }));
@@ -173,6 +184,13 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    fn embedded_titles() -> HashMap<String, String> {
+        crate::registry::bundled_prompts()
+            .into_iter()
+            .map(|prompt| (prompt.id, prompt.title))
+            .collect()
+    }
+
     #[test]
     fn bundle_ids_are_unique() {
         let mut seen = HashSet::new();
@@ -187,7 +205,7 @@ mod tests {
 
     #[test]
     fn bundle_prompt_ids_exist_in_embedded_prompts() {
-        let titles_by_id = prompt_title_map();
+        let titles_by_id = embedded_titles();
         for bundle in bundled_bundles() {
             for prompt_id in &bundle.prompt_ids {
                 assert!(
@@ -202,7 +220,7 @@ mod tests {
 
     #[test]
     fn bundle_output_prompt_count_matches_definition() {
-        let titles_by_id = prompt_title_map();
+        let titles_by_id = embedded_titles();
         let bundle = bundled_bundles()
             .iter()
             .find(|bundle| bundle.id == "getting-started")

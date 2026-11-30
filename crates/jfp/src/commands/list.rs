@@ -8,7 +8,6 @@ use std::process::ExitCode;
 
 use serde::Serialize;
 
-use crate::registry::bundled_prompts;
 use crate::storage::Database;
 use crate::types::PromptSummary;
 
@@ -28,7 +27,7 @@ pub fn run(
     use_json: bool,
 ) -> ExitCode {
     // Try to open database
-    let db = match Database::open() {
+    let db = match Database::open_catalog() {
         Ok(db) => db,
         Err(e) => {
             if use_json {
@@ -39,17 +38,6 @@ pub fn run(
             return ExitCode::FAILURE;
         }
     };
-
-    // Check if database has prompts, if not, seed with bundled
-    let count = db.prompt_count().unwrap_or(0);
-    if count == 0 {
-        let prompts = bundled_prompts();
-        for prompt in &prompts {
-            if let Err(e) = db.upsert_prompt(prompt) {
-                eprintln!("Warning: Failed to seed prompt {}: {}", prompt.id, e);
-            }
-        }
-    }
 
     // List prompts with filters
     let prompts = match db.list_prompts_filtered(
@@ -100,8 +88,8 @@ pub fn run(
                 println!();
 
                 if let Some(desc) = &prompt.description {
-                    let truncated = if desc.len() > 60 {
-                        format!("{}...", &desc[..57])
+                    let truncated = if desc.chars().nth(60).is_some() {
+                        format!("{}...", desc.chars().take(57).collect::<String>())
                     } else {
                         desc.clone()
                     };

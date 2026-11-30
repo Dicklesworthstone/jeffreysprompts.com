@@ -5,7 +5,7 @@
 //! - Busy timeout for lock handling
 //! - Transactions for multi-step writes
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -33,6 +33,62 @@ impl Database {
     pub fn open() -> Result<Self> {
         let path = db_path();
         Self::open_at(&path)
+    }
+
+    /// Open the catalog used by discovery, rendering and export commands.
+    /// Recovery and refresh open the underlying store without seeding it.
+    pub fn open_catalog() -> Result<Self> {
+        let mut db = Self::open()?;
+        db.ensure_catalog()?;
+        Ok(db)
+    }
+
+    fn ensure_catalog(&mut self) -> Result<()> {
+        if !Self::needs_catalog(&self.conn)? {
+            return Ok(());
+        }
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Another reader, refresh or restore may have initialized the store.
+        if Self::needs_catalog(&tx)? {
+            for prompt in crate::registry::bundled_prompts() {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM prompts WHERE id = ?)",
+                    params![&prompt.id],
+                    |row| row.get(0),
+                )?;
+                if !exists {
+                    Self::upsert_prompt_in(&tx, &prompt)?;
+                }
+            }
+            Self::set_meta_in(&tx, "catalog_initialized", "1")?;
+            Self::set_meta_in(&tx, "data_version", &Utc::now().to_rfc3339())?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn needs_catalog(conn: &Connection) -> Result<bool> {
+        // Only extend a populated legacy store when its public rows all
+        // belong to the former example catalog. Preserve saved/local rows.
+        Ok(conn.query_row(
+            "WITH public AS (
+                SELECT id, author FROM prompts WHERE is_local = 0 AND saved_at IS NULL
+             )
+             SELECT NOT EXISTS (
+                 SELECT 1 FROM registry_meta WHERE key IN ('last_sync', 'catalog_initialized')
+             ) AND (
+                (NOT EXISTS (SELECT 1 FROM prompts) AND
+                 NOT EXISTS (SELECT 1 FROM registry_meta WHERE key = 'data_version'))
+                OR
+                (EXISTS (SELECT 1 FROM public) AND NOT EXISTS (
+                    SELECT 1 FROM public WHERE author IS NOT 'JeffreysPrompts'
+                    OR id NOT IN ('code-review', 'explain-code', 'write-tests', 'refactor',
+                                  'debug', 'documentation', 'optimize', 'api-design')
+                ))
+             )",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     /// Open or create the database at a specific path
@@ -290,9 +346,17 @@ impl Database {
                 tx.execute("DELETE FROM prompts WHERE id = ?", params![id])?;
             }
         }
+        Self::set_meta_in(&tx, "catalog_initialized", "1")?;
         Self::set_meta_in(&tx, "data_version", version)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Resolve bundle members against the same store used by show and copy.
+    pub fn prompt_titles(&self) -> Result<HashMap<String, String>> {
+        let mut stmt = self.conn.prepare("SELECT id, title FROM prompts")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Get a prompt by ID
@@ -715,6 +779,54 @@ fn str_to_var_type(s: &str) -> VariableType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_seed_is_complete_searchable_and_repeatable() -> Result<()> {
+        let mut db = Database::in_memory()?;
+        db.ensure_catalog()?;
+        let count = crate::registry::bundled_prompts().len();
+        assert_eq!(db.prompt_count()?, count);
+        assert!(db.search("wizard", 10)?.iter().any(|(p, _)| p.id == "idea-wizard"));
+        db.set_meta("data_version", "unchanged")?;
+        db.ensure_catalog()?;
+        assert_eq!(db.prompt_count()?, count);
+        assert_eq!(db.get_meta("data_version")?, "unchanged");
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_seed_upgrade_preserves_overrides_and_recovered_snapshots() -> Result<()> {
+        let mut db = Database::in_memory()?;
+        let mut demo = Prompt::new("debug", "Debug Helper", "old demo");
+        demo.author = Some("JeffreysPrompts".into());
+        db.upsert_prompt(&demo)?;
+        let mut local = Prompt::new("idea-wizard", "My version", "personal notes");
+        local.is_local = true;
+        db.upsert_prompt(&local)?;
+        db.ensure_catalog()?;
+        assert_eq!(db.get_prompt("idea-wizard")?.unwrap().content, "personal notes");
+        assert!(db.get_prompt("readme-reviser")?.is_some());
+        assert!(db.get_prompt("debug")?.is_some());
+
+        db.replace_prompts(&[demo], "restored")?;
+        db.ensure_catalog()?;
+        assert_eq!(db.prompt_count()?, 1);
+        db.replace_prompts(&[], "empty")?;
+        db.ensure_catalog()?;
+        assert_eq!(db.prompt_count()?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_seed_does_not_extend_an_authoritative_registry() -> Result<()> {
+        let mut db = Database::in_memory()?;
+        let remote = Prompt::new("remote-only", "Remote only", "remote data");
+        db.replace_registry_prompts(&[remote], "synced")?;
+        db.ensure_catalog()?;
+        assert_eq!(db.prompt_count()?, 1);
+        assert!(db.get_prompt("idea-wizard")?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn test_open_in_memory() -> Result<()> {

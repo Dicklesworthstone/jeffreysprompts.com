@@ -1,12 +1,12 @@
 //! Interactive mode fallback implementation.
 //!
-//! This provides a simple searchable terminal picker for bundled prompts
+//! This provides a simple searchable terminal picker for the active catalog
 //! without requiring the full Phase-5 TUI stack.
 
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
-use crate::registry::bundled_prompts;
+use crate::storage::Database;
 use crate::types::Prompt;
 
 fn prompt_line(prompt: &str) -> io::Result<String> {
@@ -85,7 +85,13 @@ pub fn run(use_json: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let mut prompts = bundled_prompts();
+    let mut prompts = match Database::open_catalog().and_then(|db| db.list_prompts()) {
+        Ok(prompts) => prompts,
+        Err(error) => {
+            eprintln!("Could not load the prompt catalog: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     if prompts.is_empty() {
         eprintln!("No prompts available.");
         return ExitCode::FAILURE;
