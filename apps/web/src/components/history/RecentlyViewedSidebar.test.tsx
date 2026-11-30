@@ -181,6 +181,20 @@ describe("RecentlyViewedSidebar", () => {
     });
   });
 
+  it("reopens known bundles and workflows without linking removed items", async () => {
+    mockListHistory.mockResolvedValue([
+      { ...promptEntry, id: "b", resourceType: "bundle", resourceId: "getting-started" },
+      { ...promptEntry, id: "w", resourceType: "workflow", resourceId: "new-feature" },
+      { ...promptEntry, id: "old", resourceType: "workflow", resourceId: "removed-template" },
+    ]);
+    render(<RecentlyViewedSidebar />);
+    expect(await screen.findByRole("link", { name: "New Feature Development" }))
+      .toHaveAttribute("href", "/es/workflows/new-feature");
+    expect(screen.getByRole("link", { name: "Getting Started" }))
+      .toHaveAttribute("href", "/es/bundles/getting-started");
+    expect(screen.getByText("removed-template").closest("a")).toBeNull();
+  });
+
   it("clears history on clear button click", async () => {
     mockListHistory.mockResolvedValue([promptEntry]);
     render(<RecentlyViewedSidebar />);

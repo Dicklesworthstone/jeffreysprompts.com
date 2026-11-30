@@ -9,10 +9,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
 import { localizeHref } from "@/i18n/config";
-import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
+import { resolveHistoryEntry } from "@/lib/history/resolve-entry";
 import { clearHistoryForUser, getOrCreateLocalUserId, listHistory } from "@/lib/history/client";
 import type { ViewHistoryEntry } from "@/lib/history/types";
-import { getCommunityPrompt } from "@/lib/swap-meet/data";
 
 const LIMIT = 8;
 
@@ -58,52 +57,10 @@ export function RecentlyViewedSidebar() {
     }
   }, [success, error]);
 
-  const entries = useMemo(() => {
-    return items.slice(0, LIMIT).map((entry) => {
-      if (entry.resourceType === "prompt" && entry.resourceId) {
-        const prompt = getPrompt(entry.resourceId);
-        return {
-          ...entry,
-          title: prompt?.title ?? entry.resourceId,
-          category: prompt?.category ?? null,
-          href: prompt ? localizeHref(locale, `/prompts/${prompt.id}`) : null,
-          kindLabel: "Prompt",
-        };
-      }
-
-      if (entry.resourceType === "community-prompt" && entry.resourceId) {
-        const prompt = getCommunityPrompt(entry.resourceId);
-        return {
-          ...entry,
-          title: prompt?.title ?? entry.resourceId,
-          category: prompt?.category ?? null,
-          href: prompt ? localizeHref(locale, `/swap-meet/${prompt.id}`) : null,
-          kindLabel: "Community Prompt",
-        };
-      }
-
-      if (entry.resourceType === "search") {
-        const query = entry.searchQuery ?? "";
-        return {
-          ...entry,
-          title: query ? `Search: ${query}` : "Search",
-          category: null,
-          href: query
-            ? localizeHref(locale, `/?q=${encodeURIComponent(query)}`)
-            : localizeHref(locale, "/"),
-          kindLabel: "Search",
-        };
-      }
-
-      return {
-        ...entry,
-        title: entry.resourceId ?? entry.resourceType,
-        category: null,
-        href: null,
-        kindLabel: entry.resourceType,
-      };
-    });
-  }, [items, locale]);
+  const entries = useMemo(
+    () => items.slice(0, LIMIT).map((entry) => resolveHistoryEntry(entry, locale)),
+    [items, locale]
+  );
 
   return (
     <Card className="h-fit">

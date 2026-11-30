@@ -10,10 +10,9 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
 import { localizeHref } from "@/i18n/config";
-import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
+import { resolveHistoryEntry } from "@/lib/history/resolve-entry";
 import { clearHistoryForUser, getOrCreateLocalUserId, listHistory } from "@/lib/history/client";
 import type { ViewHistoryEntry } from "@/lib/history/types";
-import { getCommunityPrompt } from "@/lib/swap-meet/data";
 
 const LIMIT = 100;
 
@@ -65,52 +64,10 @@ export default function HistoryPage() {
     }
   }, [success, error]);
 
-  const resolvedItems = useMemo(() => {
-    return items.map((entry) => {
-      if (entry.resourceType === "prompt" && entry.resourceId) {
-        const prompt = getPrompt(entry.resourceId);
-        return {
-          ...entry,
-          title: prompt?.title ?? entry.resourceId,
-          category: prompt?.category ?? null,
-          href: prompt ? localizeHref(locale, `/prompts/${prompt.id}`) : null,
-          kindLabel: "Prompt",
-        };
-      }
-
-      if (entry.resourceType === "community-prompt" && entry.resourceId) {
-        const prompt = getCommunityPrompt(entry.resourceId);
-        return {
-          ...entry,
-          title: prompt?.title ?? entry.resourceId,
-          category: prompt?.category ?? null,
-          href: prompt ? localizeHref(locale, `/swap-meet/${prompt.id}`) : null,
-          kindLabel: "Community Prompt",
-        };
-      }
-
-      if (entry.resourceType === "search") {
-        const searchQuery = entry.searchQuery ?? "";
-        return {
-          ...entry,
-          title: searchQuery ? `Search: ${searchQuery}` : "Search",
-          category: null,
-          href: searchQuery
-            ? localizeHref(locale, `/?q=${encodeURIComponent(searchQuery)}`)
-            : localizeHref(locale, "/"),
-          kindLabel: "Search",
-        };
-      }
-
-      return {
-        ...entry,
-        title: entry.resourceId ?? entry.resourceType,
-        category: null,
-        href: null,
-        kindLabel: entry.resourceType,
-      };
-    });
-  }, [items, locale]);
+  const resolvedItems = useMemo(
+    () => items.map((entry) => resolveHistoryEntry(entry, locale)),
+    [items, locale]
+  );
 
   const filteredItems = useMemo(() => {
     const term = query.trim().toLowerCase();
