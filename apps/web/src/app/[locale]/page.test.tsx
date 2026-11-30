@@ -1,10 +1,12 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { prompts } from "@jeffreysprompts/core/prompts/registry";
+import type { RatingSummary } from "@/lib/ratings/rating-store";
 import { RegistryProvider } from "@/contexts/registry-context";
 import Home from "./page";
 
+const ratings = vi.hoisted(() => ({ summaries: {} as Record<string, RatingSummary> }));
 const navigation = vi.hoisted(() => ({
   params: new URLSearchParams("q=quasarlattice"),
   router: { push: vi.fn(), replace: vi.fn() },
@@ -20,17 +22,20 @@ vi.mock("next/navigation", () => ({
 // presentation and separately loaded recommendation/modal panels are excluded.
 vi.mock("next/dynamic", () => ({ default: () => () => null }));
 vi.mock("@/components/Hero", () => ({ Hero: () => null }));
+vi.mock("@/components/landing", () => ({ FeaturedPromptsSection: () => null, ForYouPromptsSection: () => null }));
 vi.mock("@/components/PromptGrid", () => ({
   PromptGrid: ({ prompts }: { prompts: Prompt[] }) => (
     <ul aria-label="Browse results">{prompts.map((prompt) => <li key={prompt.id}>{prompt.title}</li>)}</ul>
   ),
 }));
 vi.mock("@/hooks/useAllRatings", () => ({
-  useAllRatings: () => ({ summaries: {}, loading: false }),
+  useAllRatings: () => ({ ...ratings, loading: false }),
 }));
 
 afterEach(() => {
   cleanup();
+  navigation.params = new URLSearchParams("q=quasarlattice");
+  ratings.summaries = {};
   vi.unstubAllGlobals();
 });
 
@@ -57,5 +62,56 @@ describe("Home catalog refresh", () => {
     expect(screen.getByRole("list", { name: "Browse results" }).children).toHaveLength(1);
     expect(screen.getByText("fresh-catalog")).toBeInTheDocument();
     expect(screen.getByText(/1 prompt matching/)).toBeInTheDocument();
+  });
+
+  it("exposes the whole catalog and applies ratings and sorting before paging", async () => {
+    const catalog = Array.from({ length: 510 }, (_, index): Prompt => ({
+      ...prompts[0], id: `quasarlattice-${String(index).padStart(3, "0")}`,
+      title: `Quasarlattice ${index}`, featured: false, category: "debugging",
+    }));
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(() => Promise.resolve(Response.json({
+      schemaVersion: 1, version: "2.0.0", generatedAt: "2026-01-01T00:00:00.000Z",
+      prompts: catalog, meta: { promptCount: catalog.length },
+    }))));
+    const tree = () => <RegistryProvider><Home /></RegistryProvider>;
+    const { rerender } = render(tree());
+    const grid = screen.getByRole("list", { name: "Browse results" });
+    await waitFor(() => expect(screen.getByText(/510 prompts matching/)).toBeInTheDocument());
+    expect(grid.children).toHaveLength(48);
+    fireEvent.click(screen.getByRole("button", { name: "Show more prompts" }));
+    expect(grid.children).toHaveLength(96);
+
+    const firstPageTitles = new Set(Array.from(grid.children, (card) => card.textContent));
+    const best = catalog.find((prompt) => !firstPageTitles.has(prompt.title))!;
+    ratings.summaries[best.id] = {
+      contentType: "prompt", contentId: best.id, total: 2, upvotes: 2,
+      downvotes: 0, approvalRate: 100, lastUpdated: null,
+    };
+    navigation.params = new URLSearchParams("q=quasarlattice&sort=rating");
+    rerender(tree());
+    const sorted = screen.getByRole("list", { name: "Browse results" });
+    expect(sorted.children).toHaveLength(48);
+    expect(sorted.firstElementChild).toHaveTextContent(best.title);
+
+    navigation.params = new URLSearchParams("q=quasarlattice&minRating=90");
+    rerender(tree());
+    expect(screen.getByRole("list", { name: "Browse results" }).children).toHaveLength(1);
+    expect(screen.getByRole("list", { name: "Browse results" })).toHaveTextContent(best.title);
+    const categories = screen.getByRole("group", { name: "Filter by category" });
+    const category = within(categories).getByRole("button", { name: /debugging/i });
+    expect(within(category).getByText("1")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show more prompts" })).not.toBeInTheDocument();
+
+    navigation.params = new URLSearchParams();
+    rerender(tree());
+    await waitFor(() => expect(screen.getByText("504 prompts to browse")).toBeInTheDocument());
+    const browse = screen.getByRole("list", { name: "Browse results" });
+    // Six entries are already shown in the landing page's featured section.
+    for (let page = 1; page < Math.ceil(504 / 48); page++) {
+      fireEvent.click(screen.getByRole("button", { name: "Show more prompts" }));
+    }
+    expect(browse.children).toHaveLength(504);
+    expect(browse.lastElementChild).toHaveTextContent(catalog[509].title);
+    expect(screen.queryByRole("button", { name: "Show more prompts" })).not.toBeInTheDocument();
   });
 });
