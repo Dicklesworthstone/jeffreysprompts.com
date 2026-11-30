@@ -52,7 +52,7 @@ function writeJsonError(code: string, message: string, extra: Record<string, unk
 }
 
 function updateOfflineLibrary(prompt: SyncedPrompt, account: string): void {
-  const previous = readOfflineLibrarySnapshot();
+  const previous = readOfflineLibrarySnapshot(process.env, account);
   const snapshot = previous?.account === account ? previous : {
     schemaVersion: 2 as const,
     prompts: (previous?.prompts ?? []).map((cached) => {
@@ -78,9 +78,9 @@ function updateOfflineLibrary(prompt: SyncedPrompt, account: string): void {
   }
   // Saving one bookmark cannot certify a complete library, and a previous
   // account's memberships cannot become memberships of the current account.
+  const meta = readSyncMeta(process.env, account);
   writeOfflineLibrarySnapshot({ ...snapshot, prompts: newPrompts });
 
-  const meta = readSyncMeta();
   const newMeta: SyncMeta = meta
     ? { ...meta, promptCount: newPrompts.length }
     : {

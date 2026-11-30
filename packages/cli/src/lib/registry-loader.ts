@@ -11,7 +11,7 @@ import { prompts as bundledPrompts, bundles as bundledBundles, workflows as bund
 import { PromptSchema } from "@jeffreysprompts/core/prompts/schema";
 import type { RegistryPayload } from "@jeffreysprompts/core/export";
 import { loadConfig, type JfpConfig } from "./config";
-import { readCachedPackPrompts, readOfflineLibrary, toOfflineLibraryPrompt } from "./offline";
+import { getLibraryAccount, readDeviceLibrary, readCachedPackPrompts, readOfflineLibrary, toOfflineLibraryPrompt } from "./offline";
 import chalk from "chalk";
 import { atomicWriteFileSync } from "./utils";
 
@@ -37,6 +37,8 @@ interface RegistryLoadOptions {
   offline?: boolean;
   /** Include cached account-library and premium-pack content in the local catalog. */
   includeAccountCache?: boolean;
+  /** Search historical account snapshots on this device (explicit --local). */
+  includeDeviceHistory?: boolean;
   /** Reject incomplete reads so a long-lived consumer can keep its last snapshot. */
   strict?: boolean;
 }
@@ -194,8 +196,9 @@ function loadLocalPrompts(dir: string, strict = false): Prompt[] {
   return prompts;
 }
 
-function loadOfflinePrompts(env = process.env): Prompt[] {
-  const offline = readOfflineLibrary(env);
+async function loadOfflinePrompts(env: NodeJS.ProcessEnv, deviceHistory = false): Promise<Prompt[]> {
+  const account = await getLibraryAccount(env);
+  const offline = deviceHistory ? readDeviceLibrary(env, account) : readOfflineLibrary(env, account);
   return offline.map(toOfflineLibraryPrompt);
 }
 
@@ -329,7 +332,7 @@ export async function loadRegistry(
     ? loadLocalPrompts(config.localPrompts.dir, options.strict)
     : [];
   
-  const offlinePrompts = options.includeAccountCache === false ? [] : loadOfflinePrompts(env);
+  const offlinePrompts = options.includeAccountCache === false ? [] : await loadOfflinePrompts(env, options.includeDeviceHistory);
   const packPrompts = options.includeAccountCache === false ? [] : readCachedPackPrompts(env);
 
   if (cachedPrompts.length || (options.strict && cachedPromptValidation.isArray)) {
@@ -408,7 +411,7 @@ export async function refreshRegistry(
     ? loadLocalPrompts(config.localPrompts.dir, options.strict)
     : [];
   
-  const offlinePrompts = loadOfflinePrompts(env);
+  const offlinePrompts = await loadOfflinePrompts(env);
   const packPrompts = readCachedPackPrompts(env);
 
   const remote = await fetchRegistry(

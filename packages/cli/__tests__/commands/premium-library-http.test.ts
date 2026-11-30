@@ -310,12 +310,15 @@ describe("premium library commands through the executable and canonical HTTP API
       expect(ids((await test.run("list")).payload.prompts)).toEqual(["local-note", "public-saved", "public-unsaved"]);
       const historical = await test.run("search", "nebula", "--local", "--limit", "20");
       expect(ids(historical.payload.results)).toEqual(expect.arrayContaining(["mine-only", "foreign-pack-only", "local-note"]));
+      expect((await test.run("sync", "--status")).payload).toMatchObject({ synced: false, promptCount: 0 });
+      expect((await test.run("show", "mine-only")).exit).toBe(1);
+      expect((await test.run("save", "mine-only")).payload.code).toBe("not_found");
       const saved = await test.run("save", "public-unsaved");
       expect(saved.exit).toBe(0);
       const switched = JSON.parse(readFileSync(test.library, "utf8"));
       expect(switched.account).not.toBe(original.account);
       expect(switched.completeScopes).toEqual([]);
-      expect(switched.prompts.find((prompt: { id: string }) => prompt.id === "mine-only").sources).toBeUndefined();
+      expect(ids(switched.prompts)).toEqual(["public-unsaved"]);
       expect(switched.prompts.find((prompt: { id: string }) => prompt.id === "public-unsaved").sources).toEqual(["saved"]);
       test.server.stop(true);
       const listed = await test.run("list", "--mine");
@@ -326,11 +329,15 @@ describe("premium library commands through the executable and canonical HTTP API
       expect(searched.payload.code).toBe("offline_scope_unavailable");
       expect((await test.run("search", "nebula", "--local")).exit).toBe(0);
 
-      // A complete snapshot from the previous token still cannot answer this account.
-      writeFileSync(test.library, JSON.stringify(original));
-      expect((await test.run("list", "--saved")).payload.code).toBe("offline_scope_unavailable");
+      // Switching back while offline restores the complete first account, without a resync.
       test.env.JFP_TOKEN = "integration-token";
-      expect((await test.run("list", "--saved")).payload.offline).toBe(true);
+      const restored = await test.run("list", "--saved");
+      expect(restored.payload.offline).toBe(true);
+      expect(ids(restored.payload.prompts)).toEqual(["mine-saved", "public-saved", "saved-private"]);
+      expect((await test.run("show", "mine-only")).exit).toBe(0);
+      const status = (await test.run("sync", "--status")).payload;
+      expect(status).toMatchObject({ synced: true, promptCount: 5, lastSync: original.lastSync });
+      expect(JSON.parse(readFileSync(status.libraryPath, "utf8")).account).toBe(original.account);
     } finally {
       test.server.stop(true);
     }

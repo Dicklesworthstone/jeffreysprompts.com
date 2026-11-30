@@ -16,7 +16,7 @@ import {
   type SyncedPrompt,
   type SyncMeta,
   getLibraryDir,
-  getLibraryPath,
+  getLibraryReadPath,
   getMetaPath,
   readOfflineLibrary,
   readSyncMeta,
@@ -86,8 +86,9 @@ function summarizePromptChanges(
  * Show sync status
  */
 async function showStatus(options: SyncOptions): Promise<void> {
-  const meta = readSyncMeta();
-  const prompts = readOfflineLibrary();
+  const account = await getLibraryAccount();
+  const meta = readSyncMeta(process.env, account);
+  const prompts = readOfflineLibrary(process.env, account);
   const user = await getCurrentUser();
   const loggedIn = await isLoggedIn();
 
@@ -96,7 +97,7 @@ async function showStatus(options: SyncOptions): Promise<void> {
       synced: meta !== null,
       lastSync: meta?.lastSync ?? null,
       promptCount: prompts.length,
-      libraryPath: getLibraryPath(),
+      libraryPath: getLibraryReadPath(process.env, account),
       authenticated: loggedIn,
       user: user ? { email: user.email, tier: user.tier } : null,
     });
@@ -201,7 +202,7 @@ export async function syncCommand(options: SyncOptions = {}): Promise<void> {
       throw new PremiumLibraryError("The signed-in account changed during sync. Run 'jfp sync' again.", 409, "invalid_response");
     }
 
-    const existingPrompts = readOfflineLibrary();
+    const existingPrompts = readOfflineLibrary(process.env, account);
     const { changedPrompts, newPrompts, removedPrompts } = summarizePromptChanges(
       existingPrompts,
       incomingPrompts

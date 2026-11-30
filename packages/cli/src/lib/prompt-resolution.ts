@@ -9,7 +9,7 @@ import {
 import type { LoadedRegistry } from "./registry-loader";
 import { ApiClient, isAuthError, isNotFoundError } from "./api-client";
 import { loadCredentials } from "./credentials";
-import { getOfflinePromptAsPrompt, normalizePromptCategory } from "./offline";
+import { getLibraryAccount, getOfflinePromptAsPrompt, normalizePromptCategory } from "./offline";
 import { loadRegistry } from "./registry-loader";
 
 type PromptSource = "local" | "offline" | "api";
@@ -169,7 +169,7 @@ export async function resolvePromptById(
     return { prompt: localPrompt, source: "local" };
   }
 
-  const offlinePrompt = getOfflinePromptAsPrompt(promptId, env);
+  const offlinePrompt = getOfflinePromptAsPrompt(promptId, env, await getLibraryAccount(env));
   if (offlinePrompt) {
     return { prompt: offlinePrompt, source: "offline" };
   }

@@ -9,6 +9,7 @@ import {
   toOfflineLibraryPrompt,
   readOfflineScopes,
   readSyncMeta,
+  getLibraryAccount,
   formatSyncAge,
   type LibrarySource,
 } from "../lib/offline";
@@ -79,7 +80,7 @@ async function fetchPromptList(
       return {
         prompts: cached.map((prompt) => ({ ...toOfflineLibraryPrompt(prompt), sources: prompt.sources })),
         offline: true,
-        offlineAge: formatSyncAge(readSyncMeta()?.lastSync),
+        offlineAge: formatSyncAge(readSyncMeta(process.env, await getLibraryAccount())?.lastSync),
       };
     }
     code = "offline_scope_unavailable";

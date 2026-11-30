@@ -8,7 +8,7 @@ import {
 } from "@jeffreysprompts/core/search";
 import { shouldOutputJson } from "../lib/utils";
 import { loadRegistry } from "../lib/registry-loader";
-import { hasOfflineLibrary, readOfflineLibrary, toOfflineLibraryPrompt } from "../lib/offline";
+import { getLibraryAccount, hasOfflineLibrary, readOfflineLibrary, toOfflineLibraryPrompt } from "../lib/offline";
 import { isLoggedIn, loadCredentials } from "../lib/credentials";
 
 interface RecommendOptions {
@@ -75,8 +75,8 @@ function buildPreferences(options: RecommendOptions): RecommendationPreferences 
   };
 }
 
-function toPromptFromOffline(): Prompt[] {
-  const offline = readOfflineLibrary();
+function toPromptFromOffline(env: NodeJS.ProcessEnv, account: string | null): Prompt[] {
+  const offline = readOfflineLibrary(env, account);
   return offline.map(toOfflineLibraryPrompt);
 }
 
@@ -144,7 +144,7 @@ export async function recommendCommand(
     console.warn(chalk.yellow(`Warning: Limit capped to ${clampedLimit} for performance.`));
   }
 
-  const registry = await loadRegistry();
+  const registry = await loadRegistry(env);
   const prompts = registry.prompts;
 
   let mode: RecommendOutput["mode"] = "featured";
@@ -174,7 +174,8 @@ export async function recommendCommand(
       warning = "Preference filters are ignored when a seed prompt is provided.";
     }
   } else {
-    const savedPrompts = toPromptFromOffline();
+    const account = await getLibraryAccount(env);
+    const savedPrompts = toPromptFromOffline(env, account);
     const savedSignals = savedPrompts.map((prompt) => ({
       prompt,
       kind: "save" as const,
@@ -191,7 +192,7 @@ export async function recommendCommand(
     } else {
       mode = "featured";
       results = fallbackFeatured(prompts, clampedLimit);
-      warning = hasOfflineLibrary()
+      warning = hasOfflineLibrary(env, account)
         ? "No saved prompts found. Showing featured prompts instead."
         : "Run 'jfp sync' to enable personalized recommendations.";
     }

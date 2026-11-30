@@ -4,7 +4,7 @@
  * Provides network detection and cached data fallback for CLI commands.
  */
 
-import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync } from "fs";
+import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, readdirSync } from "fs";
 import { join, dirname } from "path";
 import { createHash } from "crypto";
 import {
@@ -329,19 +329,20 @@ export function releaseSyncLock(env = process.env): void {
 /**
  * Check if the synced library exists
  */
-export function hasOfflineLibrary(env = process.env): boolean {
-  return existsSync(getLibraryPath(env));
+export function hasOfflineLibrary(env = process.env, account?: string | null): boolean {
+  return readOfflineLibrarySnapshot(env, account) !== null;
 }
 
 /**
  * Read the sync metadata
  */
-export function readSyncMeta(env = process.env): SyncMeta | null {
-  const snapshot = readOfflineLibrarySnapshot(env);
+export function readSyncMeta(env = process.env, account?: string | null): SyncMeta | null {
+  const { snapshot, path } = locateLibrary(env, account);
+  if (!snapshot) return null;
   if (snapshot?.lastSync) {
     return { lastSync: snapshot.lastSync, promptCount: snapshot.prompts.length, version: "2.0.0" };
   }
-  const metaPath = getMetaPath(env);
+  const metaPath = join(dirname(path), "sync.meta.json");
   if (!existsSync(metaPath)) return null;
   try {
     return JSON.parse(readFileSync(metaPath, "utf-8")) as SyncMeta;
@@ -353,13 +354,12 @@ export function readSyncMeta(env = process.env): SyncMeta | null {
 /**
  * Read prompts from the synced library cache
  */
-export function readOfflineLibrary(env = process.env): SyncedPrompt[] {
-  return readOfflineLibrarySnapshot(env)?.prompts ?? [];
+export function readOfflineLibrary(env = process.env, account?: string | null): SyncedPrompt[] {
+  return readOfflineLibrarySnapshot(env, account)?.prompts ?? [];
 }
 
 /** Read prompt content and membership from one atomic file publication. */
-export function readOfflineLibrarySnapshot(env = process.env): OfflineLibrarySnapshot | null {
-  const libraryPath = getLibraryPath(env);
+function readSnapshotFile(libraryPath: string): OfflineLibrarySnapshot | null {
   if (!existsSync(libraryPath)) return null;
   try {
     const parsed = JSON.parse(readFileSync(libraryPath, "utf-8")) as unknown;
@@ -390,14 +390,68 @@ export function readOfflineLibrarySnapshot(env = process.env): OfflineLibrarySna
   }
 }
 
+function accountLibraryPath(env: NodeJS.ProcessEnv, account: string): string {
+  if (!/^[a-f0-9]{64}$/.test(account)) throw new Error("Invalid library account fingerprint");
+  return join(getLibraryDir(env), "accounts", account, "prompts.json");
+}
+
+/** The last-used library stays at the original path for offline-only clients. */
+function locateLibrary(env: NodeJS.ProcessEnv, account?: string | null) {
+  const path = getLibraryPath(env);
+  const snapshot = readSnapshotFile(path);
+  if (!account || (snapshot && (!snapshot.account || snapshot.account === account))) return { path, snapshot };
+  const archivedPath = accountLibraryPath(env, account);
+  const archived = readSnapshotFile(archivedPath);
+  return archived?.account === account ? { path: archivedPath, snapshot: archived } : { path, snapshot: null };
+}
+
+export function getLibraryReadPath(env = process.env, account?: string | null): string {
+  return locateLibrary(env, account).path;
+}
+
+export function readOfflineLibrarySnapshot(env = process.env, account?: string | null): OfflineLibrarySnapshot | null {
+  return locateLibrary(env, account).snapshot;
+}
+
+/** Explicit --local search includes already-downloaded content across device accounts. */
+export function readDeviceLibrary(env: NodeJS.ProcessEnv, account: string | null): SyncedPrompt[] {
+  const accountsDir = join(getLibraryDir(env), "accounts");
+  const byId = new Map<string, SyncedPrompt>();
+  const current = readSnapshotFile(getLibraryPath(env));
+  if (existsSync(accountsDir)) {
+    for (const dir of readdirSync(accountsDir, { withFileTypes: true })) {
+      if (!dir.isDirectory() || dir.name === current?.account || !/^[a-f0-9]{64}$/.test(dir.name)) continue;
+      const archived = readSnapshotFile(accountLibraryPath(env, dir.name));
+      if (archived?.account !== dir.name) continue;
+      for (const prompt of archived.prompts) byId.set(prompt.id, prompt);
+    }
+  }
+  for (const prompt of current?.prompts ?? []) byId.set(prompt.id, prompt);
+  if (account && account !== current?.account) {
+    for (const prompt of readOfflineLibrary(env, account)) byId.set(prompt.id, prompt);
+  }
+  return [...byId.values()];
+}
+
 export function writeOfflineLibrarySnapshot(snapshot: OfflineLibrarySnapshot, env = process.env): void {
-  atomicWriteFileSync(getLibraryPath(env), JSON.stringify(snapshot, null, 2));
+  const current = readSnapshotFile(getLibraryPath(env));
+  if (current?.account && current.account !== snapshot.account) {
+    // Publish the previous account's recoverable copy before replacing the
+    // device snapshot. Commands already hold the shared sync/save lock.
+    const archivedPath = accountLibraryPath(env, current.account);
+    atomicWriteFileSync(archivedPath, JSON.stringify(current), { mode: 0o600 });
+    const meta = readSyncMeta(env, current.account);
+    if (meta) {
+      atomicWriteFileSync(join(dirname(archivedPath), "sync.meta.json"), JSON.stringify(meta), { mode: 0o600 });
+    }
+  }
+  atomicWriteFileSync(getLibraryPath(env), JSON.stringify(snapshot, null, 2), { mode: 0o600 });
 }
 
 /** Null means the cache cannot answer this scope completely; it never means an empty scope. */
 export async function readOfflineScopes(scopes: LibrarySource[], env = process.env): Promise<SyncedPrompt[] | null> {
   const account = await getLibraryAccount(env);
-  const snapshot = readOfflineLibrarySnapshot(env);
+  const snapshot = readOfflineLibrarySnapshot(env, account);
   if (!snapshot || !account || snapshot.account !== account
     || scopes.some((scope) => !snapshot.completeScopes.includes(scope))) return null;
   return snapshot.prompts.filter((prompt) => scopes.some((scope) => prompt.sources?.includes(scope)));
@@ -406,16 +460,16 @@ export async function readOfflineScopes(scopes: LibrarySource[], env = process.e
 /**
  * Find a prompt by ID in the offline library cache
  */
-export function getOfflinePromptById(id: string, env = process.env): SyncedPrompt | null {
-  const prompts = readOfflineLibrary(env);
+export function getOfflinePromptById(id: string, env = process.env, account?: string | null): SyncedPrompt | null {
+  const prompts = readOfflineLibrary(env, account);
   return prompts.find((prompt) => prompt.id === id) ?? null;
 }
 
 /**
  * Get an offline prompt converted to the standard Prompt type
  */
-export function getOfflinePromptAsPrompt(id: string, env = process.env): Prompt | null {
-  const offline = getOfflinePromptById(id, env);
+export function getOfflinePromptAsPrompt(id: string, env = process.env, account?: string | null): Prompt | null {
+  const offline = getOfflinePromptById(id, env, account);
   if (!offline) return null;
   return toOfflineLibraryPrompt(offline);
 }

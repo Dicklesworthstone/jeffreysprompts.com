@@ -148,7 +148,7 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
   }
 
   const loggedIn = wantsLocalOnly ? false : await isLoggedIn();
-  const registry = await loadRegistry(process.env, { offline: wantsLocalOnly, includeAccountCache: !loggedIn });
+  const registry = await loadRegistry(process.env, { offline: wantsLocalOnly, includeAccountCache: !loggedIn, includeDeviceHistory: wantsLocalOnly });
   const creds = loggedIn ? await loadCredentials() : null;
   const isPremium = creds?.tier === "premium";
   const canAttemptPersonalSearch = isPremium || Boolean(process.env.JFP_TOKEN);
