@@ -26,7 +26,8 @@ export const config = {
     // - _next/static (static files)
     // - _next/image (image optimization files)
     // - favicon.ico, sitemap.xml, robots.txt
+    // - root service worker scripts and registry snapshots fetched without a locale
     // - monitoring (Sentry tunnel)
-    "/((?!api|_next/static|_next/image|favicon.ico|sitemap.xml|robots.txt|monitoring|icons|manifest.json|install\\.sh|install-cli\\.sh|opengraph-image|twitter-image).*)",
+    "/((?!api|_next/static|_next/image|favicon.ico|sitemap.xml|robots.txt|monitoring|(?:service-worker\\.js|sw\\.js|registry(?:\\.manifest)?\\.json)$|icons|manifest.json|install\\.sh|install-cli\\.sh|opengraph-image|twitter-image).*)",
   ],
 };
