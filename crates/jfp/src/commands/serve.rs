@@ -258,22 +258,10 @@ fn search_catalog(catalog: &Catalog, input: SearchInput) -> Result<CallToolResul
             .map(|prompt| (prompt, 0.0))
             .collect()
     } else {
-        // MCP queries are natural-language text, not executable FTS syntax.
-        // Quote each term and OR them, then filter before applying the limit.
-        let query = query
-            .split_whitespace()
-            .filter(|term| term.chars().any(char::is_alphanumeric))
-            .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
-            .collect::<Vec<_>>()
-            .join(" OR ");
-        if query.is_empty() {
-            Vec::new()
-        } else {
-            catalog
-                .search
-                .search(&query, catalog.prompts.len())
-                .map_err(|error| ErrorData::internal_error(error.to_string(), None))?
-        }
+        catalog
+            .search
+            .search_text(query, catalog.prompts.len())
+            .map_err(|error| ErrorData::internal_error(error.to_string(), None))?
     };
     results.retain(|(prompt, _)| {
         input

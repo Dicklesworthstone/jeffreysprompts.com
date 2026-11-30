@@ -760,6 +760,21 @@ impl Database {
         Ok(count as usize)
     }
 
+    /// Search user-supplied prose. Match any literal term, treating punctuation and
+    /// FTS operators as text. An input containing only punctuation has no hits.
+    pub fn search_text(&self, text: &str, limit: usize) -> Result<Vec<(Prompt, f64)>> {
+        let terms = text
+            .split_whitespace()
+            .filter(|term| term.chars().any(char::is_alphanumeric))
+            .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.search(&terms, limit)
+    }
+
     /// Full-text search using FTS5
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<(Prompt, f64)>> {
         // BM25 weights: id=5, title=3, description=2, content=1, tags=2
@@ -771,7 +786,7 @@ impl Database {
             FROM prompts_fts f
             JOIN prompts p ON f.id = p.id
             WHERE prompts_fts MATCH ?
-            ORDER BY score
+            ORDER BY score, p.id
             LIMIT ?
             "#,
         )?;
