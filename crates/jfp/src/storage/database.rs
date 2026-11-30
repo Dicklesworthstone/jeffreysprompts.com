@@ -16,6 +16,13 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::schema::{CREATE_SCHEMA, SCHEMA_VERSION};
 use crate::types::{Prompt, PromptVariable, VariableType};
 
+/// Identity of the installed catalog when an HTTP refresh starts.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RegistryState {
+    data_version: Option<String>,
+    pub etag: Option<String>,
+}
+
 /// Database wrapper with connection management
 pub struct Database {
     conn: Connection,
@@ -271,16 +278,66 @@ impl Database {
         Ok(())
     }
 
-    /// Reconcile an authoritative public registry snapshot.
-    ///
-    /// Local and saved prompts retain precedence. Only public IDs absent from
-    /// the snapshot are removed, preserving bundle membership for retained IDs.
-    /// The sync marker commits with the data, never ahead of a partial refresh.
-    pub fn replace_registry_prompts(
+    pub fn registry_state(&self, url: &str) -> Result<RegistryState> {
+        Self::read_registry_state(&self.conn, url)
+    }
+
+    fn read_registry_state(conn: &Connection, url: &str) -> Result<RegistryState> {
+        // Read the validator and data version from the same SQLite snapshot.
+        Ok(conn.query_row(
+            "SELECT version, CASE WHEN version = snapshot_version AND source = ?1 AND ?1 != '' THEN etag END
+             FROM (SELECT
+                 (SELECT value FROM registry_meta WHERE key = 'data_version') AS version,
+                 (SELECT value FROM registry_meta WHERE key = 'registry_http_version') AS snapshot_version,
+                 (SELECT value FROM registry_meta WHERE key = 'registry_http_source') AS source,
+                 NULLIF((SELECT value FROM registry_meta WHERE key = 'registry_http_etag'), '') AS etag)",
+            [url],
+            |row| Ok(RegistryState { data_version: row.get(0)?, etag: row.get(1)? }),
+        )?)
+    }
+
+    pub fn apply_registry_response(
         &mut self,
-        prompts: &[Prompt],
+        url: &str,
+        expected: &RegistryState,
+        response: crate::registry::RegistryResponse,
         synced_at: &str,
-    ) -> Result<()> {
+    ) -> Result<usize> {
+        use crate::registry::RegistryResponse;
+
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        ensure!(Self::read_registry_state(&tx, url)? == *expected,
+            "The catalog changed during refresh; retry to fetch the current snapshot");
+        match response {
+            RegistryResponse::NotModified => {
+                ensure!(expected.etag.is_some(), "Cannot revalidate an unknown registry snapshot");
+            }
+            RegistryResponse::Snapshot { prompts, etag } => {
+                Self::replace_registry_rows(&tx, &prompts)?;
+                Self::set_meta_in(&tx, "data_version", synced_at)?;
+                Self::set_meta_in(&tx, "registry_http_version", synced_at)?;
+                Self::set_meta_in(&tx, "registry_http_source", url)?;
+                Self::set_meta_in(&tx, "registry_http_etag", etag.as_deref().unwrap_or(""))?;
+            }
+        }
+        Self::set_meta_in(&tx, "last_sync", synced_at)?;
+        let count = tx.query_row("SELECT COUNT(*) FROM prompts", [], |row| row.get(0))?;
+        tx.commit()?;
+        Ok(count)
+    }
+
+    #[cfg(test)]
+    fn replace_registry_prompts(&mut self, prompts: &[Prompt], synced_at: &str) -> Result<()> {
+        let url = crate::registry::DEFAULT_REGISTRY_URL;
+        let state = self.registry_state(url)?;
+        self.apply_registry_response(url, &state, crate::registry::RegistryResponse::Snapshot {
+            prompts: prompts.to_vec(), etag: None,
+        }, synced_at)?;
+        Ok(())
+    }
+
+    /// Reconcile public rows while preserving saved and local prompt overrides.
+    fn replace_registry_rows(tx: &Connection, prompts: &[Prompt]) -> Result<()> {
         ensure!(!prompts.is_empty(), "Registry snapshot contains no prompts");
         let incoming_ids = validate_snapshot_ids(prompts)?;
         ensure!(
@@ -288,7 +345,6 @@ impl Database {
             "Public registry snapshot contains local or saved prompt metadata"
         );
 
-        let tx = self.conn.transaction()?;
         let existing = {
             let mut stmt = tx.prepare(
                 "SELECT id, (is_local != 0 OR saved_at IS NOT NULL) FROM prompts",
@@ -306,7 +362,7 @@ impl Database {
 
         for prompt in prompts {
             if !protected_ids.contains(prompt.id.as_str()) {
-                Self::upsert_prompt_in(&tx, prompt)?;
+                Self::upsert_prompt_in(tx, prompt)?;
             }
         }
         for (id, protected) in &existing {
@@ -316,9 +372,6 @@ impl Database {
             }
         }
 
-        Self::set_meta_in(&tx, "last_sync", synced_at)?;
-        Self::set_meta_in(&tx, "data_version", synced_at)?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -347,6 +400,8 @@ impl Database {
             }
         }
         Self::set_meta_in(&tx, "catalog_initialized", "1")?;
+        // Restoring a snapshot (even one with the same version) invalidates its HTTP identity.
+        tx.execute("DELETE FROM registry_meta WHERE key = 'registry_http_version'", [])?;
         Self::set_meta_in(&tx, "data_version", version)?;
         tx.commit()?;
         Ok(())

@@ -1,43 +1,39 @@
-//! Refresh the public registry as a validated, atomic SQLite snapshot.
-//!
-//! Failed or stale remote responses keep the existing offline store intact.
+//! Refresh the authoritative SQLite catalog without touching the Bun CLI's JSON cache.
 
 use std::process::ExitCode;
 
-use anyhow::{ensure, Result};
+use anyhow::Result;
 use chrono::Utc;
 use serde::Serialize;
 
-use crate::registry::RegistryLoader;
+use crate::registry::{DEFAULT_REGISTRY_URL, RegistryResponse, fetch_registry};
 use crate::storage::Database;
-use crate::types::{RegistryLoadResult, RegistrySource};
 
 #[derive(Serialize)]
 struct RefreshOutput {
     refreshed: bool,
     prompt_count: usize,
-    source: String,
+    source: &'static str,
 }
 
-fn apply_refresh(db: &mut Database, result: RegistryLoadResult) -> Result<RefreshOutput> {
-    ensure!(
-        !result.stale,
-        "Remote refresh failed; existing database and sync timestamp were preserved"
-    );
-    let source = match result.source {
-        RegistrySource::Remote => "remote",
-        RegistrySource::Cache => "cache",
-        _ => anyhow::bail!(
-            "No authoritative registry snapshot was received; existing database was preserved"
-        ),
+fn refresh(db: &mut Database, url: &str) -> Result<RefreshOutput> {
+    // A URL with credentials or query parameters can still serve a snapshot,
+    // but keep that URL out of on-disk metadata and re-fetch it unconditionally.
+    let endpoint = reqwest::Url::parse(url)?;
+    let source_key = if endpoint.username().is_empty() && endpoint.password().is_none()
+        && endpoint.query().is_none() && endpoint.fragment().is_none() {
+        endpoint.as_str()
+    } else {
+        ""
     };
-
-    db.replace_registry_prompts(&result.registry.prompts, &Utc::now().to_rfc3339())?;
-    Ok(RefreshOutput {
-        refreshed: true,
-        prompt_count: db.prompt_count()?,
-        source: source.to_string(),
-    })
+    let state = db.registry_state(source_key)?;
+    let response = fetch_registry(endpoint.as_str(), state.etag.as_deref())?;
+    let source = match &response {
+        RegistryResponse::NotModified => "cache",
+        RegistryResponse::Snapshot { .. } => "remote",
+    };
+    let prompt_count = db.apply_registry_response(source_key, &state, response, &Utc::now().to_rfc3339())?;
+    Ok(RefreshOutput { refreshed: true, prompt_count, source })
 }
 
 fn report_error(code: &str, message: &str, use_json: bool) -> ExitCode {
@@ -62,9 +58,8 @@ pub fn run(use_json: bool) -> ExitCode {
         Err(error) => return report_error("database_error", &error.to_string(), use_json),
     };
 
-    let result = RegistryLoader::new()
-        .refresh()
-        .and_then(|result| apply_refresh(&mut db, result));
+    let url = std::env::var("JFP_REGISTRY_URL").unwrap_or_else(|_| DEFAULT_REGISTRY_URL.to_owned());
+    let result = refresh(&mut db, &url);
     let output = match result {
         Ok(output) => output,
         Err(error) => return report_error("refresh_failed", &error.to_string(), use_json),
@@ -87,94 +82,63 @@ pub fn run(use_json: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{Prompt, Registry};
-
-    fn result(prompts: Vec<Prompt>, source: RegistrySource, stale: bool) -> RegistryLoadResult {
-        RegistryLoadResult {
-            registry: Registry::new(prompts),
-            source,
-            stale,
-        }
-    }
+    use crate::types::Prompt;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::thread;
 
     #[test]
-    fn fresh_remote_refresh_reconciles_data_and_search() -> Result<()> {
+    fn refresh_revalidates_the_installed_snapshot_and_keeps_it_on_failure() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/registry", listener.local_addr()?);
+        let server = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, body) in [
+                ("200 OK", r#"{"prompts":[{"id":"new","title":"New","content":"newword"}]}"#),
+                ("304 Not Modified", ""),
+                ("200 OK", r#"{"prompts":[]}"#),
+                ("503 Service Unavailable", ""),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let lines = BufReader::new(&stream).lines().map_while(std::result::Result::ok)
+                    .take_while(|line| !line.is_empty()).collect::<Vec<_>>();
+                requests.push(lines.iter().any(|line| line.eq_ignore_ascii_case("if-none-match: \"v1\"")));
+                write!(stream, "HTTP/1.1 {status}\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            requests
+        });
+
         let mut db = Database::in_memory()?;
         db.upsert_prompt(&Prompt::new("retired", "Retired", "retiredword"))?;
-
-        let output = apply_refresh(
-            &mut db,
-            result(
-                vec![Prompt::new("new", "New", "newword")],
-                RegistrySource::Remote,
-                false,
-            ),
-        )?;
-
-        assert!(output.refreshed);
-        assert_eq!(output.prompt_count, 1);
-        assert_eq!(output.source, "remote");
-        assert!(db.get_prompt("retired")?.is_none());
+        assert_eq!(refresh(&mut db, &url)?.source, "remote");
         assert!(db.search("retiredword", 10)?.is_empty());
+        let version = db.get_meta("data_version")?;
+        assert_eq!(refresh(&mut db, &url)?.source, "cache");
+        assert_eq!(db.get_meta("data_version")?, version);
+        let last_sync = db.get_meta("last_sync")?;
+        assert!(refresh(&mut db, &url).is_err());
+        assert!(refresh(&mut db, &url).is_err());
+        assert_eq!(db.get_meta("last_sync")?, last_sync);
         assert_eq!(db.search("newword", 10)?.len(), 1);
-        assert_eq!(db.get_meta("last_sync")?, db.get_meta("data_version")?);
+        assert_eq!(server.join().unwrap(), [false, true, true, true]);
         Ok(())
     }
 
     #[test]
-    fn revalidated_cache_is_an_authoritative_refresh() -> Result<()> {
+    fn restored_or_concurrently_changed_catalog_cannot_accept_old_validator() -> Result<()> {
         let mut db = Database::in_memory()?;
-        let output = apply_refresh(
-            &mut db,
-            result(
-                vec![Prompt::new("cached", "Cached", "cachedword")],
-                RegistrySource::Cache,
-                false,
-            ),
-        )?;
-        assert!(output.refreshed);
-        assert_eq!(output.source, "cache");
-        assert_eq!(db.search("cachedword", 10)?.len(), 1);
-        Ok(())
-    }
-
-    #[test]
-    fn failed_or_fallback_refresh_preserves_working_offline_store() -> Result<()> {
-        let mut db = Database::in_memory()?;
-        db.upsert_prompt(&Prompt::new("existing", "Existing", "originalword"))?;
-        db.set_meta("last_sync", "previous-sync")?;
-        db.set_meta("data_version", "previous-version")?;
-
-        for (source, stale) in [
-            (RegistrySource::Cache, true),
-            (RegistrySource::Bundled, false),
-            (RegistrySource::Local, false),
-        ] {
-            let refresh = result(
-                vec![Prompt::new("replacement", "Replacement", "replacementword")],
-                source,
-                stale,
-            );
-            assert!(apply_refresh(&mut db, refresh).is_err());
-            assert_eq!(db.prompt_count()?, 1);
-            assert_eq!(db.search("originalword", 10)?.len(), 1);
-            assert!(db.search("replacementword", 10)?.is_empty());
-            assert_eq!(db.get_meta("last_sync")?, "previous-sync");
-            assert_eq!(db.get_meta("data_version")?, "previous-version");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn empty_remote_snapshot_cannot_erase_the_registry() -> Result<()> {
-        let mut db = Database::in_memory()?;
-        db.upsert_prompt(&Prompt::new("existing", "Existing", "originalword"))?;
-        assert!(apply_refresh(
-            &mut db,
-            result(vec![], RegistrySource::Remote, false),
-        ).is_err());
-        assert_eq!(db.prompt_count()?, 1);
-        assert_eq!(db.search("originalword", 10)?.len(), 1);
+        let url = DEFAULT_REGISTRY_URL;
+        let prompt = Prompt::new("keep", "Keep", "keepword");
+        let state = db.registry_state(url)?;
+        let snapshot = RegistryResponse::Snapshot { prompts: vec![prompt.clone()], etag: Some("v1".into()) };
+        db.apply_registry_response(url, &state, snapshot, "v1-data")?;
+        let installed = db.registry_state(url)?;
+        assert!(db.registry_state("https://other.example/registry")?.etag.is_none());
+        assert!(db.apply_registry_response(url, &state, RegistryResponse::NotModified, "stale").is_err());
+        db.replace_prompts(&[prompt], "v1-data")?;
+        assert!(db.registry_state(url)?.etag.is_none());
+        assert!(db.apply_registry_response(url, &installed, RegistryResponse::NotModified, "stale").is_err());
+        assert_eq!(db.get_meta("last_sync")?, "v1-data");
         Ok(())
     }
 }
