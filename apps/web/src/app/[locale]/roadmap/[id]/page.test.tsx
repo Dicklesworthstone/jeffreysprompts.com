@@ -12,6 +12,8 @@ vi.mock("next/headers", () => ({
   }),
 }));
 
+vi.mock("./FeatureCommentForm", () => ({ FeatureCommentForm: () => null }));
+
 vi.mock("./FeatureVotePanel", () => ({
   FeatureVotePanel: ({ initialHasVoted }: { initialHasVoted: boolean }) => (
     <span>{initialHasVoted ? "Your vote is recorded" : "No personal vote"}</span>

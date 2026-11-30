@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => undefined }) }));
+vi.mock("@/app/[locale]/roadmap/[id]/FeatureCommentForm", () => ({ FeatureCommentForm: () => null }));
 vi.mock("@/app/[locale]/roadmap/[id]/FeatureVotePanel", () => ({ FeatureVotePanel: () => null }));
 
 beforeEach(() => {
@@ -14,6 +15,10 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 it("serves the published board and details through HTML and REST without storage credentials", async () => {
+  // Capture production storage policy before loading components compiled with
+  // Vitest's development JSX transform.
+  await import("@/lib/roadmap/roadmap-repository");
+  vi.stubEnv("NODE_ENV", "test");
   const list = await import("@/app/api/roadmap/route");
   const detail = await import("@/app/api/roadmap/[id]/route");
   const board = await import("@/app/[locale]/roadmap/page");

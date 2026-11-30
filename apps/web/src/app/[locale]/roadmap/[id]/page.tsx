@@ -20,6 +20,7 @@ import {
 import { USER_ID_COOKIE_NAME, UserIdConfigurationError, parseUserIdCookie } from "@/lib/user-id";
 import { localizeHref } from "@/i18n/config";
 import { FeatureVotePanel } from "./FeatureVotePanel";
+import { FeatureCommentForm } from "./FeatureCommentForm";
 
 interface Props {
   params: Promise<{ locale: string; id: string }>;
@@ -205,11 +206,8 @@ export default async function FeatureDetailPage({ params }: Props) {
           </div>
         )}
 
-        {/* Add comment placeholder */}
-        <Card className="p-4 border-dashed">
-          <p className="text-sm text-muted-foreground text-center">
-            Sign in to add a comment and vote on this feature.
-          </p>
+        <Card className="p-4">
+          <FeatureCommentForm featureId={feature.id} />
         </Card>
       </div>
     </div>
