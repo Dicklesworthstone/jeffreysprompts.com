@@ -337,3 +337,72 @@ describe("exportCommand", () => {
     expect(existsSync(join(testDir, "escaped.md"))).toBe(false);
   });
 });
+
+describe("bundle export through the Bun CLI", () => {
+  const cliPath = new URL("../../../../jfp.ts", import.meta.url).pathname;
+  let childEnv: NodeJS.ProcessEnv;
+
+  beforeAll(async () => {
+    const { prompts } = await import("@jeffreysprompts/core/prompts/registry");
+    const { bundles } = await import("@jeffreysprompts/core/prompts/bundles");
+    const home = join(testDir, "bundle-export");
+    const configDir = join(home, "jfp");
+    mkdirSync(join(configDir, "local"), { recursive: true });
+    const bundle = {
+      ...bundles[0], id: "review-session", title: "Review session", description: "Review before shipping",
+      promptIds: [prompts[1].id, prompts[0].id], workflow: "Review the documentation first.",
+    };
+    writeFileSync(join(configDir, "config.json"), JSON.stringify({
+      registry: { autoRefresh: false }, updates: { autoCheck: false },
+      localPrompts: { enabled: true, dir: join(configDir, "local") },
+    }));
+    writeFileSync(join(configDir, "registry.json"), JSON.stringify({
+      prompts: prompts.slice(0, 2), bundles: [bundle, { ...bundle, id: "incomplete", promptIds: ["unknown"] }],
+      workflows: [], version: "test",
+    }));
+    writeFileSync(join(configDir, "local", "override.json"), JSON.stringify({
+      ...prompts[1], title: "Local reviewer", content: "Read this overridden text as the first step.",
+    }));
+    childEnv = { ...process.env, JFP_HOME: home, XDG_CONFIG_HOME: home };
+  });
+
+  async function invoke(args: string[]) {
+    const child = Bun.spawn([process.execPath, cliPath, "export", ...args], {
+      env: childEnv, cwd: testDir, stdout: "pipe", stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+    ]);
+    return { stdout, stderr, code };
+  }
+
+  it("prints one curated document in published order using the active registry", async () => {
+    const { stdout, code } = await invoke(["--bundle", "review-session", "--stdout"]);
+    expect(code).toBe(0);
+    expect(stdout).toStartWith("# Review session");
+    expect(stdout).toContain("Review the documentation first.");
+    expect(stdout).toContain("Read this overridden text as the first step.");
+    expect(stdout.indexOf("- [Local reviewer]")).toBeLessThan(stdout.indexOf("- [The Idea Wizard]"));
+  }, 15000);
+
+  it("writes one named document for an ordered explicit selection", async () => {
+    const { prompts } = await import("@jeffreysprompts/core/prompts/registry");
+    const dir = join(testDir, "combined");
+    const { stdout, code } = await invoke([prompts[1].id, prompts[0].id, "--bundle", "kickoff", "--output-dir", dir, "--json"]);
+    expect(code).toBe(0);
+    const file = join(dir, "kickoff.md");
+    expect(JSON.parse(stdout).exported).toEqual([{ id: "kickoff", file }]);
+    expect(readFileSync(file, "utf8")).toContain("A collection of 2 prompts");
+    expect(existsSync(join(dir, prompts[0].id + ".md"))).toBe(false);
+  }, 15000);
+
+  it("reports missing bundles, unavailable members and unsafe names before writing", async () => {
+    for (const [id, error] of [["unknown", "not_found"], ["incomplete", "incomplete_bundle"], ["../escape", "invalid_bundle_name"]]) {
+      const dir = join(testDir, "rejected");
+      const { code, stdout } = await invoke(["--bundle", id, "--output-dir", dir, "--json"]);
+      expect(code).toBe(1);
+      expect(JSON.parse(stdout).code).toBe(error);
+      expect(existsSync(dir)).toBe(false);
+    }
+  }, 30000);
+});

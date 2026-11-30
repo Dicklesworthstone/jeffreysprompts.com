@@ -137,5 +137,5 @@ export async function bundleShowCommand(id: string, options: BundleShowOptions) 
     })
   );
 
-  console.log(chalk.dim("\nExport prompts with: jfp export <prompt-id>"));
+  console.log(chalk.dim(`\nExport this collection: jfp export --bundle ${bundle.id}`));
 }

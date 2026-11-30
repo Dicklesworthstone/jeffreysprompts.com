@@ -271,6 +271,8 @@ jfp random --category testing # Filtered random prompt
 jfp copy <id>                 # Copy to clipboard
 jfp export <id>               # Export as markdown
 jfp export <id> --format md   # Export as markdown (explicit)
+jfp export --bundle getting-started --stdout  # Bun CLI: print the curated bundle in order
+jfp export idea-wizard readme-reviser --bundle kickoff  # Bun CLI: write kickoff.md
 jfp render <id>               # Fill prompt variables/context
 jfp suggest "<task>"          # Task-based recommendations
 

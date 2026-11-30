@@ -1,9 +1,8 @@
 import { mkdirSync } from "fs";
-import { generatePromptMarkdown } from "@jeffreysprompts/core/export/markdown";
+import { generateBundleMarkdown, generatePromptMarkdown } from "@jeffreysprompts/core/export/markdown";
 import chalk from "chalk";
 import {
   exitWithDeprecatedSkillCommand,
-  shouldOutputJson,
   writeJsonStdout,
   writeStdout,
   atomicWriteFileSync,
@@ -17,6 +16,7 @@ interface ExportOptions {
   format?: string;
   outputDir?: string;
   all?: boolean;
+  bundle?: string;
   stdout?: boolean;
   json?: boolean;
 }
@@ -49,12 +49,36 @@ export async function exportCommand(
     process.exit(1);
   }
   
+  const fail = async (code: string, message: string, extra: Record<string, unknown> = {}): Promise<never> => {
+    if (jsonOutput) await writeJsonError(code, message, extra);
+    else console.error(chalk.red(message));
+    process.exit(1);
+  };
+
+  const bundleName = options.bundle;
+  if (bundleName !== undefined && !isSafeSkillId(bundleName)) {
+    return fail("invalid_bundle_name", "Use a safe bundle name containing letters, numbers or hyphens.");
+  }
+
   // Load registry dynamically (SWR pattern)
   const registry = await loadRegistry(env);
   
   let promptsToExport = [...registry.prompts];
   
-  if (!options.all) {
+  const selectCurated = bundleName !== undefined && !options.all && ids.length === 0;
+  const bundle = selectCurated ? registry.bundles.find((item) => item.id === bundleName) : undefined;
+  if (selectCurated) {
+    if (!bundle) return fail("not_found", `Bundle not found: ${bundleName}`);
+    if (!Array.isArray(bundle.promptIds) || !bundle.promptIds.length) {
+      return fail("incomplete_bundle", `Bundle has no members: ${bundleName}`);
+    }
+    const byId = new Map(registry.prompts.map((prompt) => [prompt.id, prompt]));
+    const missing = bundle.promptIds.filter((id) => !byId.has(id));
+    if (missing.length) {
+      return fail("incomplete_bundle", `Bundle contains unavailable prompts: ${missing.join(", ")}`, { missing });
+    }
+    promptsToExport = bundle.promptIds.map((id) => byId.get(id)!);
+  } else if (!options.all) {
     if (ids.length === 0) {
       if (jsonOutput) {
         await writeJsonError("missing_ids", "No prompts specified. Use <id> or --all");
@@ -66,7 +90,7 @@ export async function exportCommand(
     
     // Filter prompts by ID list
     const foundPrompts = [];
-    for (const id of ids) {
+    for (const id of bundleName ? new Set(ids) : ids) {
       const resolved = await resolvePromptById(id, { env, registry });
       if (!resolved.prompt) {
         if (jsonOutput) {
@@ -104,34 +128,37 @@ export async function exportCommand(
 
   const failed: { id: string; error: string }[] = [];
 
-  for (const [index, prompt] of promptsToExport.entries()) {
-    const content = generatePromptMarkdown(prompt);
+  const documents = bundleName
+    ? [{ id: bundleName, render: () => generateBundleMarkdown(promptsToExport, bundle ?? bundleName) }]
+    : promptsToExport.map((prompt) => ({ id: prompt.id, render: () => generatePromptMarkdown(prompt) }));
+  for (const [index, document] of documents.entries()) {
+    const content = document.render();
 
     if (options.stdout) {
       if (jsonOutput) {
-        results.push({ id: prompt.id, content });
+        results.push({ id: document.id, content });
       } else {
         await writeStdout(content + "\n");
-        if (index < promptsToExport.length - 1) {
+        if (index < documents.length - 1) {
           await writeStdout("\n---\n\n");
         }
       }
     } else {
-      if (!isSafeSkillId(prompt.id)) {
-        failed.push({ id: prompt.id, error: "Unsafe prompt id for filename" });
+      if (!isSafeSkillId(document.id)) {
+        failed.push({ id: document.id, error: "Unsafe prompt id for filename" });
         if (!jsonOutput) {
-          console.error(chalk.red(`Failed to export ${prompt.id}: unsafe prompt id for filename`));
+          console.error(chalk.red(`Failed to export ${document.id}: unsafe prompt id for filename`));
         }
         continue;
       }
 
-      const filename = resolveSafeChildPath(outputDir, `${prompt.id}.md`);
+      const filename = resolveSafeChildPath(outputDir, `${document.id}.md`);
       try {
         atomicWriteFileSync(filename, content);
-        results.push({ id: prompt.id, file: filename });
+        results.push({ id: document.id, file: filename });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        failed.push({ id: prompt.id, error: message });
+        failed.push({ id: document.id, error: message });
         if (!jsonOutput) {
           console.error(chalk.red(`Failed to write ${filename}: ${message}`));
         }

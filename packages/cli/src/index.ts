@@ -126,6 +126,7 @@ cli
   .option("--format <format>", "Format: md (default: md)")
   .option("--output-dir <dir>", "Directory to write exported files (default: current directory)")
   .option("--all", "Export all prompts")
+  .option("--bundle <name>", "Export a curated bundle by ID, or combine selected prompts into one named Markdown file")
   .option("--stdout", "Print to stdout")
   .option("--json", "Output JSON")
   .action(exportCommand);

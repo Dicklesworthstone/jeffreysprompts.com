@@ -1,6 +1,7 @@
 // packages/core/src/export/markdown.ts
 // Generate standalone markdown files from prompts
 
+import type { Bundle } from "../prompts/bundles";
 import type { Prompt } from "../prompts/types";
 import { getWorkflowSourceUrl, type Workflow } from "../prompts/workflows";
 import { getPrompt } from "../prompts/registry";
@@ -73,15 +74,22 @@ export function generatePromptMarkdown(prompt: Prompt): string {
 /**
  * Generate markdown bundle for multiple prompts
  */
-export function generateBundleMarkdown(prompts: Prompt[], title: string): string {
+export function generateBundleMarkdown(prompts: Prompt[], title: string | Bundle): string {
   const sections: string[] = [
-    `# ${title}`,
+    `# ${typeof title === "string" ? title : title.title}`,
     "",
     `A collection of ${prompts.length} prompts from JeffreysPrompts.com`,
     "",
-    "## Table of Contents",
-    "",
   ];
+
+  if (typeof title !== "string") {
+    sections.push(title.description, "", `**Author:** ${title.author}`, `**Version:** ${title.version}`, "");
+    if (title.workflow) sections.push("## Workflow", "", title.workflow, "");
+    if (title.whenToUse?.length) {
+      sections.push("## When to Use", "", ...title.whenToUse.map((use) => `- ${use}`), "");
+    }
+  }
+  sections.push("## Table of Contents", "");
 
   for (const prompt of prompts) {
     sections.push(`- [${prompt.title}](#${prompt.id})`);
