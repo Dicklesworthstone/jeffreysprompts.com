@@ -32,7 +32,8 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { searchPrompts, buildScorerIndex } from "@jeffreysprompts/core/search";
 import { renderPrompt, validatePromptVariables } from "@jeffreysprompts/core/template";
-import { loadRegistry } from "../lib/registry-loader";
+import { loadRegistry, refreshRegistry, type LoadedRegistry } from "../lib/registry-loader";
+import { loadConfig } from "../lib/config";
 import { type Prompt } from "@jeffreysprompts/core/prompts";
 import { truncateUtf8 } from "../lib/variables";
 import { version } from "../../package.json";
@@ -53,6 +54,7 @@ const RenderInput = z.object({
 }).strict();
 
 const MAX_CONTEXT_BYTES = 204800;
+const MIN_REMOTE_REFRESH_MS = 30_000;
 
 function toolError(code: string, message: string, details: Record<string, unknown> = {}) {
   return {
@@ -88,26 +90,34 @@ function printConfigSnippet(): void {
   console.log();
 }
 
-/**
- * Start the MCP server
- */
-export async function serveCommand(options: ServeOptions): Promise<void> {
-  if (options.config) {
-    printConfigSnippet();
-    return;
-  }
+function compileCatalog(prompts: Prompt[]) {
+  return {
+    prompts,
+    promptsMap: new Map(prompts.map((prompt) => [prompt.id, prompt])),
+    searchIndex: buildScorerIndex(prompts),
+    fingerprint: JSON.stringify(prompts),
+  };
+}
 
-  // Load registry from cache/remote/bundle (SWR pattern)
-  // This ensures we serve the latest prompts including offline/cached updates
-  const registry = await loadRegistry();
-  const prompts = registry.prompts;
-  
-  // Build lookup map and search index from loaded prompts
-  const promptsMap = new Map(prompts.map((p) => [p.id, p]));
-  const searchIndex = buildScorerIndex(prompts);
+/** Build a transport-independent server with one coherent, live catalog. */
+export async function createPromptServer(options: {
+  env?: NodeJS.ProcessEnv;
+  reloadIntervalMs?: number;
+} = {}): Promise<Server> {
+  const env = options.env ?? process.env;
+  const reloadIntervalMs = Math.max(10, options.reloadIntervalMs ?? 2000);
+  let registry: LoadedRegistry;
+  try {
+    registry = await loadRegistry(env, { offline: true, strict: true });
+  } catch {
+    // At startup there is no previous snapshot: retain the loader's offline
+    // fallback, including any usable local records, until the sources recover.
+    registry = await loadRegistry(env, { offline: true });
+  }
+  let catalog = compileCatalog(registry.prompts);
 
   function getPrompt(id: string): Prompt | undefined {
-    return promptsMap.get(id);
+    return catalog.promptsMap.get(id);
   }
 
   const server = new Server(
@@ -117,16 +127,91 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
     },
     {
       capabilities: {
-        prompts: {},
-        resources: {},
+        prompts: { listChanged: true },
+        resources: { listChanged: true },
         tools: {},
       },
     }
   );
 
+  let closed = false;
+  let started = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let nextRemoteAttempt = 0;
+  let lastReloadError: string | undefined;
+  const lifetime = new AbortController();
+
+  const keepCurrentCatalog = (error: unknown) => {
+    if (closed) return;
+    const message = error instanceof Error ? error.message : String(error);
+    if (message !== lastReloadError) {
+      console.error(`MCP catalog reload failed; keeping the previous catalog: ${message}`);
+      lastReloadError = message;
+    }
+  };
+
+  async function publish(next: LoadedRegistry): Promise<void> {
+    if (closed) return;
+    // A temporarily missing/invalid cache must not replace a live remote
+    // catalog with the older embedded snapshot.
+    if (registry.source !== "bundled" && next.source === "bundled") return;
+    const fingerprint = JSON.stringify(next.prompts);
+    if (fingerprint === catalog.fingerprint) {
+      registry = next;
+      lastReloadError = undefined;
+      return;
+    }
+    const nextCatalog = compileCatalog(next.prompts);
+    registry = next;
+    catalog = nextCatalog;
+    lastReloadError = undefined;
+    try {
+      await Promise.all([server.sendPromptListChanged(), server.sendResourceListChanged()]);
+    } catch (error) {
+      if (!closed) console.error("MCP catalog change notification failed:", error);
+    }
+  }
+
+  async function reload(): Promise<void> {
+    try {
+      await publish(await loadRegistry(env, { offline: true, strict: true }));
+    } catch (error) {
+      keepCurrentCatalog(error);
+    }
+    try {
+      const settings = loadConfig(env, { strict: true }).registry;
+      const fetchedAt = Date.parse(registry.meta?.fetchedAt ?? "");
+      const stale = !Number.isFinite(fetchedAt) || Date.now() - fetchedAt >= settings.cacheTtl * 1000;
+      if (!closed && settings.autoRefresh && stale && Date.now() >= nextRemoteAttempt) {
+        nextRemoteAttempt = Date.now() + MIN_REMOTE_REFRESH_MS;
+        await refreshRegistry(env, { signal: lifetime.signal, strict: true });
+        // Re-read after the network request so edits made while it was in
+        // flight are included, and partially written local files are rejected.
+        await publish(await loadRegistry(env, { offline: true, strict: true }));
+      }
+    } catch (error) {
+      keepCurrentCatalog(error);
+    } finally {
+      // Schedule only after completion: network timeouts cannot accumulate
+      // overlapping refreshes, and MCP requests never start network activity.
+      if (!closed) timer = setTimeout(() => void reload(), reloadIntervalMs).unref();
+    }
+  }
+
+  server.oninitialized = () => {
+    if (started || closed) return;
+    started = true;
+    void reload();
+  };
+  server.onclose = () => {
+    closed = true;
+    if (timer) clearTimeout(timer);
+    lifetime.abort();
+  };
+
   // MCP clients use these methods to populate their native prompt pickers.
   server.setRequestHandler(ListPromptsRequestSchema, async () => ({
-    prompts: prompts.map((prompt) => ({
+    prompts: catalog.prompts.map((prompt) => ({
       name: prompt.id,
       title: prompt.title,
       description: prompt.description,
@@ -161,7 +246,7 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
   // List available resources (all prompts)
   server.setRequestHandler(ListResourcesRequestSchema, async () => {
     return {
-      resources: prompts.map((prompt) => ({
+      resources: catalog.prompts.map((prompt) => ({
         uri: `prompt://${prompt.id}`,
         name: prompt.title,
         description: prompt.description,
@@ -262,6 +347,7 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
   // Handle tool calls
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params;
+    const { prompts, promptsMap, searchIndex } = catalog;
 
     if (name === "search_prompts") {
       const parsed = SearchInput.safeParse(args ?? {});
@@ -328,7 +414,7 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
       }
       const { id, variables = {}, context } = parsed.data;
 
-      const prompt = getPrompt(id);
+      const prompt = promptsMap.get(id);
       if (!prompt) {
         return toolError("not_found", `Prompt not found: ${id}`);
       }
@@ -367,7 +453,34 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
     };
   });
 
-  // Connect to stdio transport and run
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  return server;
+}
+
+/** Start the MCP server on stdio and stop background work on disconnect. */
+export async function serveCommand(options: ServeOptions): Promise<void> {
+  if (options.config) {
+    printConfigSnippet();
+    return;
+  }
+
+  const server = await createPromptServer();
+  const stop = () => { void server.close().catch(() => undefined); };
+  const interrupt = () => { process.exitCode = 130; stop(); };
+  const terminate = () => { process.exitCode = 143; stop(); };
+  const stopCatalog = server.onclose;
+  server.onclose = () => {
+    stopCatalog?.();
+    process.stdin.off("end", stop);
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", terminate);
+  };
+  process.stdin.once("end", stop);
+  process.once("SIGINT", interrupt);
+  process.once("SIGTERM", terminate);
+  try {
+    await server.connect(new StdioServerTransport());
+  } catch (error) {
+    await server.close();
+    throw error;
+  }
 }

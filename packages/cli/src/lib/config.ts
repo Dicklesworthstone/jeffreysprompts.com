@@ -201,7 +201,7 @@ function applyEnvOverrides(config: JfpConfig, env = process.env): JfpConfig {
   };
 }
 
-export function loadStoredConfig(env = process.env): JfpConfig {
+export function loadStoredConfig(env = process.env, options: { strict?: boolean } = {}): JfpConfig {
   const configFile = getConfigFile(env);
   const defaultConfig = createDefaultConfig(env);
 
@@ -211,6 +211,10 @@ export function loadStoredConfig(env = process.env): JfpConfig {
   try {
     const raw = readFileSync(configFile, "utf-8");
     const jsonParsed = JSON.parse(raw);
+
+    // Long-lived readers must not enable default network access or change
+    // directories because they observed a partially written configuration.
+    if (options.strict) PartialConfigSchema.parse(jsonParsed);
 
     // Validate sections independently so one error doesn't nuke the whole config
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -264,13 +268,14 @@ export function loadStoredConfig(env = process.env): JfpConfig {
       budgets: { ...defaultConfig.budgets, ...parsed.budgets },
     };
     return merged;
-  } catch {
+  } catch (error) {
+    if (options.strict) throw error;
     return defaultConfig;
   }
 }
 
-export function loadConfig(env = process.env): JfpConfig {
-  return applyEnvOverrides(loadStoredConfig(env), env);
+export function loadConfig(env = process.env, options: { strict?: boolean } = {}): JfpConfig {
+  return applyEnvOverrides(loadStoredConfig(env, options), env);
 }
 
 export function saveConfig(config: Partial<JfpConfig>, env = process.env): void {

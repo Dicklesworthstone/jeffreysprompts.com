@@ -1,9 +1,13 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync } from "fs";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { PromptListChangedNotificationSchema, ResourceListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import { createPromptServer } from "../../src/commands/serve";
+import { PromptSchema, type Prompt } from "@jeffreysprompts/core/prompts";
 
 describe("MCP prompt compilation over stdio", () => {
   const client = new Client({ name: "jfp-protocol-test", version: "1.0.0" });
@@ -123,5 +127,242 @@ describe("MCP prompt compilation over stdio", () => {
     expect(payload.context).toEqual({ bytes: 204797, truncated: true });
     expect(payload.rendered).not.toContain("�");
     expect(payload.rendered).toEndWith("[Context truncated to 204800 bytes]");
+  });
+});
+
+describe("live MCP catalog", () => {
+  const clients: Client[] = [];
+  const prompt: Prompt = {
+    id: "live-base", title: "Base catalog prompt", description: "Original catalog record",
+    content: "Original catalog prompt body", category: "workflow", tags: ["original"], author: "Test",
+    version: "1.0.0", created: "2026-01-01",
+  };
+
+  async function waitFor(predicate: () => boolean | Promise<boolean>): Promise<void> {
+    const deadline = Date.now() + 3000;
+    while (!await predicate()) {
+      if (Date.now() >= deadline) throw new Error("MCP catalog did not update");
+      await Bun.sleep(10);
+    }
+  }
+
+  async function start(registrySettings: Record<string, unknown> = {}, env: NodeJS.ProcessEnv = {}) {
+    const testDir = mkdtempSync(join(tmpdir(), "jfp-mcp-live-"));
+    const configHome = join(testDir, "config");
+    const configDir = join(configHome, "jfp");
+    const localDir = join(configDir, "local");
+    mkdirSync(localDir, { recursive: true });
+    const cachePath = join(configDir, "registry.json");
+    const writeCache = (prompts: Prompt[]) => writeFileSync(cachePath, JSON.stringify({
+      prompts: prompts.map((item) => PromptSchema.parse(item)), bundles: [], workflows: [], version: "live-test",
+    }));
+    const setRegistry = (settings: Record<string, unknown>) => writeFileSync(join(configDir, "config.json"), JSON.stringify({
+      registry: { autoRefresh: false, ...settings }, updates: { autoCheck: false },
+    }));
+    setRegistry(registrySettings);
+    writeCache([prompt]);
+
+    const server = await createPromptServer({
+      env: { ...process.env, JFP_HOME: testDir, XDG_CONFIG_HOME: configHome, ...env },
+      reloadIntervalMs: 10,
+    });
+    const client = new Client({ name: "live-catalog-test", version: "1.0.0" });
+    clients.push(client);
+    const changed = { prompts: 0, resources: 0 };
+    client.setNotificationHandler(PromptListChangedNotificationSchema, () => { changed.prompts++; });
+    client.setNotificationHandler(ResourceListChangedNotificationSchema, () => { changed.resources++; });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    return { client, server, cachePath, configDir, localDir, writeCache, setRegistry, changed };
+  }
+
+  afterEach(async () => {
+    await Promise.all(clients.splice(0).map((client) => client.close()));
+  });
+
+  it("reloads local additions, edits and removals across prompts, resources, rendering and search", async () => {
+    const { client, localDir, changed } = await start();
+    expect(client.getServerCapabilities()?.prompts?.listChanged).toBe(true);
+    expect(client.getServerCapabilities()?.resources?.listChanged).toBe(true);
+    const localPath = join(localDir, "local.json");
+    writeFileSync(localPath, JSON.stringify({
+      ...prompt, id: "local-template", title: "Nebula review", content: "Nebula review for {{TARGET}}",
+      variables: [{ name: "TARGET", type: "text", label: "Target", required: true }],
+    }));
+    await waitFor(() => changed.prompts === 1 && changed.resources === 1);
+    expect((await client.listPrompts()).prompts.map((item) => item.name)).toEqual(["live-base", "local-template"]);
+    expect((await client.listResources()).resources.map((item) => item.uri)).toContain("prompt://local-template");
+    expect((await client.getPrompt({ name: "local-template", arguments: { TARGET: "Atlas" } })).messages[0].content)
+      .toEqual({ type: "text", text: "Nebula review for Atlas" });
+    const found = await client.callTool({ name: "search_prompts", arguments: { query: "Nebula" } });
+    expect(JSON.parse((found.content as Array<{ text: string }>)[0].text).results[0].id).toBe("local-template");
+
+    writeFileSync(localPath, JSON.stringify({ ...prompt, id: "local-template", content: "Updated local prompt body" }));
+    await waitFor(() => changed.prompts === 2);
+    expect((await client.readResource({ uri: "prompt://local-template" })).contents[0]).toMatchObject({ text: "Updated local prompt body" });
+    expect((await client.callTool({ name: "render_prompt", arguments: { id: "local-template" } })).structuredContent)
+      .toEqual({ id: "local-template", rendered: "Updated local prompt body" });
+
+    renameSync(localPath, join(localDir, "local.disabled"));
+    await waitFor(() => changed.prompts === 3);
+    expect((await client.listPrompts()).prompts.map((item) => item.name)).toEqual(["live-base"]);
+    await expect(client.getPrompt({ name: "local-template" })).rejects.toThrow("Unknown prompt");
+  });
+
+  it("publishes complete cache replacements, including an empty catalog, without duplicate notifications", async () => {
+    const { client, writeCache, changed } = await start();
+    const replacement = { ...prompt, id: "replacement", title: "Replacement", content: "Current replacement prompt version" };
+    writeCache([replacement]);
+    await waitFor(() => changed.prompts === 1);
+    expect((await client.listPrompts()).prompts.map((item) => item.name)).toEqual(["replacement"]);
+    await expect(client.readResource({ uri: "prompt://live-base" })).rejects.toThrow("Prompt not found");
+    writeCache([replacement]);
+    await Bun.sleep(60);
+    expect(changed).toEqual({ prompts: 1, resources: 1 });
+    writeCache([]);
+    await waitFor(() => changed.prompts === 2);
+    expect((await client.listPrompts()).prompts).toEqual([]);
+    expect((await client.listResources()).resources).toEqual([]);
+    const found = await client.callTool({ name: "search_prompts", arguments: {} });
+    expect(JSON.parse((found.content as Array<{ text: string }>)[0].text).results).toEqual([]);
+  });
+
+  it("keeps its serving snapshot through malformed cache and local-file writes, then recovers", async () => {
+    const { client, cachePath, localDir, writeCache, changed } = await start();
+    writeFileSync(cachePath, '{"prompts":');
+    await Bun.sleep(60);
+    expect(changed.prompts).toBe(0);
+    expect((await client.readResource({ uri: "prompt://live-base" })).contents[0]).toMatchObject({ text: "Original catalog prompt body" });
+    writeCache([{ ...prompt, content: "Recovered catalog prompt body" }]);
+    await waitFor(() => changed.prompts === 1);
+    writeFileSync(join(localDir, "draft.json"), '{"id":"unfinished"');
+    writeCache([{ ...prompt, content: "Next complete snapshot" }]);
+    await Bun.sleep(60);
+    expect(changed.prompts).toBe(1);
+    expect((await client.readResource({ uri: "prompt://live-base" })).contents[0]).toMatchObject({ text: "Recovered catalog prompt body" });
+    writeFileSync(join(localDir, "draft.json"), JSON.stringify({ ...prompt, id: "finished" }));
+    await waitFor(() => changed.prompts === 2);
+    expect((await client.readResource({ uri: "prompt://live-base" })).contents[0]).toMatchObject({ text: "Next complete snapshot" });
+    expect((await client.listPrompts()).prompts.map((item) => item.name)).toContain("finished");
+  });
+
+  it("honors disabled network refresh and refreshes stale feeds without fetching per MCP request", async () => {
+    let requests = 0;
+    const feed = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch: () => {
+        requests++;
+        return Response.json({ prompts: [{ ...prompt, id: "from-feed" }], version: "new" });
+      },
+    });
+    try {
+      const settings = { remote: feed.url.toString(), cacheTtl: 0 };
+      const { client, setRegistry } = await start(settings);
+      await Bun.sleep(60);
+      expect(requests).toBe(0);
+      setRegistry({ ...settings, autoRefresh: true });
+      await waitFor(async () => (await client.listPrompts()).prompts[0]?.name === "from-feed");
+      await Promise.all(Array.from({ length: 20 }, () => client.listResources()));
+      await Bun.sleep(60);
+      expect(requests).toBe(1);
+    } finally {
+      await feed.stop(true);
+    }
+  });
+
+  it("cancels an in-flight refresh on disconnect and never writes its late response", async () => {
+    let requests = 0;
+    let finish: ((response: Response) => void) | undefined;
+    const feed = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch: () => {
+        requests++;
+        return new Promise<Response>((resolve) => { finish = resolve; });
+      },
+    });
+    try {
+      const { client, cachePath } = await start({ remote: feed.url.toString(), autoRefresh: true, cacheTtl: 0 });
+      await waitFor(() => requests === 1);
+      await client.close();
+      finish?.(Response.json({ prompts: [{ ...prompt, id: "too-late" }], version: "late" }));
+      await Bun.sleep(60);
+      expect(JSON.parse(readFileSync(cachePath, "utf8")).prompts[0].id).toBe("live-base");
+      expect(requests).toBe(1);
+    } finally {
+      finish?.(new Response(null, { status: 503 }));
+      await feed.stop(true);
+    }
+  });
+
+  it.each(["partial", "duplicate", "count-mismatch", "empty-mismatch", "filtered"])("rejects %s remote catalogs without overwriting the serving cache", async (kind) => {
+    let requests = 0;
+    const candidate = { ...prompt, id: "candidate" };
+    const feed = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch: () => {
+        requests++;
+        return Response.json({
+          prompts: kind === "partial" ? [candidate, { id: "invalid" }]
+            : kind === "duplicate" ? [candidate, candidate]
+            : kind === "empty-mismatch" ? [] : [candidate],
+          meta: kind === "count-mismatch" || kind === "empty-mismatch" ? { promptCount: 2 }
+            : kind === "filtered" ? { promptCount: 1, totalPromptCount: 2 } : undefined,
+          version: "bad",
+        });
+      },
+    });
+    try {
+      const { client, cachePath, changed } = await start({ remote: feed.url.toString(), autoRefresh: true, cacheTtl: 0 });
+      await waitFor(() => requests === 1);
+      await Bun.sleep(60);
+      expect((await client.listPrompts()).prompts.map((item) => item.name)).toEqual(["live-base"]);
+      expect(JSON.parse(readFileSync(cachePath, "utf8")).prompts[0].id).toBe("live-base");
+      expect(changed.prompts).toBe(0);
+    } finally {
+      await feed.stop(true);
+    }
+  });
+
+  it("rejects cached snapshots whose declared counts disagree with valid records", async () => {
+    const { client, cachePath, writeCache, changed } = await start();
+    for (const records of [[{ ...prompt, id: "subset" }], []]) {
+      writeFileSync(cachePath, JSON.stringify({ prompts: records, meta: { promptCount: 2 } }));
+      await Bun.sleep(60);
+      expect((await client.listPrompts()).prompts.map((item) => item.name)).toEqual(["live-base"]);
+      expect(changed.prompts).toBe(0);
+    }
+    writeCache([{ ...prompt, content: "Complete catalog restored" }]);
+    await waitFor(() => changed.prompts === 1);
+  });
+
+  it("does not re-enable network access while configuration is malformed", async () => {
+    let requests = 0;
+    const feed = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch: () => {
+        requests++;
+        return Response.json({ prompts: [{ ...prompt, id: "unexpected" }] });
+      },
+    });
+    try {
+      // This override makes even a mistaken default-config fetch observable.
+      const { client, configDir, setRegistry, changed, writeCache } = await start(
+        { autoRefresh: false }, { JFP_REGISTRY_URL: feed.url.toString() }
+      );
+      for (const invalid of ['{"registry":', '{"registry":{"autoRefresh":"invalid"}}']) {
+        writeFileSync(join(configDir, "config.json"), invalid);
+        await Bun.sleep(60);
+        expect(requests).toBe(0);
+        expect(changed.prompts).toBe(0);
+        expect((await client.listPrompts()).prompts.map((item) => item.name)).toEqual(["live-base"]);
+      }
+      setRegistry({ autoRefresh: false });
+      writeCache([{ ...prompt, content: "Configuration recovered" }]);
+      await waitFor(() => changed.prompts === 1);
+      expect(requests).toBe(0);
+    } finally {
+      await feed.stop(true);
+    }
   });
 });

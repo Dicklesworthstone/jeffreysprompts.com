@@ -35,6 +35,8 @@ export interface LoadedRegistry {
 interface RegistryLoadOptions {
   /** Use only on-disk and embedded prompts; never fetch or revalidate. */
   offline?: boolean;
+  /** Reject incomplete reads so a long-lived consumer can keep its last snapshot. */
+  strict?: boolean;
 }
 
 interface RegistryPayloadLike {
@@ -42,6 +44,7 @@ interface RegistryPayloadLike {
   bundles?: Bundle[];
   workflows?: Workflow[];
   version?: string;
+  meta?: unknown;
 }
 
 function readJsonFile<T>(path: string): T | null {
@@ -146,13 +149,14 @@ function readMarkdownPrompt(path: string, filename: string): unknown {
   };
 }
 
-function loadLocalPrompts(dir: string): Prompt[] {
+function loadLocalPrompts(dir: string, strict = false): Prompt[] {
   if (!existsSync(dir)) return [];
   const prompts: Prompt[] = [];
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     console.warn(chalk.yellow("Warning: Cannot read local prompt directory: " + dir));
     return [];
   }
@@ -165,6 +169,7 @@ function loadLocalPrompts(dir: string): Prompt[] {
         ? readMarkdownPrompt(path, entry.name)
         : JSON.parse(readFileSync(path, "utf8"));
     } catch (error) {
+      if (strict) throw error;
       console.warn(chalk.yellow("Warning: Invalid local prompt in " + entry.name + ":"), (error as Error).message);
       continue;
     }
@@ -174,6 +179,8 @@ function loadLocalPrompts(dir: string): Prompt[] {
       const result = PromptSchema.safeParse(item);
       if (result.success) {
         prompts.push(result.data as Prompt);
+      } else if (strict) {
+        throw new Error(`Invalid local prompt in ${entry.name}: ${result.error.issues[0]?.message}`);
       } else if (item && typeof item === "object" && "id" in item) {
         console.warn(
           chalk.yellow("Warning: Invalid local prompt in " + entry.name + ":"),
@@ -202,6 +209,15 @@ function acceptsPromptArray(validation: ReturnType<typeof validatePromptArray>, 
   return validation.isArray && (validation.invalidCount === 0 || (!verified && validation.prompts.length > 0));
 }
 
+function hasMatchingPromptCounts(payload: RegistryPayloadLike, count: number): boolean {
+  if (payload.meta === undefined) return true;
+  if (!payload.meta || typeof payload.meta !== "object" || Array.isArray(payload.meta)) return false;
+  const meta = payload.meta as Record<string, unknown>;
+  return [meta.promptCount, meta.totalPromptCount].every((value) =>
+    value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value === count)
+  );
+}
+
 function checksum(value: unknown): string {
   return "sha256:" + createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
@@ -225,9 +241,13 @@ function readRegistryCache(settings: RegistrySettings) {
 
 async function fetchRegistry(
   settings: RegistrySettings,
-  etag?: string | null
+  etag?: string | null,
+  signal?: AbortSignal
 ): Promise<{ payload: RegistryPayload | null; meta: RegistryMeta | null; notModified: boolean }> {
   const controller = new AbortController();
+  const abort = () => controller.abort(signal?.reason);
+  if (signal?.aborted) abort();
+  else signal?.addEventListener("abort", abort, { once: true });
   const timeout = setTimeout(() => controller.abort(), settings.timeoutMs);
 
   try {
@@ -275,6 +295,7 @@ async function fetchRegistry(
     return { payload: null, meta: null, notModified: false };
   } finally {
     clearTimeout(timeout);
+    signal?.removeEventListener("abort", abort);
   }
 }
 
@@ -288,21 +309,28 @@ export async function loadRegistry(
   env = process.env,
   options: RegistryLoadOptions = {}
 ): Promise<LoadedRegistry> {
-  const config = loadConfig(env);
+  const config = loadConfig(env, { strict: options.strict });
   const { cachedPayload, cachedMeta } = readRegistryCache(config.registry);
   const cachedPromptValidation = validatePromptArray(cachedPayload?.prompts);
   const cachedPrompts = cachedPromptValidation.prompts;
+  if (options.strict && existsSync(config.registry.cachePath) && (
+    !cachedPayload || !cachedPromptValidation.isArray || cachedPromptValidation.invalidCount > 0
+    || new Set(cachedPrompts.map((prompt) => prompt.id)).size !== cachedPrompts.length
+    || !hasMatchingPromptCounts(cachedPayload, cachedPrompts.length)
+  )) {
+    throw new Error("Registry cache is incomplete or invalid; keeping the current catalog.");
+  }
   const cachedBundles = Array.isArray(cachedPayload?.bundles) ? cachedPayload.bundles : [];
   const cachedWorkflows = Array.isArray(cachedPayload?.workflows) ? cachedPayload.workflows : [];
   
   const localPrompts = config.localPrompts.enabled
-    ? loadLocalPrompts(config.localPrompts.dir)
+    ? loadLocalPrompts(config.localPrompts.dir, options.strict)
     : [];
   
   const offlinePrompts = loadOfflinePrompts(env);
   const packPrompts = readCachedPackPrompts(env);
 
-  if (cachedPrompts?.length) {
+  if (cachedPrompts.length || (options.strict && cachedPromptValidation.isArray)) {
     if (!options.offline && !isCacheFresh(cachedMeta, config.registry.cacheTtl) && config.registry.autoRefresh) {
       void refreshRegistry(env).catch(() => undefined);
     }
@@ -363,8 +391,11 @@ export async function loadRegistry(
 /**
  * Force refresh registry from remote
  */
-export async function refreshRegistry(env = process.env): Promise<LoadedRegistry> {
-  const config = loadConfig(env);
+export async function refreshRegistry(
+  env = process.env,
+  options: { signal?: AbortSignal; strict?: boolean } = {}
+): Promise<LoadedRegistry> {
+  const config = loadConfig(env, { strict: options.strict });
   const { cachedPayload, cachedMeta } = readRegistryCache(config.registry);
   const cachedPromptValidation = validatePromptArray(cachedPayload?.prompts);
   const cachedPrompts = cachedPromptValidation.prompts;
@@ -372,7 +403,7 @@ export async function refreshRegistry(env = process.env): Promise<LoadedRegistry
   const cachedWorkflows = Array.isArray(cachedPayload?.workflows) ? cachedPayload.workflows : [];
   
   const localPrompts = config.localPrompts.enabled
-    ? loadLocalPrompts(config.localPrompts.dir)
+    ? loadLocalPrompts(config.localPrompts.dir, options.strict)
     : [];
   
   const offlinePrompts = loadOfflinePrompts(env);
@@ -380,8 +411,14 @@ export async function refreshRegistry(env = process.env): Promise<LoadedRegistry
 
   const remote = await fetchRegistry(
     config.registry,
-    getConditionalEtag(cachedPrompts, cachedMeta)
+    getConditionalEtag(cachedPrompts, cachedMeta),
+    options.signal
   );
+
+  // A disconnected long-lived consumer must not publish a late response.
+  if (options.signal?.aborted) {
+    throw options.signal.reason ?? new Error("Registry refresh cancelled");
+  }
 
   if (remote.notModified && cachedPrompts?.length) {
     const refreshedMeta: RegistryMeta | null = cachedMeta
@@ -403,7 +440,12 @@ export async function refreshRegistry(env = process.env): Promise<LoadedRegistry
 
   const remotePromptValidation = validatePromptArray(remote.payload?.prompts);
   const remotePrompts = remotePromptValidation.prompts;
-  if (remote.payload && remote.meta && acceptsPromptArray(remotePromptValidation, config.registry.verifyIntegrity)) {
+  if (remote.payload && remote.meta
+    && acceptsPromptArray(remotePromptValidation, config.registry.verifyIntegrity || options.strict)
+    && (!options.strict || (
+      new Set(remotePrompts.map((prompt) => prompt.id)).size === remotePrompts.length
+      && hasMatchingPromptCounts(remote.payload, remotePrompts.length)
+    ))) {
     const sanitizedPayload: RegistryPayloadLike = {
       ...remote.payload,
       prompts: remotePrompts,
