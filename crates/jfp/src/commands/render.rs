@@ -1,253 +1,511 @@
-//! Render command implementation
-//!
-//! From EXISTING_JFP_STRUCTURE.md section 9 (render):
-//! - Renders prompt with variable substitution
-//! - Optional --fill for interactive substitution
-//! - Optional --context for file-based context
+//! Shared prompt compilation for rendering and clipboard use.
 
-use std::collections::HashMap;
-use std::fs;
-use std::io::{self, Write};
-use std::process::ExitCode;
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, IsTerminal, Read, Write};
+use std::path::Path;
+use std::process::{Command, ExitCode};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use serde::Serialize;
+use serde_json::json;
 
 use crate::storage::Database;
-use crate::types::Prompt;
+use crate::types::{Prompt, VariableType};
+
+pub const DEFAULT_MAX_CONTEXT: usize = 204_800;
+const MAX_CONTEXT: usize = 10_000_000;
+const MAX_FILE_VARIABLE: usize = 102_400;
+
+#[derive(Debug)]
+pub struct RenderError {
+    code: &'static str,
+    message: String,
+    missing: Vec<String>,
+}
+
+impl RenderError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            missing: Vec::new(),
+        }
+    }
+
+    pub fn report(&self, use_json: bool) -> ExitCode {
+        if use_json {
+            let mut output = json!({ "error": self.code, "message": self.message });
+            if !self.missing.is_empty() {
+                output["missing"] = json!(self.missing);
+                output["hint"] = json!("Use --fill in a terminal or provide --VAR=value flags");
+            }
+            println!("{output}");
+        } else {
+            eprintln!("{}", self.message);
+        }
+        ExitCode::FAILURE
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct CompiledPrompt {
+    pub rendered: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub variables: BTreeMap<String, String>,
+}
+
+#[derive(Serialize)]
+struct ContextInfo {
+    source: String,
+    truncated: bool,
+    characters: usize,
+    bytes: usize,
+}
 
 #[derive(Serialize)]
 struct RenderOutput {
     id: String,
     title: String,
-    rendered: String,
+    #[serde(flatten)]
+    compiled: CompiledPrompt,
     #[serde(skip_serializing_if = "Option::is_none")]
-    filled_variables: Option<Vec<FilledVariable>>,
-}
-
-#[derive(Serialize)]
-struct FilledVariable {
-    name: String,
-    value: String,
+    context: Option<ContextInfo>,
 }
 
 pub fn run(
     id: &str,
     fill: bool,
     context: Option<String>,
+    stdin: bool,
+    max_context: usize,
+    variables: Vec<String>,
     use_json: bool,
 ) -> ExitCode {
-    // Open database
-    let db = match Database::open_catalog() {
-        Ok(db) => db,
-        Err(e) => {
-            if use_json {
-                println!(r#"{{"error": "database_error", "message": "{}"}}"#, e);
-            } else {
-                eprintln!("Error opening database: {}", e);
-            }
-            return ExitCode::FAILURE;
+    let result = (|| {
+        if max_context > MAX_CONTEXT {
+            return Err(RenderError::new(
+                "invalid_max_context",
+                format!("--max-context must be between 0 and {MAX_CONTEXT} bytes"),
+            ));
         }
-    };
-
-    // Get prompt
-    let prompt = match db.get_prompt(id) {
-        Ok(Some(p)) => p,
-        Ok(None) => {
-            if use_json {
-                println!(r#"{{"error": "not_found", "id": "{}"}}"#, id);
-            } else {
-                eprintln!("Prompt '{}' not found.", id);
-            }
-            return ExitCode::FAILURE;
+        if stdin && context.is_some() {
+            return Err(RenderError::new(
+                "invalid_context",
+                "Use either --stdin or --context, not both.",
+            ));
         }
-        Err(e) => {
-            if use_json {
-                println!(r#"{{"error": "database_error", "message": "{}"}}"#, e);
-            } else {
-                eprintln!("Error getting prompt: {}", e);
-            }
-            return ExitCode::FAILURE;
+        if stdin && io::stdin().is_terminal() {
+            return Err(RenderError::new(
+                "invalid_context",
+                "--stdin requires piped input.",
+            ));
         }
-    };
-
-    // Load context file if provided
-    let context_values: HashMap<String, String> = if let Some(path) = &context {
-        match load_context_file(path) {
-            Ok(ctx) => ctx,
-            Err(e) => {
-                if use_json {
-                    println!(r#"{{"error": "context_error", "message": "{}"}}"#, e);
-                } else {
-                    eprintln!("Error loading context: {}", e);
-                }
-                return ExitCode::FAILURE;
-            }
-        }
-    } else {
-        HashMap::new()
-    };
-
-    // Process content
-    let (rendered, filled_variables) = if fill && !prompt.variables.is_empty() {
-        fill_variables(&prompt, &context_values, use_json)
-    } else if !context_values.is_empty() {
-        // Just apply context values without interactive fill
-        let mut content = prompt.content.clone();
-        let mut filled = Vec::new();
-
-        for (name, value) in &context_values {
-            let placeholder = format!("{{{{{}}}}}", name);
-            if content.contains(&placeholder) {
-                content = content.replace(&placeholder, value);
-                filled.push(FilledVariable {
-                    name: name.clone(),
-                    value: value.clone(),
-                });
-            }
-        }
-
-        (content, if filled.is_empty() { None } else { Some(filled) })
-    } else {
-        (prompt.content.clone(), None)
-    };
-
-    if use_json {
-        let output = RenderOutput {
-            id: prompt.id.clone(),
-            title: prompt.title.clone(),
-            rendered,
-            filled_variables,
+        let prompt = load_prompt(id)?;
+        let mut compiled = compile_prompt(&prompt, &variables, fill)?;
+        let context_data = if stdin {
+            Some(("stdin".to_string(), read_stdin(max_context)?))
+        } else if let Some(path) = context {
+            let data = read_file(&path, max_context)
+                .map_err(|message| RenderError::new("context_error", message))?;
+            Some((path, data))
+        } else {
+            None
         };
-        match serde_json::to_string_pretty(&output) {
-            Ok(json) => println!("{}", json),
-            Err(e) => {
-                println!(r#"{{"error": "serialization_error", "message": "{}"}}"#, e);
-                return ExitCode::FAILURE;
+        let context = context_data.and_then(|(source, (text, truncated))| {
+            if text.is_empty() && !truncated {
+                return None;
             }
-        }
-    } else {
-        println!("{}", rendered);
-    }
-
-    ExitCode::SUCCESS
-}
-
-/// Load context from a JSON or TOML file
-fn load_context_file(path: &str) -> Result<HashMap<String, String>, String> {
-    let content = fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read context file: {}", e))?;
-
-    // Try JSON first
-    if path.ends_with(".json") {
-        let map: HashMap<String, serde_json::Value> = serde_json::from_str(&content)
-            .map_err(|e| format!("Failed to parse JSON: {}", e))?;
-        return Ok(map.into_iter()
-            .map(|(k, v)| (k, value_to_string(&v)))
-            .collect());
-    }
-
-    // Try TOML
-    if path.ends_with(".toml") {
-        let map: HashMap<String, toml::Value> = toml::from_str(&content)
-            .map_err(|e| format!("Failed to parse TOML: {}", e))?;
-        return Ok(map.into_iter()
-            .map(|(k, v)| (k, toml_value_to_string(&v)))
-            .collect());
-    }
-
-    // Default: try JSON
-    match serde_json::from_str::<HashMap<String, serde_json::Value>>(&content) {
-        Ok(map) => Ok(map.into_iter()
-            .map(|(k, v)| (k, value_to_string(&v)))
-            .collect()),
-        Err(_) => {
-            // Try TOML
-            let map: HashMap<String, toml::Value> = toml::from_str(&content)
-                .map_err(|e| format!("Failed to parse context file: {}", e))?;
-            Ok(map.into_iter()
-                .map(|(k, v)| (k, toml_value_to_string(&v)))
-                .collect())
-        }
-    }
-}
-
-fn value_to_string(v: &serde_json::Value) -> String {
-    match v {
-        serde_json::Value::String(s) => s.clone(),
-        _ => v.to_string(),
-    }
-}
-
-fn toml_value_to_string(v: &toml::Value) -> String {
-    match v {
-        toml::Value::String(s) => s.clone(),
-        _ => v.to_string(),
-    }
-}
-
-/// Fill variables interactively, using context as defaults
-fn fill_variables(
-    prompt: &Prompt,
-    context: &HashMap<String, String>,
-    use_json: bool,
-) -> (String, Option<Vec<FilledVariable>>) {
-    let mut content = prompt.content.clone();
-    let mut filled = Vec::new();
-
-    // In JSON mode or non-TTY, use context values only
-    if use_json || !atty::is(atty::Stream::Stdin) {
-        for var in &prompt.variables {
-            let value = context.get(&var.name)
-                .or(var.default.as_ref())
-                .cloned()
-                .unwrap_or_default();
-
-            let placeholder = format!("{{{{{}}}}}", var.name);
-            content = content.replace(&placeholder, &value);
-
-            if !value.is_empty() {
-                filled.push(FilledVariable {
-                    name: var.name.clone(),
-                    value,
-                });
+            compiled.rendered.push_str("\n\n---\n\n## Context\n\n");
+            compiled.rendered.push_str(&text);
+            if truncated {
+                let note = if source == "stdin" {
+                    format!("\n\n[Context truncated to {max_context} bytes]")
+                } else {
+                    format!("\n\n[Context from {source} truncated to {max_context} bytes]")
+                };
+                compiled.rendered.push_str(&note);
             }
-        }
-        return (content, Some(filled));
-    }
+            Some(ContextInfo {
+                source,
+                truncated,
+                characters: text.chars().count(),
+                bytes: text.len(),
+            })
+        });
+        Ok(RenderOutput {
+            id: prompt.id,
+            title: prompt.title,
+            compiled,
+            context,
+        })
+    })();
 
-    for var in &prompt.variables {
-        let context_default = context.get(&var.name);
-        let default = context_default.or(var.default.as_ref());
-
-        let default_hint = default
-            .map(|d| format!(" [{}]", d))
-            .unwrap_or_default();
-
-        let description = var.description.as_ref()
-            .map(|d| format!(" ({})", d))
-            .unwrap_or_default();
-
-        print!("{}{}{}: ", var.name, description, default_hint);
-        io::stdout().flush().ok();
-
-        let mut input = String::new();
-        if io::stdin().read_line(&mut input).is_ok() {
-            let value = input.trim();
-            let value = if value.is_empty() {
-                default.cloned().unwrap_or_default()
+    match result {
+        Ok(output) => {
+            if use_json {
+                println!("{}", json!(output));
             } else {
-                value.to_string()
-            };
+                println!("{}", output.compiled.rendered);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => error.report(use_json),
+    }
+}
 
-            let placeholder = format!("{{{{{}}}}}", var.name);
-            content = content.replace(&placeholder, &value);
+pub fn load_prompt(id: &str) -> Result<Prompt, RenderError> {
+    let db = Database::open_catalog()
+        .map_err(|error| RenderError::new("database_error", error.to_string()))?;
+    db.get_prompt(id)
+        .map_err(|error| RenderError::new("database_error", error.to_string()))?
+        .ok_or_else(|| RenderError::new("not_found", format!("Prompt '{id}' not found.")))
+}
 
-            filled.push(FilledVariable {
-                name: var.name.clone(),
-                value,
-            });
+/// Resolve values once; replacement text is data and must never be re-expanded.
+pub fn compile_prompt(
+    prompt: &Prompt,
+    supplied: &[String],
+    fill: bool,
+) -> Result<CompiledPrompt, RenderError> {
+    let mut values = BTreeMap::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        values.insert("CWD".to_string(), cwd.display().to_string());
+        if let Some(name) = cwd.file_name() {
+            values.insert(
+                "PROJECT_NAME".to_string(),
+                name.to_string_lossy().into_owned(),
+            );
+        }
+        if let Ok(output) = Command::new("git")
+            .args(["branch", "--show-current"])
+            .output()
+        {
+            if output.status.success() {
+                let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !branch.is_empty() {
+                    values.insert("GIT_BRANCH".to_string(), branch);
+                }
+            }
+        }
+    }
+    for variable in &prompt.variables {
+        if let Some(default) = &variable.default {
+            values.insert(variable.name.clone(), default.clone());
+        }
+    }
+    for argument in supplied {
+        let (name, value) = argument.split_once('=').ok_or_else(|| {
+            RenderError::new(
+                "variable_error",
+                "Expected --var NAME=value or --NAME=value",
+            )
+        })?;
+        if !valid_variable_name(name) {
+            return Err(RenderError::new(
+                "variable_error",
+                format!("Invalid variable name: {name}"),
+            ));
+        }
+        let has_default = prompt
+            .variables
+            .iter()
+            .any(|v| v.name == name && v.default.is_some());
+        if !value.is_empty() || !has_default {
+            values.insert(name.to_string(), value.to_string());
         }
     }
 
-    (content, Some(filled))
+    if fill {
+        let names = placeholder_names(&prompt.content);
+        for variable in &prompt.variables {
+            if !names.contains(&variable.name)
+                || values
+                    .get(&variable.name)
+                    .is_some_and(|v| !v.trim().is_empty())
+            {
+                continue;
+            }
+            if !io::stdin().is_terminal() {
+                return Err(RenderError::new(
+                    "interactive_required",
+                    "Interactive variable entry requires a terminal. Provide --VAR=value flags instead.",
+                ));
+            }
+            let choices = if variable.options.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", variable.options.join(", "))
+            };
+            eprint!("{}{}: ", variable.name, choices);
+            io::stderr()
+                .flush()
+                .map_err(|e| RenderError::new("input_error", e.to_string()))?;
+            let mut input = String::new();
+            let read = io::stdin()
+                .read_line(&mut input)
+                .map_err(|e| RenderError::new("input_error", e.to_string()))?;
+            if read == 0 {
+                return Err(RenderError::new("cancelled", "Variable entry cancelled."));
+            }
+            values.insert(
+                variable.name.clone(),
+                input.trim_end_matches(['\r', '\n']).to_string(),
+            );
+        }
+    }
+    resolve_values(prompt, values)
+}
+
+fn resolve_values(
+    prompt: &Prompt,
+    mut values: BTreeMap<String, String>,
+) -> Result<CompiledPrompt, RenderError> {
+    for variable in &prompt.variables {
+        if variable.var_type == VariableType::File {
+            if let Some(path) = values.get(&variable.name).filter(|value| !value.is_empty()) {
+                let (mut text, truncated) =
+                    read_file(path, MAX_FILE_VARIABLE).map_err(|message| {
+                        RenderError::new("variable_error", format!("{}: {message}", variable.name))
+                    })?;
+                if truncated {
+                    text.push_str(&format!(
+                        "\n\n[File truncated to {MAX_FILE_VARIABLE} bytes]"
+                    ));
+                }
+                values.insert(variable.name.clone(), text);
+            }
+        }
+    }
+    let missing: Vec<_> = prompt
+        .variables
+        .iter()
+        .filter(|v| {
+            v.required
+                && values
+                    .get(&v.name)
+                    .is_none_or(|value| value.trim().is_empty())
+        })
+        .map(|v| v.name.clone())
+        .collect();
+    if !missing.is_empty() {
+        return Err(RenderError {
+            code: "missing_variables",
+            message: format!("Missing required variables: {}", missing.join(", ")),
+            missing,
+        });
+    }
+    for variable in &prompt.variables {
+        if variable.var_type == VariableType::Select && !variable.options.is_empty() {
+            if let Some(value) = values.get(&variable.name).filter(|value| !value.is_empty()) {
+                if !variable.options.contains(value) {
+                    return Err(RenderError::new(
+                        "invalid_variables",
+                        format!(
+                            "{}: choose one of {}",
+                            variable.name,
+                            variable.options.join(", ")
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(CompiledPrompt {
+        rendered: substitute(&prompt.content, &values),
+        variables: values,
+    })
+}
+
+pub fn valid_variable_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn placeholder_names(content: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    visit_placeholders(content, |name, _| {
+        if !names.iter().any(|value| value == name) {
+            names.push(name.to_string());
+        }
+    });
+    names
+}
+
+fn visit_placeholders(content: &str, mut visit: impl FnMut(&str, std::ops::Range<usize>)) {
+    let mut offset = 0;
+    while let Some(start) = content[offset..].find("{{").map(|index| offset + index) {
+        let Some(end) = content[start + 2..]
+            .find("}}")
+            .map(|index| start + 2 + index)
+        else {
+            break;
+        };
+        let name = content[start + 2..end].trim();
+        if valid_variable_name(name) {
+            visit(name, start..end + 2);
+            offset = end + 2;
+        } else {
+            offset = start + 2;
+        }
+    }
+}
+
+fn substitute(content: &str, values: &BTreeMap<String, String>) -> String {
+    let mut result = String::with_capacity(content.len());
+    let mut offset = 0;
+    visit_placeholders(content, |name, range| {
+        result.push_str(&content[offset..range.start]);
+        result.push_str(
+            values
+                .get(name)
+                .map(String::as_str)
+                .unwrap_or(&content[range.clone()]),
+        );
+        offset = range.end;
+    });
+    result.push_str(&content[offset..]);
+    result
+}
+
+/// Read at most limit + 1 bytes, preserving UTF-8 boundaries when clipped.
+fn read_bounded(reader: impl Read, limit: usize) -> io::Result<(String, bool)> {
+    let mut bytes = Vec::new();
+    reader.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > limit;
+    bytes.truncate(limit);
+    if truncated && !bytes.is_empty() {
+        let tail = bytes
+            .iter()
+            .rposition(|byte| byte & 0xc0 != 0x80)
+            .unwrap_or(0);
+        let expected = match bytes[tail] {
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => 1,
+        };
+        if bytes.len() - tail < expected {
+            bytes.truncate(tail);
+        }
+    }
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), truncated))
+}
+
+fn read_file(path: &str, limit: usize) -> Result<(String, bool), String> {
+    let path = Path::new(path);
+    let read = || -> io::Result<_> {
+        if !path.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Path is not a regular file",
+            ));
+        }
+        let file = File::open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Path is not a regular file",
+            ));
+        }
+        read_bounded(file, limit)
+    };
+    read().map_err(|error| format!("Failed to read {}: {error}", path.display()))
+}
+
+fn read_stdin(limit: usize) -> Result<(String, bool), RenderError> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let result = read_bounded(io::stdin().lock(), limit);
+        let _ = sender.send(result);
+    });
+    receiver
+        .recv_timeout(Duration::from_secs(30))
+        .map_err(|_| RenderError::new("stdin_timeout", "Timed out waiting for stdin input (30s)"))?
+        .map_err(|error| RenderError::new("read_error", error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn template() -> Prompt {
+        serde_json::from_value(json!({
+            "id": "template", "title": "Template", "content": "{{ NAME }} / {{STYLE}} / {{OPTIONAL}}",
+            "variables": [
+                { "name": "NAME", "required": true },
+                { "name": "STYLE", "type": "select", "options": ["brief", "detailed"], "default": "brief" },
+                { "name": "OPTIONAL" }
+            ]
+        })).unwrap()
+    }
+
+    #[test]
+    fn values_are_substituted_once_with_authored_defaults() {
+        let output = compile_prompt(
+            &template(),
+            &["NAME={{STYLE}}".into(), "STYLE=".into()],
+            false,
+        )
+        .unwrap();
+        assert_eq!(output.rendered, "{{STYLE}} / brief / {{OPTIONAL}}");
+    }
+
+    #[test]
+    fn missing_required_and_invalid_selections_fail() {
+        let error = compile_prompt(&template(), &[], false).unwrap_err();
+        assert_eq!(error.code, "missing_variables");
+        assert_eq!(error.missing, vec!["NAME"]);
+        let error = compile_prompt(
+            &template(),
+            &["NAME=Example".into(), "STYLE=invalid".into()],
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "invalid_variables");
+    }
+
+    #[test]
+    fn file_variables_read_content_but_paths_stay_literal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.txt");
+        std::fs::write(&path, "Literal {{PATH}} text").unwrap();
+        let mut prompt = template();
+        prompt.content = "{{NAME}} / {{PATH}}".into();
+        prompt.variables = serde_json::from_value(json!([
+            { "name": "NAME", "type": "file", "required": true, "default": path },
+            { "name": "PATH", "type": "path" }
+        ]))
+        .unwrap();
+        let output = compile_prompt(&prompt, &["PATH=missing/path".into()], false).unwrap();
+        assert_eq!(output.rendered, "Literal {{PATH}} text / missing/path");
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(
+            compile_prompt(&prompt, &[], false).unwrap_err().code,
+            "missing_variables"
+        );
+    }
+
+    #[test]
+    fn bounded_context_reads_preserve_complete_unicode_codepoints() {
+        assert_eq!(
+            read_bounded("a😀z".as_bytes(), 4).unwrap(),
+            ("a".into(), true)
+        );
+        assert_eq!(
+            read_bounded("a😀z".as_bytes(), 5).unwrap(),
+            ("a😀".into(), true)
+        );
+        assert_eq!(
+            read_bounded("a😀z".as_bytes(), 6).unwrap(),
+            ("a😀z".into(), false)
+        );
+        assert_eq!(
+            read_bounded("x".as_bytes(), 0).unwrap(),
+            (String::new(), true)
+        );
+    }
 }

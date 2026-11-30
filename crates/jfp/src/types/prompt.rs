@@ -17,6 +17,8 @@ pub struct PromptVariable {
     pub description: Option<String>,
     #[serde(default)]
     pub default: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
 }
 
 /// Variable types supported by prompts

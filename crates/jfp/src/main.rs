@@ -82,6 +82,10 @@ enum Commands {
         /// Fill template variables interactively
         #[arg(long)]
         fill: bool,
+
+        /// Set a template variable (repeatable; --NAME=value also works)
+        #[arg(long = "var", value_name = "NAME=value", allow_hyphen_values = true)]
+        variables: Vec<String>,
     },
 
     /// Render prompt with variable substitution
@@ -93,9 +97,21 @@ enum Commands {
         #[arg(long)]
         fill: bool,
 
-        /// Context file path for variable substitution
+        /// Append the contents of a context file
         #[arg(long)]
         context: Option<String>,
+
+        /// Append context read from standard input
+        #[arg(long)]
+        stdin: bool,
+
+        /// Maximum context size in bytes (0 to 10000000)
+        #[arg(long, default_value_t = commands::render::DEFAULT_MAX_CONTEXT)]
+        max_context: usize,
+
+        /// Set a template variable (repeatable; --NAME=value also works)
+        #[arg(long = "var", value_name = "NAME=value", allow_hyphen_values = true)]
+        variables: Vec<String>,
     },
 
     /// Interactive prompt picker (fzf-style)
@@ -294,8 +310,44 @@ fn render_quick_start_help(no_color: bool) -> String {
     )
 }
 
+/// Clap handles the fixed command options; normalize the documented dynamic
+/// --NAME=value syntax only inside commands which compile prompt templates.
+fn normalize_template_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let mut result = Vec::new();
+    let mut command = None;
+    let mut option_value = false;
+    let mut literal = false;
+    for (index, argument) in args.into_iter().enumerate() {
+        let text = argument.to_str().unwrap_or("");
+        if index == 0 || literal || option_value {
+            option_value = false;
+            result.push(argument);
+            continue;
+        }
+        if text == "--" {
+            literal = true;
+        } else if command.is_none() && !text.starts_with('-') {
+            command = Some(text == "render" || text == "copy");
+        } else if command == Some(true) {
+            if matches!(text, "--context" | "--max-context" | "--var") {
+                option_value = true;
+            } else if let Some((name, _)) = text.strip_prefix("--").and_then(|value| value.split_once('=')) {
+                if commands::render::valid_variable_name(name)
+                    && !matches!(name, "context" | "stdin" | "fill" | "json" | "help" | "version" | "var")
+                {
+                    result.push("--var".into());
+                    result.push(std::ffi::OsString::from(&text[2..]));
+                    continue;
+                }
+            }
+        }
+        result.push(argument);
+    }
+    result
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(normalize_template_args(std::env::args_os()));
 
     // Handle no-color globally (treat NO_COLOR/JFP_NO_COLOR as presence-based toggles).
     let no_color = resolve_no_color(cli.no_color);
@@ -347,8 +399,8 @@ fn main() -> ExitCode {
         Commands::Status => {
             commands::status::run(use_json)
         }
-        Commands::Copy { id, fill } => {
-            commands::copy::run(&id, fill, use_json)
+        Commands::Copy { id, fill, variables } => {
+            commands::copy::run(&id, fill, variables, use_json)
         }
         Commands::Export { ids, all, format, output_dir, stdout } => {
             // A redirected --stdout is a document stream unless JSON was explicitly requested.
@@ -377,8 +429,8 @@ fn main() -> ExitCode {
         Commands::Refresh => {
             commands::refresh::run(use_json)
         }
-        Commands::Render { id, fill, context } => {
-            commands::render::run(&id, fill, context, use_json)
+        Commands::Render { id, fill, context, stdin, max_context, variables } => {
+            commands::render::run(&id, fill, context, stdin, max_context, variables, use_json)
         }
         Commands::Suggest { task, limit, semantic } => {
             commands::suggest::run(&task, limit, semantic, use_json)
@@ -400,8 +452,27 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Commands, DatabaseCommand, render_quick_start_help, resolve_no_color_from_sources};
+    use super::{Cli, Commands, DatabaseCommand, normalize_template_args, render_quick_start_help, resolve_no_color_from_sources};
     use clap::Parser;
+
+    #[test]
+    fn template_flags_do_not_consume_fixed_options_or_their_values() {
+        let args = ["jfp", "--json", "render", "template", "--NAME=a=b", "--context", "notes.md", "--var", "STYLE=brief", "--max-context=50"];
+        let cli = Cli::try_parse_from(normalize_template_args(args.map(Into::into))).unwrap();
+        assert!(cli.json);
+        match cli.command {
+            Some(Commands::Render { variables, context, max_context, .. }) => {
+                assert_eq!(variables, vec!["NAME=a=b", "STYLE=brief"]);
+                assert_eq!(context.as_deref(), Some("notes.md"));
+                assert_eq!(max_context, 50);
+            }
+            _ => panic!("expected render"),
+        }
+        let args = ["jfp", "search", "--NAME=value"];
+        assert!(Cli::try_parse_from(normalize_template_args(args.map(Into::into))).is_err());
+        let args = ["jfp", "render", "template", "--json=false"];
+        assert!(Cli::try_parse_from(normalize_template_args(args.map(Into::into))).is_err());
+    }
 
     #[test]
     fn parses_recovery_commands_and_optional_backup_paths() {

@@ -302,7 +302,16 @@ mod tests {
             required: true,
             description: Some("Code to review".to_string()),
             default: Some("src/main.rs".to_string()),
+            options: Vec::new(),
         }];
+        prompt.variables.push(PromptVariable {
+            name: "STYLE".into(),
+            var_type: VariableType::Select,
+            required: false,
+            description: None,
+            default: Some("brief".into()),
+            options: vec!["brief".into(), "detailed".into()],
+        });
         let db = Database::in_memory()?;
         db.upsert_prompt(&prompt)?;
         db.set_meta("data_version", "snapshot-v1")?;
@@ -338,7 +347,7 @@ mod tests {
             String::new(),
             " \n\n".to_string(),
             format!("{}\n{}\n", metadata_line(2, 2, "v1"), prompt),
-            format!("{}\n{}\n", metadata_line(1, 3, "v1"), prompt),
+            format!("{}\n{}\n", metadata_line(1, crate::storage::SCHEMA_VERSION + 1, "v1"), prompt),
             format!("{}\n{}\n", metadata_line(1, 0, "v1"), prompt),
             format!("{}\n{}\n", metadata_line(1, 2, ""), prompt),
             format!("{}\n{}\n", prompt, prompt),

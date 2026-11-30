@@ -141,24 +141,44 @@ impl Database {
 
     /// Initialize the database schema
     fn init_schema(&self) -> Result<()> {
-        // Check current version
-        let version: i32 = self
-            .conn
-            .query_row(
+        let schema_version = |conn: &Connection| -> i32 {
+            conn.query_row(
                 "SELECT value FROM registry_meta WHERE key = 'schema_version'",
                 [],
                 |row| row.get::<_, String>(0).map(|s| s.parse().unwrap_or(0)),
-            )
-            .unwrap_or(0);
+            ).unwrap_or(0)
+        };
+        if schema_version(&self.conn) >= SCHEMA_VERSION {
+            return Ok(());
+        }
+        // Serialize migration and version publication so concurrent first opens
+        // cannot both attempt to add a column to an existing catalog.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        // A different process may have migrated while this one acquired the lock.
+        let version = schema_version(&tx);
 
         if version < SCHEMA_VERSION {
-            self.conn.execute_batch(CREATE_SCHEMA)?;
-            self.conn.execute(
+            tx.execute_batch(CREATE_SCHEMA)?;
+            let has_options: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('prompt_variables') WHERE name = 'options_json')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_options {
+                tx.execute_batch("ALTER TABLE prompt_variables ADD COLUMN options_json TEXT NOT NULL DEFAULT '[]'")?;
+                // The old projection discarded select options. Its validator
+                // cannot certify a complete new projection until a full refresh.
+                tx.execute("DELETE FROM registry_meta WHERE key = 'registry_http_version'", [])?;
+            }
+            tx.execute(
                 "INSERT OR REPLACE INTO registry_meta (key, value) VALUES ('schema_version', ?)",
                 params![SCHEMA_VERSION.to_string()],
             )?;
         }
-
+        tx.commit()?;
         Ok(())
     }
 
@@ -231,8 +251,8 @@ impl Database {
         for var in &prompt.variables {
             conn.execute(
                 r#"
-                INSERT INTO prompt_variables (prompt_id, name, var_type, required, description, default_value)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO prompt_variables (prompt_id, name, var_type, required, description, default_value, options_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 "#,
                 params![
                     &prompt.id,
@@ -241,6 +261,7 @@ impl Database {
                     var.required as i32,
                     &var.description,
                     &var.default,
+                    serde_json::to_string(&var.options)?,
                 ],
             )?;
         }
@@ -533,7 +554,7 @@ impl Database {
     fn get_prompt_variables(&self, prompt_id: &str) -> Result<Vec<PromptVariable>> {
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT name, var_type, required, description, default_value
+            SELECT name, var_type, required, description, default_value, options_json
             FROM prompt_variables WHERE prompt_id = ? ORDER BY id
             "#,
         )?;
@@ -546,6 +567,9 @@ impl Database {
                     required: row.get::<_, i32>(2)? != 0,
                     description: row.get(3)?,
                     default: row.get(4)?,
+                    options: serde_json::from_str(&row.get::<_, String>(5)?).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(error))
+                    })?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1116,8 +1140,65 @@ mod tests {
             required: true,
             description: Some("Source to review".to_string()),
             default: Some("src/main.rs".to_string()),
+            options: Vec::new(),
         }];
         prompt
+    }
+
+    #[test]
+    fn version_two_catalog_migrates_and_preserves_select_options() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        // The version-two variable table predates select-option persistence.
+        conn.execute_batch(
+            "CREATE TABLE registry_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO registry_meta VALUES ('schema_version', '2');
+             INSERT INTO registry_meta VALUES ('registry_http_version', 'old-snapshot');
+             CREATE TABLE prompts (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                description TEXT,
+                category TEXT,
+                tags_text TEXT,
+                featured INTEGER NOT NULL DEFAULT 0,
+                version TEXT,
+                author TEXT,
+                saved_at TEXT,
+                is_local INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+             );
+             INSERT INTO prompts (id, title, content) VALUES ('legacy', 'Legacy', '{{NAME}}');
+             CREATE TABLE prompt_variables (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                prompt_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                var_type TEXT NOT NULL DEFAULT 'text',
+                required INTEGER NOT NULL DEFAULT 0,
+                description TEXT,
+                default_value TEXT,
+                FOREIGN KEY (prompt_id) REFERENCES prompts(id) ON DELETE CASCADE
+             );
+             INSERT INTO prompt_variables (prompt_id, name, default_value)
+             VALUES ('legacy', 'NAME', 'Existing value');"
+        )?;
+        let db = Database { conn };
+        db.init_schema()?;
+        let variables = db.get_prompt_variables("legacy")?;
+        assert_eq!(variables[0].default.as_deref(), Some("Existing value"));
+        assert!(variables[0].options.is_empty());
+        assert_eq!(db.get_meta("schema_version")?, "3");
+        assert!(db.get_meta("registry_http_version").is_err());
+        let mut prompt = Prompt::new("select", "Select", "{{STYLE}}");
+        prompt.variables = serde_json::from_value(serde_json::json!([
+            { "name": "STYLE", "type": "select", "default": "brief", "options": ["brief", "detailed"] }
+        ]))?;
+        db.upsert_prompt(&prompt)?;
+        assert_eq!(db.get_prompt("select")?.expect("stored prompt").variables, prompt.variables);
+        // Reopening an already migrated store is safe and retains the choices.
+        db.init_schema()?;
+        assert_eq!(db.get_prompt("select")?.expect("stored prompt").variables, prompt.variables);
+        Ok(())
     }
 
     #[test]

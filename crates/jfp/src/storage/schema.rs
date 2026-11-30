@@ -1,7 +1,7 @@
 //! Database schema and migrations
 
 /// Current schema version
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 /// SQL to create the database schema
 pub const CREATE_SCHEMA: &str = r#"
@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS prompt_variables (
     required INTEGER NOT NULL DEFAULT 0,
     description TEXT,
     default_value TEXT,
+    options_json TEXT NOT NULL DEFAULT '[]',
     FOREIGN KEY (prompt_id) REFERENCES prompts(id) ON DELETE CASCADE
 );
 
