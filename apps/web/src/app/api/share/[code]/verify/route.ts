@@ -6,7 +6,9 @@ import {
   getShareLinkByCode,
   recordShareLinkView,
   verifyPassword,
+  ShareLinkStoreUnavailableError,
 } from "@/lib/share-links/share-link-store";
+import { withShareLinkStore } from "@/lib/share-links/share-link-http";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 // Rate limiting for password verification to prevent brute-force attacks
@@ -46,7 +48,7 @@ function isExpired(expiresAt?: string | null): boolean {
   return parsed.getTime() < Date.now();
 }
 
-export async function POST(
+export const POST = withShareLinkStore(async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ code: string }> }
 ) {
@@ -60,6 +62,7 @@ export async function POST(
   const clientIp = getTrustedClientIp(request);
   const rateLimitKey = getRateLimitKey(clientIp, code);
   const rateLimitResult = await verifyRateLimiter.check(rateLimitKey);
+  if (rateLimitResult.backendUnavailable) throw new ShareLinkStoreUnavailableError();
 
   if (!rateLimitResult.allowed) {
     return NextResponse.json(
@@ -77,6 +80,9 @@ export async function POST(
   } catch {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
 
   if (payload.password === undefined || payload.password === null) {
     return NextResponse.json({ error: "Password is required." }, { status: 400 });
@@ -88,8 +94,11 @@ export async function POST(
   if (!passwordInput) {
     return NextResponse.json({ error: "Password is required." }, { status: 400 });
   }
+  if (passwordInput.length > 64) {
+    return NextResponse.json({ error: "Password must be 64 characters or fewer." }, { status: 400 });
+  }
 
-  const link = getShareLinkByCode(code);
+  const link = await getShareLinkByCode(code);
   if (!link || !link.isActive) {
     return NextResponse.json({ error: "Share link not found." }, { status: 404 });
   }
@@ -107,11 +116,18 @@ export async function POST(
     return NextResponse.json({ error: "Shared content not found." }, { status: 404 });
   }
 
-  recordShareLinkView({
-    linkId: link.id,
+  const viewed = await recordShareLinkView({
+    code,
+    expectedPasswordHash: link.passwordHash ?? null,
     ip: getTrustedClientIp(request),
     userAgent: request.headers.get("user-agent"),
   });
+  if (!viewed) {
+    return NextResponse.json(
+      { error: "Share link changed. Please reload and try again." },
+      { status: 409 }
+    );
+  }
 
   return NextResponse.json(
     {
@@ -119,8 +135,8 @@ export async function POST(
         code: link.linkCode,
         contentType: link.contentType,
         contentId: link.contentId,
-        viewCount: link.viewCount,
-        expiresAt: link.expiresAt,
+        viewCount: viewed.viewCount,
+        expiresAt: viewed.expiresAt,
         createdAt: link.createdAt,
       },
       content,
@@ -131,4 +147,4 @@ export async function POST(
       },
     }
   );
-}
+});

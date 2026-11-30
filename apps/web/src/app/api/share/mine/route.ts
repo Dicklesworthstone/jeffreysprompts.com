@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listShareLinks } from "@/lib/share-links/share-link-store";
+import { withShareLinkStore } from "@/lib/share-links/share-link-http";
 import { getOrCreateUserId } from "@/lib/user-id";
 
 function isExpired(expiresAt?: string | null): boolean {
@@ -9,11 +10,11 @@ function isExpired(expiresAt?: string | null): boolean {
   return parsed.getTime() < Date.now();
 }
 
-export async function GET(request: NextRequest) {
+export const GET = withShareLinkStore(async function GET(request: NextRequest) {
   const { userId, cookie } = getOrCreateUserId(request);
 
   const includeInactive = request.nextUrl.searchParams.get("includeInactive") === "true";
-  const links = listShareLinks({ userId, includeInactive });
+  const links = await listShareLinks({ userId, includeInactive });
 
   const response = NextResponse.json(
     {
@@ -33,7 +34,7 @@ export async function GET(request: NextRequest) {
     {
       headers: {
         // User-specific data - prevent CDN caching
-        "Cache-Control": "private, max-age=60",
+        "Cache-Control": "private, no-store, max-age=0",
       },
     }
   );
@@ -43,4 +44,4 @@ export async function GET(request: NextRequest) {
   }
 
   return response;
-}
+});

@@ -13,6 +13,7 @@ import { prompts } from "@jeffreysprompts/core/prompts/registry";
 import { bundles } from "@jeffreysprompts/core/prompts/bundles";
 import { workflows } from "@jeffreysprompts/core/prompts/workflows";
 import { POST } from "./route";
+import { ShareLinkStoreUnavailableError } from "@/lib/share-links/share-link-store";
 
 // Use real IDs from the registry
 const REAL_PROMPT_ID = prompts[0].id;
@@ -37,7 +38,8 @@ vi.mock("@jeffreysprompts/core/prompts/workflows", async () => {
 
 const mockCreateShareLink = vi.fn();
 
-vi.mock("@/lib/share-links/share-link-store", () => ({
+vi.mock("@/lib/share-links/share-link-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/share-links/share-link-store")>(),
   createShareLink: (...args: unknown[]) => mockCreateShareLink(...args),
 }));
 
@@ -236,5 +238,14 @@ describe("/api/share POST", () => {
     expect(mockCreateShareLink).toHaveBeenCalledWith(
       expect.objectContaining({ contentType: "workflow", contentId: REAL_WORKFLOW_ID })
     );
+  });
+
+  it("returns a noncacheable 503 without a share URL when storage is unavailable", async () => {
+    mockCreateShareLink.mockRejectedValueOnce(new ShareLinkStoreUnavailableError());
+    const res = await POST(makeRequest({ contentType: "prompt", contentId: REAL_PROMPT_ID }));
+    expect(res.status).toBe(503);
+    expect(res.headers.get("retry-after")).toBe("5");
+    expect(res.headers.get("cache-control")).toContain("no-store");
+    expect(await res.json()).not.toHaveProperty("url");
   });
 });

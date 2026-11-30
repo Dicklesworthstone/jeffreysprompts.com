@@ -1,4 +1,10 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } from "vitest";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import {
   createShareLink,
   getShareLinkByCode,
@@ -8,6 +14,8 @@ import {
   hashPassword,
   verifyPassword,
   updateShareLinkSettings,
+  createShareLinkStore,
+  ShareLinkStoreUnavailableError,
 } from "./share-link-store";
 
 const PASSWORD_1 = "pw1";
@@ -24,8 +32,8 @@ describe("share-link-store", () => {
   });
 
   describe("createShareLink", () => {
-    it("creates a share link with a unique code", () => {
-      const link = createShareLink({
+    it("creates a share link with a unique code", async () => {
+      const link = await createShareLink({
         contentType: "prompt",
         contentId: "test-prompt-1",
       });
@@ -37,8 +45,8 @@ describe("share-link-store", () => {
       expect(link.viewCount).toBe(0);
     });
 
-    it("stores password hash when password is provided", () => {
-      const link = createShareLink({
+    it("stores password hash when password is provided", async () => {
+      const link = await createShareLink({
         contentType: "prompt",
         contentId: "test-prompt-1",
         password: PASSWORD_1,
@@ -48,8 +56,8 @@ describe("share-link-store", () => {
       expect(link.passwordHash).toContain(":"); // salt:hash format
     });
 
-    it("sets no password hash when password is omitted", () => {
-      const link = createShareLink({
+    it("sets no password hash when password is omitted", async () => {
+      const link = await createShareLink({
         contentType: "prompt",
         contentId: "test-prompt-1",
       });
@@ -57,83 +65,83 @@ describe("share-link-store", () => {
       expect(link.passwordHash).toBeNull();
     });
 
-    it("generates different codes for each link", () => {
-      const link1 = createShareLink({ contentType: "prompt", contentId: "p1" });
-      const link2 = createShareLink({ contentType: "prompt", contentId: "p2" });
+    it("generates different codes for each link", async () => {
+      const link1 = await createShareLink({ contentType: "prompt", contentId: "p1" });
+      const link2 = await createShareLink({ contentType: "prompt", contentId: "p2" });
 
       expect(link1.linkCode).not.toBe(link2.linkCode);
     });
   });
 
   describe("getShareLinkByCode", () => {
-    it("retrieves a link by its code", () => {
-      const created = createShareLink({
+    it("retrieves a link by its code", async () => {
+      const created = await createShareLink({
         contentType: "bundle",
         contentId: "bundle-1",
       });
 
-      const found = getShareLinkByCode(created.linkCode);
+      const found = await getShareLinkByCode(created.linkCode);
       expect(found).not.toBeNull();
       expect(found?.id).toBe(created.id);
     });
 
-    it("returns null for unknown codes", () => {
-      expect(getShareLinkByCode("nonexistent")).toBeNull();
+    it("returns null for unknown codes", async () => {
+      expect(await getShareLinkByCode("nonexistent")).toBeNull();
     });
   });
 
   describe("listShareLinks", () => {
-    it("returns all active links", () => {
-      createShareLink({ contentType: "prompt", contentId: "p1" });
-      createShareLink({ contentType: "prompt", contentId: "p2" });
+    it("returns all active links", async () => {
+      await createShareLink({ contentType: "prompt", contentId: "p1" });
+      await createShareLink({ contentType: "prompt", contentId: "p2" });
 
-      const links = listShareLinks();
+      const links = await listShareLinks();
       expect(links).toHaveLength(2);
     });
 
-    it("filters by userId", () => {
-      createShareLink({ contentType: "prompt", contentId: "p1", userId: "user-1" });
-      createShareLink({ contentType: "prompt", contentId: "p2", userId: "user-2" });
+    it("filters by userId", async () => {
+      await createShareLink({ contentType: "prompt", contentId: "p1", userId: "user-1" });
+      await createShareLink({ contentType: "prompt", contentId: "p2", userId: "user-2" });
 
-      const links = listShareLinks({ userId: "user-1" });
+      const links = await listShareLinks({ userId: "user-1" });
       expect(links).toHaveLength(1);
       expect(links[0].contentId).toBe("p1");
     });
 
-    it("excludes inactive links by default", () => {
-      const link = createShareLink({ contentType: "prompt", contentId: "p1" });
-      revokeShareLink(link.linkCode);
+    it("excludes inactive links by default", async () => {
+      const link = await createShareLink({ contentType: "prompt", contentId: "p1", userId: "owner" });
+      await revokeShareLink(link.linkCode, "owner");
 
-      expect(listShareLinks()).toHaveLength(0);
-      expect(listShareLinks({ includeInactive: true })).toHaveLength(1);
+      expect(await listShareLinks()).toHaveLength(0);
+      expect(await listShareLinks({ includeInactive: true })).toHaveLength(1);
     });
   });
 
   describe("revokeShareLink", () => {
-    it("deactivates a link", () => {
-      const link = createShareLink({ contentType: "prompt", contentId: "p1" });
-      const revoked = revokeShareLink(link.linkCode);
+    it("deactivates a link", async () => {
+      const link = await createShareLink({ contentType: "prompt", contentId: "p1", userId: "owner" });
+      const revoked = await revokeShareLink(link.linkCode, "owner");
 
       expect(revoked?.isActive).toBe(false);
     });
 
-    it("returns null for unknown code", () => {
-      expect(revokeShareLink("nonexistent")).toBeNull();
+    it("returns null for unknown code", async () => {
+      expect(await revokeShareLink("nonexistent", "owner")).toBeNull();
     });
   });
 
   describe("recordShareLinkView", () => {
-    it("increments view count", () => {
-      const link = createShareLink({ contentType: "prompt", contentId: "p1" });
-      recordShareLinkView({ linkId: link.id });
-      recordShareLinkView({ linkId: link.id });
+    it("increments view count", async () => {
+      const link = await createShareLink({ contentType: "prompt", contentId: "p1" });
+      await recordShareLinkView({ code: link.linkCode, expectedPasswordHash: null });
+      await recordShareLinkView({ code: link.linkCode, expectedPasswordHash: null });
 
-      const updated = getShareLinkByCode(link.linkCode);
+      const updated = await getShareLinkByCode(link.linkCode);
       expect(updated?.viewCount).toBe(2);
     });
 
-    it("returns null for unknown link ID", () => {
-      const view = recordShareLinkView({ linkId: "nonexistent" });
+    it("returns null for unknown link code", async () => {
+      const view = await recordShareLinkView({ code: "nonexistent", expectedPasswordHash: null });
       expect(view).toBeNull();
     });
   });
@@ -162,10 +170,11 @@ describe("share-link-store", () => {
   });
 
   describe("updateShareLinkSettings", () => {
-    it("updates password", () => {
-      const link = createShareLink({ contentType: "prompt", contentId: "p1" });
-      const updated = updateShareLinkSettings({
+    it("updates password", async () => {
+      const link = await createShareLink({ contentType: "prompt", contentId: "p1", userId: "owner" });
+      const updated = await updateShareLinkSettings({
         code: link.linkCode,
+        userId: "owner",
         password: PASSWORD_2,
       });
 
@@ -173,23 +182,311 @@ describe("share-link-store", () => {
       expect(verifyPassword(PASSWORD_2, updated?.passwordHash ?? null)).toBe(true);
     });
 
-    it("removes password when set to null", () => {
-      const link = createShareLink({
+    it("removes password when set to null", async () => {
+      const link = await createShareLink({
         contentType: "prompt",
         contentId: "p1",
         password: PASSWORD_1,
+        userId: "owner",
       });
 
-      const updated = updateShareLinkSettings({
+      const updated = await updateShareLinkSettings({
         code: link.linkCode,
         password: null,
+        userId: "owner",
       });
 
       expect(updated?.passwordHash).toBeNull();
     });
 
-    it("returns null for unknown code", () => {
-      expect(updateShareLinkSettings({ code: "nonexistent" })).toBeNull();
+    it("returns null for unknown code", async () => {
+      expect(await updateShareLinkSettings({ code: "nonexistent", userId: "owner" })).toBeNull();
     });
+  });
+});
+
+const redisConfig = { url: "https://share-redis.test", token: "test-share-token" };
+
+describe("shared storage failure handling", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it.each([
+    { url: redisConfig.url },
+    { token: redisConfig.token },
+    { url: "", token: "" },
+    { url: "http://share-redis.test", token: redisConfig.token },
+    { url: "https://user:password@share-redis.test", token: redisConfig.token },
+    { url: "https://share-redis.test?token=secret", token: redisConfig.token },
+  ])("never falls back to memory for incomplete or unsafe configuration %j", async (config) => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const client = createShareLinkStore(config);
+    await expect(client.createShareLink({ contentType: "prompt", contentId: "idea-wizard" }))
+      .rejects.toBeInstanceOf(ShareLinkStoreUnavailableError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    new Response("offline", { status: 503 }),
+    new Response(JSON.stringify({ error: "Redis failed" })),
+    new Response(JSON.stringify({ result: true })),
+    new Response("not json"),
+  ])("does not acknowledge failed or malformed writes", async (response) => {
+    const fetchMock = vi.fn().mockResolvedValue(response);
+    vi.stubGlobal("fetch", fetchMock);
+    const client = createShareLinkStore(redisConfig);
+    await expect(client.createShareLink({ contentType: "prompt", contentId: "idea-wizard" }))
+      .rejects.toBeInstanceOf(ShareLinkStoreUnavailableError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry an ambiguous network failure", async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error("connection closed after write"));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = createShareLinkStore(redisConfig);
+    await expect(client.createShareLink({ contentType: "prompt", contentId: "idea-wizard" }))
+      .rejects.toBeInstanceOf(ShareLinkStoreUnavailableError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds stalled requests and rejects malformed stored records", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn((_url, init: RequestInit) => new Promise((_, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    })));
+    const client = createShareLinkStore(redisConfig);
+    const pending = expect(client.getShareLinkByCode("ABCdef123456"))
+      .rejects.toBeInstanceOf(ShareLinkStoreUnavailableError);
+    await vi.advanceTimersByTimeAsync(2000);
+    await pending;
+    vi.useRealTimers();
+
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ result: "{}" }))));
+    await expect(client.getShareLinkByCode("ABCdef123456"))
+      .rejects.toBeInstanceOf(ShareLinkStoreUnavailableError);
+  });
+});
+
+// This suite runs the shipped EVAL programs in a real, isolated Redis process.
+// Provide redis-server and redis-cli paths; only the REST transport is adapted.
+const redisServerPath = process.env.JFP_TEST_REDIS_SERVER;
+const redisCliPath = process.env.JFP_TEST_REDIS_CLI;
+const execFileAsync = promisify(execFile);
+
+describe.skipIf(!redisServerPath || !redisCliPath)("shared storage with real Redis", () => {
+  let server: ChildProcess;
+  let socket: string;
+
+  async function redis(args: Array<string | number>): Promise<unknown> {
+    const { stdout } = await execFileAsync(redisCliPath!, [
+      "-s", socket, "--json", ...args.map(String),
+    ], { timeout: 5000, maxBuffer: 2 * 1024 * 1024 });
+    return JSON.parse(stdout);
+  }
+
+  const restTransport = async (_url: unknown, init?: RequestInit) => {
+    expect(_url).toBe(redisConfig.url);
+    expect(init?.method).toBe("POST");
+    expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${redisConfig.token}`);
+    expect(init?.cache).toBe("no-store");
+    expect(init?.redirect).toBe("error");
+    const command = JSON.parse(String(init?.body)) as Array<string | number>;
+    return new Response(JSON.stringify({ result: await redis(command) }), {
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  beforeAll(async () => {
+    const directory = await mkdtemp(join(tmpdir(), "jfp-share-redis-"));
+    socket = join(directory, "redis.sock");
+    server = spawn(redisServerPath!, [
+      "--port", "0", "--unixsocket", socket, "--save", "", "--appendonly", "no",
+      "--dir", directory,
+    ], { stdio: ["ignore", "pipe", "pipe"] });
+    await new Promise<void>((resolve, reject) => {
+      let output = "";
+      const timer = setTimeout(() => reject(new Error("Redis did not become ready")), 5000);
+      server.once("error", (error) => { clearTimeout(timer); reject(error); });
+      server.once("exit", (code) => { clearTimeout(timer); reject(new Error(`Redis exited: ${code}\n${output}`)); });
+      server.stderr?.on("data", (data: Buffer) => { output = (output + data.toString()).slice(-8000); });
+      server.stdout?.on("data", (data: Buffer) => {
+        output = (output + data.toString()).slice(-8000);
+        if (data.toString().includes("Ready to accept connections")) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    });
+  });
+
+  beforeEach(async () => {
+    await redis(["FLUSHDB"]);
+    clearStore();
+    vi.stubGlobal("fetch", vi.fn(restTransport));
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  afterAll(async () => {
+    if (!server?.pid || server.exitCode !== null) return;
+    await new Promise<void>((resolve) => {
+      server.once("exit", () => resolve());
+      server.kill("SIGTERM");
+    });
+  });
+
+  it("reads and manages links across independent instances without process memory", async () => {
+    const first = createShareLinkStore(redisConfig);
+    const link = await first.createShareLink({
+      userId: "owner-a", contentType: "prompt", contentId: "idea-wizard", password: PASSWORD_1,
+    });
+    await first.createShareLink({ userId: "owner-b", contentType: "bundle", contentId: "getting-started" });
+    clearStore();
+    const restarted = createShareLinkStore(redisConfig);
+    expect(await restarted.getShareLinkByCode(link.linkCode)).toEqual(link);
+    expect(await restarted.listShareLinks({ userId: "owner-a" })).toEqual([link]);
+    const updated = await restarted.updateShareLinkSettings({
+      code: link.linkCode, userId: "owner-a", password: PASSWORD_2,
+    });
+    expect(verifyPassword(PASSWORD_2, updated?.passwordHash)).toBe(true);
+    expect(verifyPassword(PASSWORD_1, (await first.getShareLinkByCode(link.linkCode))?.passwordHash)).toBe(false);
+    await restarted.revokeShareLink(link.linkCode, "owner-a");
+    expect((await first.getShareLinkByCode(link.linkCode))?.isActive).toBe(false);
+    expect(await first.listShareLinks({ userId: "owner-a" })).toEqual([]);
+    expect(await first.listShareLinks({ userId: "owner-a", includeInactive: true })).toHaveLength(1);
+  });
+
+  it("atomically preserves view increments and unrelated concurrent settings changes", async () => {
+    const first = createShareLinkStore(redisConfig);
+    const second = createShareLinkStore(redisConfig);
+    const link = await first.createShareLink({
+      userId: "owner", contentType: "prompt", contentId: "idea-wizard", password: PASSWORD_1,
+    });
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const views = Array.from({ length: 40 }, (_, index) => (index % 2 ? first : second)
+      .recordShareLinkView({ code: link.linkCode, expectedPasswordHash: link.passwordHash ?? null }));
+    const results = await Promise.all([
+      ...views, second.updateShareLinkSettings({ code: link.linkCode, userId: "owner", expiresAt }),
+    ]);
+    expect(results.every(Boolean)).toBe(true);
+    const updated = await createShareLinkStore(redisConfig).getShareLinkByCode(link.linkCode);
+    expect(updated?.viewCount).toBe(40);
+    expect(updated?.expiresAt).toBe(expiresAt);
+    expect(updated?.passwordHash).toBe(link.passwordHash);
+
+    // Independent field updates must not write an old whole-record snapshot.
+    await Promise.all([
+      first.updateShareLinkSettings({ code: link.linkCode, userId: "owner", password: null }),
+      second.updateShareLinkSettings({ code: link.linkCode, userId: "owner", expiresAt: null }),
+    ]);
+    expect(await first.getShareLinkByCode(link.linkCode)).toMatchObject({
+      viewCount: 40, expiresAt: null, passwordHash: null,
+    });
+  });
+
+  it("enforces ownership inside mutations and never resurrects a revoked link", async () => {
+    const client = createShareLinkStore(redisConfig);
+    const link = await client.createShareLink({
+      userId: "owner", contentType: "prompt", contentId: "idea-wizard",
+    });
+    expect(await client.updateShareLinkSettings({ code: link.linkCode, userId: "stranger", password: "changed" })).toBeNull();
+    expect(await client.revokeShareLink(link.linkCode, "stranger")).toBeNull();
+    expect(await client.getShareLinkByCode(link.linkCode)).toEqual(link);
+    await Promise.all([
+      client.revokeShareLink(link.linkCode, "owner"),
+      client.updateShareLinkSettings({ code: link.linkCode, userId: "owner", password: PASSWORD_1 }),
+    ]);
+    expect((await client.getShareLinkByCode(link.linkCode))?.isActive).toBe(false);
+    expect(await client.recordShareLinkView({ code: link.linkCode, expectedPasswordHash: null })).toBeNull();
+  });
+
+  it("rechecks password and expiration atomically after a caller's earlier read", async () => {
+    const client = createShareLinkStore(redisConfig);
+    const link = await client.createShareLink({
+      userId: "owner", contentType: "prompt", contentId: "idea-wizard",
+    });
+    const protectedLink = await client.updateShareLinkSettings({
+      code: link.linkCode, userId: "owner", password: PASSWORD_1,
+    });
+    expect(await client.recordShareLinkView({ code: link.linkCode, expectedPasswordHash: null })).toBeNull();
+    expect(await client.recordShareLinkView({ code: link.linkCode, expectedPasswordHash: protectedLink?.passwordHash ?? null }))
+      .toMatchObject({ viewCount: 1 });
+    await client.updateShareLinkSettings({
+      code: link.linkCode, userId: "owner", expiresAt: new Date(Date.now() - 1000).toISOString(),
+    });
+    expect(await client.recordShareLinkView({ code: link.linkCode, expectedPasswordHash: protectedLink?.passwordHash ?? null })).toBeNull();
+    expect((await client.getShareLinkByCode(link.linkCode))?.viewCount).toBe(1);
+  });
+
+  it("uses Redis time when a request expires during transport", async () => {
+    const client = createShareLinkStore(redisConfig);
+    const expiresAtMs = Date.now() + 500;
+    const link = await client.createShareLink({
+      contentType: "prompt", contentId: "idea-wizard", expiresAt: new Date(expiresAtMs).toISOString(),
+    });
+    const earlierRead = await client.getShareLinkByCode(link.linkCode);
+    expect(earlierRead?.isActive).toBe(true);
+    expect(Date.now()).toBeLessThan(expiresAtMs);
+    vi.stubGlobal("fetch", vi.fn(async (url: unknown, init?: RequestInit) => {
+      // The request starts while valid, but Redis receives it after expiry.
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, expiresAtMs - Date.now()) + 100));
+      return restTransport(url, init);
+    }));
+    expect(await client.recordShareLinkView({ code: link.linkCode, expectedPasswordHash: null })).toBeNull();
+    vi.stubGlobal("fetch", vi.fn(restTransport));
+    expect((await client.getShareLinkByCode(link.linkCode))?.viewCount).toBe(0);
+    expect(await redis(["LLEN", `jfp:{share-links:v1}:views:${link.linkCode}`])).toBe(0);
+  });
+
+  it.each(["all", "owner"] as const)("rejects a corrupt %s index before creating or changing records", async (index) => {
+    const prefix = "jfp:{share-links:v1}:";
+    const ownerId = "owner";
+    const indexKey = index === "all"
+      ? `${prefix}all`
+      : `${prefix}owner:${createHash("sha256").update(ownerId).digest("hex")}`;
+    const client = createShareLinkStore(redisConfig);
+    await redis(["SET", indexKey, "unexpected type"]);
+    await expect(client.createShareLink({ userId: ownerId, contentType: "prompt", contentId: "idea-wizard" }))
+      .rejects.toBeInstanceOf(ShareLinkStoreUnavailableError);
+    expect(await redis(["KEYS", `${prefix}link:*`])).toEqual([]);
+
+    await redis(["DEL", indexKey]);
+    const link = await client.createShareLink({ userId: ownerId, contentType: "prompt", contentId: "idea-wizard" });
+    const originalRecord = await redis(["GET", `${prefix}link:${link.linkCode}`]);
+    await redis(["SET", indexKey, "unexpected type"]);
+    await expect(client.updateShareLinkSettings({ code: link.linkCode, userId: ownerId, password: PASSWORD_1 }))
+      .rejects.toBeInstanceOf(ShareLinkStoreUnavailableError);
+    await expect(client.revokeShareLink(link.linkCode, ownerId)).rejects.toBeInstanceOf(ShareLinkStoreUnavailableError);
+    expect(await redis(["GET", `${prefix}link:${link.linkCode}`])).toBe(originalRecord);
+    expect(await redis(["GET", indexKey])).toBe("unexpected type");
+  });
+
+  it("does not increment views when the history key has an incompatible type", async () => {
+    const client = createShareLinkStore(redisConfig);
+    const link = await client.createShareLink({ contentType: "prompt", contentId: "idea-wizard" });
+    const viewsKey = `jfp:{share-links:v1}:views:${link.linkCode}`;
+    await redis(["SET", viewsKey, "unexpected type"]);
+    await expect(client.recordShareLinkView({ code: link.linkCode, expectedPasswordHash: null }))
+      .rejects.toBeInstanceOf(ShareLinkStoreUnavailableError);
+    expect(await client.getShareLinkByCode(link.linkCode)).toEqual(link);
+    expect(await redis(["GET", viewsKey])).toBe("unexpected type");
+  });
+
+  it("preserves durable data through backend outages without inventing local success", async () => {
+    const client = createShareLinkStore(redisConfig);
+    const link = await client.createShareLink({
+      userId: "owner", contentType: "prompt", contentId: "idea-wizard",
+    });
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("backend unavailable")));
+    await expect(client.getShareLinkByCode(link.linkCode)).rejects.toBeInstanceOf(ShareLinkStoreUnavailableError);
+    await expect(client.revokeShareLink(link.linkCode, "owner")).rejects.toBeInstanceOf(ShareLinkStoreUnavailableError);
+    await expect(client.createShareLink({ contentType: "prompt", contentId: "other" })).rejects.toBeInstanceOf(ShareLinkStoreUnavailableError);
+    expect(await createShareLinkStore({}).listShareLinks()).toEqual([]);
+    vi.stubGlobal("fetch", vi.fn(restTransport));
+    expect(await createShareLinkStore(redisConfig).getShareLinkByCode(link.linkCode)).toEqual(link);
+    expect(await client.listShareLinks()).toHaveLength(1);
   });
 });

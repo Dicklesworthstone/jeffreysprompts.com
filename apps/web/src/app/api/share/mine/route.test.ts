@@ -47,11 +47,12 @@ describe("GET /api/share/mine", () => {
   it("sets private cache headers", async () => {
     const res = await GET(makeRequest());
     expect(res.headers.get("cache-control")).toContain("private");
+    expect(res.headers.get("cache-control")).toContain("no-store");
   });
 
   it("exposes password protection state for the current user", async () => {
     const userId = "user-1";
-    createShareLink({
+    await createShareLink({
       userId,
       contentType: "prompt",
       contentId: "idea-wizard",

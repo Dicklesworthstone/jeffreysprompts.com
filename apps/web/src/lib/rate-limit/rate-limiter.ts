@@ -26,6 +26,8 @@ export interface RateLimitResult {
   remaining: number;
   resetAt: number;
   retryAfterSeconds: number;
+  /** The shared backend could not establish a quota; this is not exhaustion. */
+  backendUnavailable?: boolean;
 }
 
 interface Bucket {
@@ -178,6 +180,7 @@ function backendUnavailable(): RateLimitResult {
     remaining: 0,
     resetAt: Date.now() + BACKEND_RETRY_SECONDS * 1000,
     retryAfterSeconds: BACKEND_RETRY_SECONDS,
+    backendUnavailable: true,
   };
 }
 

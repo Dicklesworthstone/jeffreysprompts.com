@@ -1,4 +1,5 @@
 import { createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from "crypto";
+import { z } from "zod";
 
 export type ShareContentType = "prompt" | "bundle" | "workflow" | "collection";
 
@@ -30,7 +31,7 @@ export interface ShareLinkView {
   viewedAt: string;
 }
 
-interface ShareLinkStore {
+interface MemoryShareLinkState {
   links: Map<string, ShareLink>;
   linksByCode: Map<string, string>;
   views: Map<string, ShareLinkView[]>;
@@ -44,9 +45,9 @@ const MAX_VIEWS_PER_LINK = 1000;
 const MAX_LINKS_IN_MEMORY = 50000;
 const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
 
-function getStore(): ShareLinkStore {
+function getStore(): MemoryShareLinkState {
   const globalStore = globalThis as typeof globalThis & {
-    [STORE_KEY]?: ShareLinkStore;
+    [STORE_KEY]?: MemoryShareLinkState;
   };
 
   if (!globalStore[STORE_KEY]) {
@@ -61,12 +62,12 @@ function getStore(): ShareLinkStore {
   return globalStore[STORE_KEY];
 }
 
-function touchLink(store: ShareLinkStore, linkId: string) {
+function touchLink(store: MemoryShareLinkState, linkId: string) {
   store.order = [linkId, ...store.order.filter((id) => id !== linkId)];
 }
 
-function evictOldestLinksIfNeeded(store: ShareLinkStore): void {
-  if (store.links.size <= MAX_LINKS_IN_MEMORY) return;
+function evictOldestLinksIfNeeded(store: MemoryShareLinkState): void {
+  if (store.links.size < MAX_LINKS_IN_MEMORY) return;
 
   const numToRemove = Math.ceil(MAX_LINKS_IN_MEMORY * 0.1);
   for (let i = 0; i < numToRemove; i++) {
@@ -177,138 +178,403 @@ export function verifyPassword(password: string, hash: string | null | undefined
   return timingSafeEqual(storedBuffer, computedBuffer);
 }
 
-export function createShareLink(input: {
+interface CreateShareLinkInput {
   userId?: string | null;
   contentType: ShareContentType;
   contentId: string;
   password?: string | null;
   expiresAt?: string | null;
-}): ShareLink {
-  const store = getStore();
-  evictOldestLinksIfNeeded(store);
-
-  const now = new Date().toISOString();
-
-  let linkCode = "";
-  let attempts = 0;
-  while (!linkCode || store.linksByCode.has(linkCode)) {
-    linkCode = createLinkCode();
-    attempts += 1;
-    if (attempts > MAX_CODE_ATTEMPTS) {
-      // Perturb the candidate code so the fallback path actually changes it.
-      const prefix = createLinkCode();
-      const suffix = createLinkCode();
-      const lastChar = suffix.at(-1) ?? prefix.at(-1) ?? "A";
-      linkCode = `${prefix.slice(0, CODE_LENGTH - 1)}${lastChar}`;
-    }
-  }
-
-  const link: ShareLink = {
-    id: crypto.randomUUID(),
-    userId: input.userId ?? null,
-    contentType: input.contentType,
-    contentId: input.contentId,
-    linkCode,
-    passwordHash: input.password ? hashPassword(input.password) : null,
-    expiresAt: input.expiresAt ?? null,
-    viewCount: 0,
-    isActive: true,
-    createdAt: now,
-  };
-
-  store.links.set(link.id, link);
-  store.linksByCode.set(link.linkCode, link.id);
-  store.views.set(link.id, []);
-  touchLink(store, link.id);
-  return link;
 }
 
-export function getShareLinkByCode(code: string): ShareLink | null {
-  const store = getStore();
-  const linkId = store.linksByCode.get(code);
-  if (!linkId) return null;
-  return store.links.get(linkId) ?? null;
-}
-
-export function listShareLinks(filters?: {
+interface ShareLinkFilters {
   userId?: string | null;
   includeInactive?: boolean;
-}): ShareLink[] {
-  const store = getStore();
-  const includeInactive = filters?.includeInactive ?? false;
-  const userId = filters?.userId ?? null;
-
-  return store.order
-    .map((id) => store.links.get(id))
-    .filter((link): link is ShareLink => Boolean(link))
-    .filter((link) => {
-      if (!includeInactive && !link.isActive) return false;
-      if (userId && link.userId !== userId) return false;
-      return true;
-    });
 }
 
-export function updateShareLinkSettings(input: {
+interface UpdateShareLinkInput {
   code: string;
+  userId: string;
   password?: string | null;
   expiresAt?: string | null;
-}): ShareLink | null {
-  const store = getStore();
-  const link = getShareLinkByCode(input.code);
-  if (!link) return null;
-
-  if (input.password !== undefined) {
-    link.passwordHash = input.password ? hashPassword(input.password) : null;
-  }
-  if (input.expiresAt !== undefined) {
-    link.expiresAt = input.expiresAt;
-  }
-
-  store.links.set(link.id, link);
-  touchLink(store, link.id);
-  return link;
 }
 
-export function revokeShareLink(code: string): ShareLink | null {
-  const store = getStore();
-  const link = getShareLinkByCode(code);
-  if (!link) return null;
-  link.isActive = false;
-  store.links.set(link.id, link);
-  touchLink(store, link.id);
-  return link;
+interface StoredSettings {
+  code: string;
+  userId: string;
+  passwordHash?: string | null;
+  expiresAt?: string | null;
 }
 
-export function recordShareLinkView(input: {
-  linkId: string;
+interface RecordShareLinkViewInput {
+  code: string;
+  // The hash that the caller checked. A concurrent password change must not
+  // let a request authorized against an old snapshot disclose the content.
+  expectedPasswordHash: string | null;
   viewerId?: string | null;
   ip?: string | null;
   userAgent?: string | null;
-}): ShareLinkView | null {
-  const store = getStore();
-  const link = store.links.get(input.linkId);
-  if (!link) return null;
+}
 
-  const view: ShareLinkView = {
+interface ShareLinkBackend {
+  create(link: ShareLink): Promise<boolean>;
+  get(code: string): Promise<ShareLink | null>;
+  list(filters: ShareLinkFilters): Promise<ShareLink[]>;
+  update(input: StoredSettings): Promise<ShareLink | null>;
+  revoke(code: string, userId: string): Promise<ShareLink | null>;
+  recordView(input: RecordShareLinkViewInput): Promise<ShareLink | null>;
+}
+
+export class ShareLinkStoreUnavailableError extends Error {
+  constructor() {
+    super("Sharing is temporarily unavailable. Please try again later.");
+    this.name = "ShareLinkStoreUnavailableError";
+  }
+}
+
+function makeView(input: RecordShareLinkViewInput, linkId: string): ShareLinkView {
+  return {
     id: crypto.randomUUID(),
-    linkId: input.linkId,
+    linkId,
     viewerId: input.viewerId ?? null,
     ipHash: input.ip ? hashValue(input.ip) : null,
-    userAgent: input.userAgent ?? null,
+    userAgent: input.userAgent?.slice(0, 1024) ?? null,
     viewedAt: new Date().toISOString(),
   };
-
-  const list = store.views.get(input.linkId) ?? [];
-  list.push(view);
-  // Evict oldest views to prevent unbounded memory growth
-  if (list.length > MAX_VIEWS_PER_LINK) {
-    list.splice(0, list.length - MAX_VIEWS_PER_LINK);
-  }
-  store.views.set(input.linkId, list);
-
-  link.viewCount += 1;
-  store.links.set(link.id, link);
-  touchLink(store, link.id);
-
-  return view;
 }
+
+function matchesFilters(link: ShareLink, filters: ShareLinkFilters): boolean {
+  return (filters.includeInactive || link.isActive)
+    && (!filters.userId || link.userId === filters.userId);
+}
+
+/** Local development only: all persistent operations use Redis when configured. */
+class MemoryShareLinkBackend implements ShareLinkBackend {
+  async create(link: ShareLink): Promise<boolean> {
+    const store = getStore();
+    if (store.linksByCode.has(link.linkCode)) return false;
+    evictOldestLinksIfNeeded(store);
+    store.links.set(link.id, { ...link });
+    store.linksByCode.set(link.linkCode, link.id);
+    store.views.set(link.id, []);
+    touchLink(store, link.id);
+    return true;
+  }
+
+  async get(code: string): Promise<ShareLink | null> {
+    const store = getStore();
+    const id = store.linksByCode.get(code);
+    const link = id ? store.links.get(id) : undefined;
+    return link ? { ...link } : null;
+  }
+
+  async list(filters: ShareLinkFilters): Promise<ShareLink[]> {
+    const store = getStore();
+    return store.order
+      .map((id) => store.links.get(id))
+      .filter((link): link is ShareLink => Boolean(link && matchesFilters(link, filters)))
+      .map((link) => ({ ...link }));
+  }
+
+  async update(input: StoredSettings): Promise<ShareLink | null> {
+    const store = getStore();
+    const id = store.linksByCode.get(input.code);
+    const link = id ? store.links.get(id) : undefined;
+    if (!link?.isActive || !input.userId || link.userId !== input.userId) return null;
+    if (input.passwordHash !== undefined) link.passwordHash = input.passwordHash;
+    if (input.expiresAt !== undefined) link.expiresAt = input.expiresAt;
+    touchLink(store, link.id);
+    return { ...link };
+  }
+
+  async revoke(code: string, userId: string): Promise<ShareLink | null> {
+    const store = getStore();
+    const id = store.linksByCode.get(code);
+    const link = id ? store.links.get(id) : undefined;
+    if (!link?.isActive || !userId || link.userId !== userId) return null;
+    link.isActive = false;
+    touchLink(store, link.id);
+    return { ...link };
+  }
+
+  async recordView(input: RecordShareLinkViewInput): Promise<ShareLink | null> {
+    const store = getStore();
+    const id = store.linksByCode.get(input.code);
+    const link = id ? store.links.get(id) : undefined;
+    if (!link?.isActive || (link.passwordHash ?? null) !== input.expectedPasswordHash) return null;
+    if (link.expiresAt && !(Date.parse(link.expiresAt) > Date.now())) return null;
+    const views = store.views.get(link.id) ?? [];
+    views.push(makeView(input, link.id));
+    if (views.length > MAX_VIEWS_PER_LINK) views.splice(0, views.length - MAX_VIEWS_PER_LINK);
+    store.views.set(link.id, views);
+    link.viewCount += 1;
+    return { ...link };
+  }
+}
+
+const REDIS_TIMEOUT_MS = 2_000;
+// Hash tags keep all keys used together in one Redis Cluster slot.
+const REDIS_PREFIX = "jfp:{share-links:v1}:";
+const LINK_PREFIX = `${REDIS_PREFIX}link:`;
+const ALL_LINKS_KEY = `${REDIS_PREFIX}all`;
+
+const storedLinkSchema = z.object({
+  id: z.string().min(1),
+  userId: z.string().nullable(),
+  contentType: z.enum(["prompt", "bundle", "workflow", "collection"]),
+  contentId: z.string().min(1),
+  linkCode: z.string().regex(/^[A-Za-z0-9]{12}$/),
+  passwordHash: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+  expiresAtMs: z.number().finite().nullable(),
+  viewCount: z.number().int().nonnegative(),
+  isActive: z.boolean(),
+  createdAt: z.string(),
+});
+
+function decodeLink(raw: unknown, code: string): ShareLink | null {
+  if (raw === null) return null;
+  if (typeof raw !== "string") throw new ShareLinkStoreUnavailableError();
+  try {
+    const { expiresAtMs, ...link } = storedLinkSchema.parse(JSON.parse(raw));
+    if (
+      link.linkCode !== code
+      || !Number.isFinite(Date.parse(link.createdAt))
+      || (link.expiresAt === null ? expiresAtMs !== null : Date.parse(link.expiresAt) !== expiresAtMs)
+      || !Number.isSafeInteger(link.viewCount)
+    ) throw new ShareLinkStoreUnavailableError();
+    return link;
+  } catch {
+    throw new ShareLinkStoreUnavailableError();
+  }
+}
+
+function ownerIndex(userId?: string | null): string {
+  return userId ? `${REDIS_PREFIX}owner:${hashValue(userId)}` : ALL_LINKS_KEY;
+}
+
+// Persist the record and both indexes in a single operation. Only a genuine
+// code collision is retried; ambiguous network failures must never retry writes.
+// Redis script errors do not roll back earlier writes, so preflight key types.
+const CREATE_SCRIPT = `
+local expectedTypes = {'string', 'zset', 'zset'}
+for index = 1, #KEYS do
+  local keyType = redis.call('TYPE', KEYS[index]).ok
+  if keyType ~= 'none' and keyType ~= expectedTypes[index] then
+    return redis.error_reply('Invalid share storage key type')
+  end
+end
+if redis.call('EXISTS', KEYS[1]) ~= 0 then return 0 end
+redis.call('SET', KEYS[1], ARGV[1])
+redis.call('ZADD', KEYS[2], ARGV[2], ARGV[3])
+if KEYS[3] ~= KEYS[2] then redis.call('ZADD', KEYS[3], ARGV[2], ARGV[3]) end
+return 1
+`;
+
+const UPDATE_SCRIPT = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return nil end
+local link = cjson.decode(raw)
+if not link.isActive or ARGV[1] == '' or link.userId ~= ARGV[1] then return nil end
+for index = 2, #KEYS do
+  local keyType = redis.call('TYPE', KEYS[index]).ok
+  if keyType ~= 'none' and keyType ~= 'zset' then
+    return redis.error_reply('Invalid share storage index type')
+  end
+end
+if ARGV[2] == 'revoke' then
+  link.isActive = false
+else
+  local changes = cjson.decode(ARGV[2])
+  if changes.passwordHash ~= nil then link.passwordHash = changes.passwordHash end
+  if changes.expiresAt ~= nil then
+    link.expiresAt = changes.expiresAt
+    link.expiresAtMs = changes.expiresAtMs
+  end
+end
+local updated = cjson.encode(link)
+redis.call('SET', KEYS[1], updated)
+redis.call('ZADD', KEYS[2], ARGV[3], link.linkCode)
+if KEYS[3] ~= KEYS[2] then redis.call('ZADD', KEYS[3], ARGV[3], link.linkCode) end
+return updated
+`;
+
+// Check expiry using Redis time: an application timestamp can go stale in transit.
+const VIEW_SCRIPT = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return nil end
+local link = cjson.decode(raw)
+if not link.isActive then return nil end
+local passwordHash = link.passwordHash == cjson.null and '' or link.passwordHash
+if passwordHash ~= ARGV[1] then return nil end
+local serverTime = redis.call('TIME')
+local nowMs = tonumber(serverTime[1]) * 1000 + math.floor(tonumber(serverTime[2]) / 1000)
+if link.expiresAtMs ~= cjson.null and link.expiresAtMs <= nowMs then return nil end
+local viewsType = redis.call('TYPE', KEYS[2]).ok
+if viewsType ~= 'none' and viewsType ~= 'list' then
+  return redis.error_reply('Invalid share view storage type')
+end
+link.viewCount = link.viewCount + 1
+local view = cjson.decode(ARGV[2])
+view.linkId = link.id
+local updated = cjson.encode(link)
+redis.call('SET', KEYS[1], updated)
+redis.call('LPUSH', KEYS[2], cjson.encode(view))
+redis.call('LTRIM', KEYS[2], 0, tonumber(ARGV[3]) - 1)
+return updated
+`;
+
+class RedisShareLinkBackend implements ShareLinkBackend {
+  private endpoint: string | null = null;
+  private token: string;
+
+  constructor(url: string | undefined, token: string | undefined) {
+    this.token = token?.trim() ?? "";
+    if (url && this.token) {
+      try {
+        const parsed = new URL(url.trim());
+        if (parsed.protocol === "https:" && !parsed.username && !parsed.password && !parsed.search && !parsed.hash) {
+          this.endpoint = parsed.toString().replace(/\/+$/, "");
+        }
+      } catch {
+        // Partial or invalid configuration is unavailable, never memory mode.
+      }
+    }
+  }
+
+  private async command(args: Array<string | number>): Promise<unknown> {
+    if (!this.endpoint) throw new ShareLinkStoreUnavailableError();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), REDIS_TIMEOUT_MS);
+    try {
+      const response = await fetch(this.endpoint, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${this.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(args),
+        signal: controller.signal,
+        cache: "no-store",
+        redirect: "error",
+      });
+      if (!response.ok) throw new ShareLinkStoreUnavailableError();
+      const payload: unknown = await response.json();
+      if (!payload || typeof payload !== "object" || Array.isArray(payload) || "error" in payload || !("result" in payload)) {
+        throw new ShareLinkStoreUnavailableError();
+      }
+      return payload.result;
+    } catch {
+      throw new ShareLinkStoreUnavailableError();
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async create(link: ShareLink): Promise<boolean> {
+    const record = { ...link, expiresAtMs: link.expiresAt ? Date.parse(link.expiresAt) : null };
+    const result = await this.command([
+      "EVAL", CREATE_SCRIPT, 3, LINK_PREFIX + link.linkCode, ALL_LINKS_KEY, ownerIndex(link.userId),
+      JSON.stringify(record), Date.now(), link.linkCode,
+    ]);
+    if (result !== 0 && result !== 1) throw new ShareLinkStoreUnavailableError();
+    return result === 1;
+  }
+
+  async get(code: string): Promise<ShareLink | null> {
+    return decodeLink(await this.command(["GET", LINK_PREFIX + code]), code);
+  }
+
+  async list(filters: ShareLinkFilters): Promise<ShareLink[]> {
+    const codes = await this.command(["ZREVRANGE", ownerIndex(filters.userId), 0, -1]);
+    if (!Array.isArray(codes) || !codes.every((code) => typeof code === "string" && /^[A-Za-z0-9]{12}$/.test(code))) {
+      throw new ShareLinkStoreUnavailableError();
+    }
+    const links: ShareLink[] = [];
+    // Bounded MGET batches avoid a single oversized Redis command.
+    for (let offset = 0; offset < codes.length; offset += 100) {
+      const batch = codes.slice(offset, offset + 100) as string[];
+      const rows = await this.command(["MGET", ...batch.map((code) => LINK_PREFIX + code)]);
+      if (!Array.isArray(rows) || rows.length !== batch.length) throw new ShareLinkStoreUnavailableError();
+      rows.forEach((row, index) => {
+        const link = decodeLink(row, batch[index]);
+        if (link && matchesFilters(link, filters)) links.push(link);
+      });
+    }
+    return links;
+  }
+
+  async update(input: StoredSettings): Promise<ShareLink | null> {
+    const changes: Record<string, unknown> = {};
+    if (input.passwordHash !== undefined) changes.passwordHash = input.passwordHash;
+    if (input.expiresAt !== undefined) {
+      changes.expiresAt = input.expiresAt;
+      changes.expiresAtMs = input.expiresAt ? Date.parse(input.expiresAt) : null;
+    }
+    return decodeLink(await this.command([
+      "EVAL", UPDATE_SCRIPT, 3, LINK_PREFIX + input.code, ALL_LINKS_KEY, ownerIndex(input.userId),
+      input.userId, JSON.stringify(changes), Date.now(),
+    ]), input.code);
+  }
+
+  async revoke(code: string, userId: string): Promise<ShareLink | null> {
+    return decodeLink(await this.command([
+      "EVAL", UPDATE_SCRIPT, 3, LINK_PREFIX + code, ALL_LINKS_KEY, ownerIndex(userId),
+      userId, "revoke", Date.now(),
+    ]), code);
+  }
+
+  async recordView(input: RecordShareLinkViewInput): Promise<ShareLink | null> {
+    return decodeLink(await this.command([
+      "EVAL", VIEW_SCRIPT, 2, LINK_PREFIX + input.code, `${REDIS_PREFIX}views:${input.code}`,
+      input.expectedPasswordHash ?? "", JSON.stringify(makeView(input, "")), MAX_VIEWS_PER_LINK,
+    ]), input.code);
+  }
+}
+
+/** Independent clients share persistent data; only absent configuration uses memory. */
+export function createShareLinkStore(config: { url?: string; token?: string } = {
+  url: process.env.UPSTASH_REDIS_REST_URL,
+  token: process.env.UPSTASH_REDIS_REST_TOKEN,
+}) {
+  const backend: ShareLinkBackend = config.url === undefined && config.token === undefined
+    ? new MemoryShareLinkBackend()
+    : new RedisShareLinkBackend(config.url, config.token);
+
+  return {
+    async createShareLink(input: CreateShareLinkInput): Promise<ShareLink> {
+      const link: ShareLink = {
+        id: crypto.randomUUID(),
+        userId: input.userId ?? null,
+        contentType: input.contentType,
+        contentId: input.contentId,
+        linkCode: "",
+        passwordHash: input.password ? hashPassword(input.password) : null,
+        expiresAt: input.expiresAt ? new Date(input.expiresAt).toISOString() : null,
+        viewCount: 0,
+        isActive: true,
+        createdAt: new Date().toISOString(),
+      };
+      for (let attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt++) {
+        link.linkCode = createLinkCode();
+        if (await backend.create(link)) return link;
+      }
+      throw new ShareLinkStoreUnavailableError();
+    },
+    getShareLinkByCode: (code: string) => backend.get(code),
+    listShareLinks: (filters: ShareLinkFilters = {}) => backend.list(filters),
+    updateShareLinkSettings: (input: UpdateShareLinkInput) => backend.update({
+      code: input.code,
+      userId: input.userId,
+      passwordHash: input.password === undefined ? undefined : input.password ? hashPassword(input.password) : null,
+      expiresAt: input.expiresAt === undefined ? undefined : input.expiresAt ? new Date(input.expiresAt).toISOString() : null,
+    }),
+    revokeShareLink: (code: string, userId: string) => backend.revoke(code, userId),
+    recordShareLinkView: (input: RecordShareLinkViewInput) => backend.recordView(input),
+  };
+}
+
+export const {
+  createShareLink,
+  getShareLinkByCode,
+  listShareLinks,
+  updateShareLinkSettings,
+  revokeShareLink,
+  recordShareLinkView,
+} = createShareLinkStore();

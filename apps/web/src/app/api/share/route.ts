@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getPrompt } from "@jeffreysprompts/core/prompts";
 import { getBundle } from "@jeffreysprompts/core/prompts/bundles";
 import { getWorkflow } from "@jeffreysprompts/core/prompts/workflows";
-import { createShareLink, type ShareContentType } from "@/lib/share-links/share-link-store";
+import { createShareLink, ShareLinkStoreUnavailableError, type ShareContentType } from "@/lib/share-links/share-link-store";
+import { withShareLinkStore } from "@/lib/share-links/share-link-http";
 import { getOrCreateUserId } from "@/lib/user-id";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
@@ -71,9 +72,10 @@ function parseExpiresAt(
   return expiresAt.toISOString();
 }
 
-export async function POST(request: NextRequest) {
+export const POST = withShareLinkStore(async function POST(request: NextRequest) {
   const clientIp = getTrustedClientIp(request);
   const rateLimitResult = await shareCreationLimiter.check(clientIp);
+  if (rateLimitResult.backendUnavailable) throw new ShareLinkStoreUnavailableError();
 
   if (!rateLimitResult.allowed) {
     return NextResponse.json(
@@ -96,6 +98,9 @@ export async function POST(request: NextRequest) {
   try {
     payload = await request.json();
   } catch {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
@@ -145,7 +150,7 @@ export async function POST(request: NextRequest) {
   }
 
   const { userId, cookie } = getOrCreateUserId(request);
-  const link = createShareLink({
+  const link = await createShareLink({
     userId,
     contentType: mappedType,
     contentId,
@@ -164,4 +169,4 @@ export async function POST(request: NextRequest) {
   }
 
   return response;
-}
+});

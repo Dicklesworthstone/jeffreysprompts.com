@@ -36,7 +36,7 @@ describe("/api/share/[code]/verify", () => {
   });
 
   it("returns 400 for invalid JSON payload", async () => {
-    const link = createShareLink({
+    const link = await createShareLink({
       contentType: "prompt",
       contentId: "idea-wizard",
       password: "secret-123",
@@ -61,7 +61,7 @@ describe("/api/share/[code]/verify", () => {
   });
 
   it("returns 401 for incorrect passwords", async () => {
-    const link = createShareLink({
+    const link = await createShareLink({
       contentType: "prompt",
       contentId: "idea-wizard",
       password: "right-password",
@@ -86,7 +86,7 @@ describe("/api/share/[code]/verify", () => {
   });
 
   it("returns link and content for correct passwords", async () => {
-    const link = createShareLink({
+    const link = await createShareLink({
       contentType: "prompt",
       contentId: "idea-wizard",
       password: "correct-password",
@@ -109,10 +109,12 @@ describe("/api/share/[code]/verify", () => {
     expect(response.status).toBe(200);
     expect(payload.link.code).toBe(link.linkCode);
     expect(payload.content.id).toBe("idea-wizard");
+    expect(payload.link.viewCount).toBe(1);
+    expect(response.headers.get("cache-control")).toContain("no-store");
   });
 
   it("enforces rate limiting per ip + code and returns Retry-After", async () => {
-    const link = createShareLink({
+    const link = await createShareLink({
       contentType: "prompt",
       contentId: "idea-wizard",
       password: "rate-limit-secret",

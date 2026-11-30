@@ -332,7 +332,7 @@ describe("rate-limiter", () => {
         new Response(JSON.stringify(payload))
       ));
       expect(await createRateLimiter(config).check("client")).toMatchObject({
-        allowed: false, remaining: 0, retryAfterSeconds: 5,
+        allowed: false, remaining: 0, retryAfterSeconds: 5, backendUnavailable: true,
       });
     });
 
@@ -370,7 +370,7 @@ describe("rate-limiter", () => {
       const pending = createRateLimiter(config).check("client");
       await vi.advanceTimersByTimeAsync(2_000);
 
-      expect(await pending).toMatchObject({ allowed: false, remaining: 0 });
+      expect(await pending).toMatchObject({ allowed: false, remaining: 0, backendUnavailable: true });
       expect(signals[0].aborted).toBe(true);
       expect(vi.getTimerCount()).toBe(0);
     });
