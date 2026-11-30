@@ -47,13 +47,6 @@ export function getCredentialsPath(env = process.env): string {
 }
 
 /**
- * Get config directory path
- */
-function getConfigDir(env = process.env): string {
-  return dirname(getCredentialsPath(env));
-}
-
-/**
  * Load credentials from disk
  * Returns null if not logged in or credentials are invalid
  * Uses Zod schema for complete runtime validation
@@ -110,12 +103,31 @@ export function needsRefresh(creds: Credentials): boolean {
   return isExpired(creds);
 }
 
+// Credential mutations in this process share a queue per file. A refresh's
+// compare-and-write must be one operation relative to login and logout writes.
+const credentialMutations = new Map<string, Promise<unknown>>();
+
+function mutateCredentials<T>(path: string, operation: () => Promise<T>): Promise<T> {
+  const previous = credentialMutations.get(path) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(operation);
+  credentialMutations.set(path, next);
+  const release = () => {
+    if (credentialMutations.get(path) === next) credentialMutations.delete(path);
+  };
+  void next.then(release, release);
+  return next;
+}
+
 /**
  * Save credentials to disk
  * Atomic write with temp file to prevent corruption
  */
 export async function saveCredentials(creds: Credentials, env = process.env): Promise<void> {
   const path = getCredentialsPath(env);
+  return mutateCredentials(path, () => writeCredentials(creds, path));
+}
+
+async function writeCredentials(creds: Credentials, path: string): Promise<void> {
   const content = JSON.stringify(creds, null, 2);
 
   // Ensure credentials directory uses secure permissions
@@ -138,10 +150,13 @@ export async function saveCredentials(creds: Credentials, env = process.env): Pr
  */
 export async function clearCredentials(env = process.env): Promise<void> {
   const path = getCredentialsPath(env);
-
-  if (existsSync(path)) {
-    await unlink(path);
-  }
+  return mutateCredentials(path, async () => {
+    try {
+      await unlink(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  });
 }
 
 /**
@@ -187,7 +202,7 @@ function createTimedSignal(timeoutMs: number, upstream?: AbortSignal): {
  * Returns new credentials on success, null on failure
  */
 async function refreshAccessToken(refreshToken: string, env = process.env): Promise<Credentials | null> {
-  debugLog("Access token expired, attempting refresh...", env);
+  debugLog("Refreshing access token...", env);
   const apiBase =
     env.JFP_PREMIUM_API_URL ??
     (env.JFP_PREMIUM_URL ? `${env.JFP_PREMIUM_URL.replace(/\/$/, "")}/api` : "https://pro.jeffreysprompts.com/api");
@@ -241,13 +256,110 @@ async function refreshAccessToken(refreshToken: string, env = process.env): Prom
   }
 }
 
+// Refresh tokens can rotate after one use. Requests for the same stored session
+// share one bounded refresh; each caller keeps its own cancellation deadline.
+const pendingRefreshes = new Map<string, {
+  accessToken: string;
+  refreshToken: string;
+  promise: Promise<string | null>;
+}>();
+
+function waitForRefresh(promise: Promise<string | null>, signal?: AbortSignal): Promise<string | null> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.resolve(null);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(null);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then((token) => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(token);
+    }, (error: unknown) => {
+      signal.removeEventListener("abort", onAbort);
+      reject(error);
+    });
+  });
+}
+
+function hasFutureExpiry(creds: Credentials): boolean {
+  const expiresAt = Date.parse(creds.expires_at);
+  return Number.isFinite(expiresAt) && expiresAt > Date.now();
+}
+
+async function refreshStoredCredentials(
+  creds: Credentials,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal
+): Promise<string | null> {
+  const refreshToken = creds.refresh_token;
+  if (!refreshToken || signal?.aborted) return null;
+  // Keep the destination and API stable even if the caller changes its env
+  // while a shared refresh is finishing after that caller's deadline.
+  const refreshEnv = { ...env };
+  const path = getCredentialsPath(refreshEnv);
+  const key = path + "\0" + (refreshEnv.JFP_PREMIUM_API_URL ?? refreshEnv.JFP_PREMIUM_URL ?? "");
+  const pending = pendingRefreshes.get(key);
+  if (pending?.accessToken === creds.access_token && pending.refreshToken === refreshToken) {
+    return waitForRefresh(pending.promise, signal);
+  }
+
+  const promise = (async () => {
+    // One cancelled caller must not cancel another caller's rotating-token refresh.
+    const refreshed = await refreshAccessToken(refreshToken, refreshEnv);
+    if (!refreshed || refreshed.user_id !== creds.user_id || !hasFutureExpiry(refreshed)) {
+      return null;
+    }
+
+    // Serialize the comparison and write with this process's login/logout.
+    // Also detect credentials replaced by another process before the comparison.
+    return mutateCredentials(path, async () => {
+      const current = await loadCredentials(refreshEnv);
+      if (
+        !current || current.user_id !== creds.user_id ||
+        current.access_token !== creds.access_token || current.refresh_token !== creds.refresh_token ||
+        !hasFutureExpiry(refreshed)
+      ) {
+        return null;
+      }
+      await writeCredentials(refreshed, path);
+      return refreshed.access_token;
+    });
+  })().finally(() => {
+    if (pendingRefreshes.get(key)?.promise === promise) pendingRefreshes.delete(key);
+  });
+  pendingRefreshes.set(key, { accessToken: creds.access_token, refreshToken, promise });
+  return waitForRefresh(promise, signal);
+}
+
+/** Refresh a stored token rejected by the server, even before its local expiry. */
+export async function refreshRejectedAccessToken(
+  rejectedToken: string,
+  env = process.env,
+  signal?: AbortSignal,
+  expectedUserId?: string
+): Promise<string | null> {
+  // An explicit environment token must never switch to a stored account.
+  if (env.JFP_TOKEN || signal?.aborted) return null;
+  const creds = await loadCredentials(env);
+  if (!creds || (expectedUserId && creds.user_id !== expectedUserId)) return null;
+  if (creds.access_token !== rejectedToken) {
+    // A delayed 401 can arrive after another request rotated this same account.
+    // Without the original account identity, never switch to different credentials.
+    return expectedUserId && hasFutureExpiry(creds) ? creds.access_token : null;
+  }
+  return refreshStoredCredentials(creds, env, signal);
+}
+
 /**
  * Get access token for API calls
  * Automatically refreshes if token is expired and refresh token is available
  * Returns null if not logged in or refresh fails
  * Handles environment variable override (for CI/CD)
  */
-export async function getAccessToken(env = process.env): Promise<string | null> {
+export async function getAccessToken(env = process.env, signal?: AbortSignal): Promise<string | null> {
+  if (signal?.aborted) return null;
   // Environment variable takes precedence (for CI/CD)
   const envToken = env.JFP_TOKEN;
   if (envToken) {
@@ -266,12 +378,8 @@ export async function getAccessToken(env = process.env): Promise<string | null> 
 
   // Token expired - try to refresh
   if (creds.refresh_token) {
-    const refreshed = await refreshAccessToken(creds.refresh_token, env);
-    if (refreshed) {
-      // Save new credentials
-      await saveCredentials(refreshed, env);
-      return refreshed.access_token;
-    }
+    const token = await refreshStoredCredentials(creds, env, signal);
+    if (token) return token;
   }
 
   // No refresh token or refresh failed
@@ -299,12 +407,13 @@ export async function getCurrentUser(env = process.env): Promise<{ email: string
   if (env.JFP_TOKEN) {
     return null;
   }
-  // Trigger auto-refresh if needed (this may update the credentials file)
-  await getAccessToken(env);
+  // Trigger auto-refresh if needed (this may update the credentials file).
+  const token = await getAccessToken(env);
 
-  // Load credentials (possibly refreshed)
+  // The identity must describe the token returned above. Fresh, short-lived
+  // tokens are valid even when they fall inside the proactive refresh buffer.
   const creds = await loadCredentials(env);
-  if (!creds || isExpired(creds)) {
+  if (!token || !creds || creds.access_token !== token || !hasFutureExpiry(creds)) {
     return null;
   }
 

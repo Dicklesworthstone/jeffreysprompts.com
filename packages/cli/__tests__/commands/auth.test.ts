@@ -155,6 +155,9 @@ describe("whoamiCommand", () => {
 
   it("shows expired status for expired credentials (JSON)", async () => {
     createCredentialsFile({ expired: true });
+    // An expired session attempts refresh; keep this failure case independent
+    // of the live premium service's availability and response time.
+    globalThis.fetch = mock(() => Promise.resolve(new Response("Unauthorized", { status: 401 })));
     const whoamiCommand = await getWhoamiCommand();
 
     let exitCode: number | undefined;
@@ -324,6 +327,33 @@ describe("logoutCommand", () => {
 
     expect(parsed.logged_out).toBe(true);
     expect(parsed.revoked).toBe(true);
+  });
+
+  it("reports failed server revocation while completing local logout", async () => {
+    createCredentialsFile({ email: "user@example.com" });
+    globalThis.fetch = mock(() => Promise.resolve(new Response(
+      JSON.stringify({ error: "Revocation unavailable" }),
+      { status: 503, headers: { "Content-Type": "application/json" } }
+    )));
+    const logoutCommand = await getLogoutCommand();
+    await logoutCommand({ json: true, revoke: true });
+    const parsed = JSON.parse(consoleOutput.join("\n"));
+    expect(parsed.logged_out).toBe(true);
+    expect(parsed.revoked).toBe(false);
+    expect(parsed.revoke_error).toBe("Revocation unavailable");
+    expect(existsSync(getCredentialsPath())).toBe(false);
+  });
+
+  it("reports network revocation failure without claiming the token was revoked", async () => {
+    createCredentialsFile();
+    globalThis.fetch = mock(() => Promise.reject(new Error("Network unavailable")));
+    const logoutCommand = await getLogoutCommand();
+    await logoutCommand({ json: true, revoke: true });
+    const parsed = JSON.parse(consoleOutput.join("\n"));
+    expect(parsed.logged_out).toBe(true);
+    expect(parsed.revoked).toBe(false);
+    expect(parsed.revoke_error).toBe("Network unavailable");
+    expect(existsSync(getCredentialsPath())).toBe(false);
   });
 });
 

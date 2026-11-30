@@ -5,7 +5,7 @@
  * Falls back gracefully for unauthenticated users.
  */
 
-import { getAccessToken, getCurrentUser } from "./credentials";
+import { getAccessToken, getCurrentUser, loadCredentials, refreshRejectedAccessToken } from "./credentials";
 
 export interface ApiClientOptions {
   /** Base URL for API requests */
@@ -65,27 +65,42 @@ export class ApiClient {
   ): Promise<ApiResponse<T>> {
     const url = endpoint.startsWith("http") ? endpoint : `${this.baseUrl}${endpoint}`;
 
-    // Get auth token (may be null for unauthenticated users)
-    const token = await getAccessToken(this.env);
-
     // Build headers
     const headers = new Headers(options.headers);
     headers.set("Content-Type", "application/json");
 
-    if (token) {
-      headers.set("Authorization", `Bearer ${token}`);
-    }
-
-    // Create abort controller for timeout
+    // One deadline covers credentials, the request, and an optional auth retry.
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
+    const signal = options.signal
+      ? AbortSignal.any([controller.signal, options.signal])
+      : controller.signal;
 
     try {
-      const response = await fetch(url, {
+      const token = await getAccessToken(this.env, signal);
+      const session = token && !this.env.JFP_TOKEN ? await loadCredentials(this.env) : null;
+      const sessionUserId = session && session.access_token === token ? session.user_id : undefined;
+      signal.throwIfAborted();
+      if (token) headers.set("Authorization", `Bearer ${token}`);
+
+      const send = () => fetch(url, {
         ...options,
-        headers,
-        signal: controller.signal,
+        headers: new Headers(headers),
+        signal,
       });
+      let response = await send();
+
+      // Only a rejected authenticated request is replayed, and only once.
+      // Streaming bodies are already consumed and cannot safely be replayed.
+      if (response.status === 401 && token && !(options.body instanceof ReadableStream)) {
+        const refreshed = await refreshRejectedAccessToken(token, this.env, signal, sessionUserId);
+        signal.throwIfAborted();
+        if (refreshed && refreshed !== token) {
+          await response.body?.cancel();
+          headers.set("Authorization", `Bearer ${refreshed}`);
+          response = await send();
+        }
+      }
 
       // Handle non-JSON responses
       const contentType = response.headers.get("content-type");
@@ -96,10 +111,14 @@ export class ApiClient {
         try {
           data = (await response.json()) as T;
         } catch (parseErr) {
+          // A cancelled body read is not malformed JSON.
+          signal.throwIfAborted();
           // JSON parse failed - capture error for reporting
           jsonParseError = parseErr instanceof Error ? parseErr.message : "Invalid JSON";
         }
       }
+
+      signal.throwIfAborted();
 
       if (!response.ok) {
         const errorData = data as Record<string, unknown> | undefined;
@@ -164,11 +183,11 @@ export class ApiClient {
         data,
       };
     } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
+      if (signal.aborted || (err instanceof Error && err.name === "AbortError")) {
         return {
           ok: false,
           status: 0,
-          error: "Request timed out",
+          error: options.signal?.aborted ? "Request cancelled" : "Request timed out",
         };
       }
 

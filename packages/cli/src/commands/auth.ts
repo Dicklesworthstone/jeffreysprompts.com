@@ -160,6 +160,8 @@ export async function logoutCommand(options: LogoutOptions = {}): Promise<void> 
   }
 
   const email = creds.email;
+  let revoked = false;
+  let revokeError: string | undefined;
 
   // Optionally revoke token on server
   if (options.revoke) {
@@ -169,13 +171,16 @@ export async function logoutCommand(options: LogoutOptions = {}): Promise<void> 
 
     try {
       const response = await apiClient.post("/cli/revoke");
+      revoked = response.ok;
       if (!response.ok) {
+        revokeError = response.error || "Server rejected token revocation";
         // Log warning but continue with local logout
         if (!shouldOutputJson(options)) {
           console.log(chalk.yellow(`Warning: Could not revoke token on server (${response.error})`));
         }
       }
     } catch {
+      revokeError = "Could not reach server to revoke token";
       // Network error - continue with local logout
       if (!shouldOutputJson(options)) {
         console.log(chalk.yellow("Warning: Could not reach server to revoke token"));
@@ -190,12 +195,13 @@ export async function logoutCommand(options: LogoutOptions = {}): Promise<void> 
     writeJson({
       logged_out: true,
       email,
-      revoked: options.revoke ?? false,
+      revoked,
+      ...(revokeError ? { revoke_error: revokeError } : {}),
       message: `Logged out from ${email}`,
     });
   } else {
     console.log(chalk.green(`Logged out from ${email}`));
-    if (options.revoke) {
+    if (revoked) {
       console.log(chalk.dim("Token revoked on server"));
     }
   }
