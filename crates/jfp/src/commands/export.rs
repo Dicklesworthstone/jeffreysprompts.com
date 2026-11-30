@@ -6,6 +6,7 @@
 //! - Export single, multiple, or all prompts
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Component, Path};
 use std::process::ExitCode;
 
@@ -16,7 +17,11 @@ use crate::types::Prompt;
 
 #[derive(Serialize)]
 struct ExportOutput {
+    success: bool,
+    stdout: bool,
     exported: Vec<ExportedPrompt>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    failed: Vec<ExportFailure>,
     count: usize,
     format: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -24,10 +29,18 @@ struct ExportOutput {
 }
 
 #[derive(Serialize)]
+struct ExportFailure {
+    id: String,
+    error: String,
+}
+
+#[derive(Serialize)]
 struct ExportedPrompt {
     id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<String>,
 }
 
 fn build_safe_export_filename(prompt_id: &str, ext: &str) -> Result<String, String> {
@@ -44,7 +57,7 @@ fn build_safe_export_filename(prompt_id: &str, ext: &str) -> Result<String, Stri
             return Err(
                 "prompt id must be a single path segment (no separators or relative segments)"
                     .to_string(),
-            )
+            );
         }
     }
 
@@ -71,17 +84,16 @@ fn validate_export_target_path(path: &Path, canonical_dir: &Path) -> Result<(), 
         return Err("export path escapes output directory".to_string());
     }
 
-    if !path.exists() {
-        return Ok(());
-    }
-
-    let metadata =
-        fs::symlink_metadata(path).map_err(|e| format!("failed to inspect export target: {e}"))?;
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("failed to inspect export target: {error}")),
+    };
     if metadata.file_type().is_symlink() {
         return Err("refusing to overwrite symlink export target".to_string());
     }
-    if metadata.is_dir() {
-        return Err("export target is a directory".to_string());
+    if !metadata.is_file() {
+        return Err("export target is not a regular file".to_string());
     }
 
     let canonical_existing = fs::canonicalize(path)
@@ -93,209 +105,198 @@ fn validate_export_target_path(path: &Path, canonical_dir: &Path) -> Result<(), 
     Ok(())
 }
 
+/// Publish each complete document in one rename. Retrying never exposes a partial file.
+fn write_export(
+    prompt: &Prompt,
+    format: &str,
+    dir: &Path,
+    display_dir: &Path,
+) -> Result<String, String> {
+    let filename = build_safe_export_filename(&prompt.id, "md")?;
+    let path = dir.join(&filename);
+    validate_export_target_path(&path, dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    temp.write_all(format_prompt(prompt, format).as_bytes())
+        .map_err(|e| e.to_string())?;
+    if let Ok(metadata) = fs::symlink_metadata(&path) {
+        if metadata.is_file() {
+            temp.as_file()
+                .set_permissions(metadata.permissions())
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    temp.persist(&path).map_err(|e| e.to_string())?;
+    Ok(display_dir.join(filename).display().to_string())
+}
+
+fn write_documents(out: &mut impl Write, prompts: &[Prompt], format: &str) -> io::Result<()> {
+    for (index, prompt) in prompts.iter().enumerate() {
+        if index > 0 {
+            writeln!(out, "\n---\n")?;
+        }
+        write!(out, "{}", format_prompt(prompt, format))?;
+    }
+    out.flush()
+}
+
+fn fail(use_json: bool, error: serde_json::Value) -> ExitCode {
+    if use_json {
+        println!("{error}");
+    } else {
+        eprintln!("{}", error["message"].as_str().unwrap_or("Export failed"));
+    }
+    ExitCode::FAILURE
+}
+
 pub fn run(
     ids: Vec<String>,
+    all: bool,
     format: &str,
     output_dir: Option<String>,
     stdout: bool,
     use_json: bool,
 ) -> ExitCode {
-    // Validate format
     if format != "md" && format != "skill" {
-        if use_json {
-            println!(r#"{{"error": "invalid_format", "format": "{}"}}"#, format);
-        } else {
-            eprintln!("Invalid format '{}'. Use 'md' or 'skill'", format);
-        }
-        return ExitCode::FAILURE;
+        return fail(
+            use_json,
+            serde_json::json!({
+                "error": "invalid_format", "format": format,
+                "message": format!("Invalid format '{format}'. Use 'md' or 'skill'"),
+            }),
+        );
     }
 
-    // Open database
+    let db_error = |error: anyhow::Error| {
+        fail(
+            use_json,
+            serde_json::json!({"error": "database_error", "message": error.to_string()}),
+        )
+    };
     let db = match Database::open_catalog() {
         Ok(db) => db,
-        Err(e) => {
-            if use_json {
-                println!(r#"{{"error": "database_error", "message": "{}"}}"#, e);
-            } else {
-                eprintln!("Error opening database: {}", e);
-            }
-            return ExitCode::FAILURE;
-        }
+        Err(error) => return db_error(error),
     };
 
-    // Get prompts to export
-    let prompts: Vec<Prompt> = if ids.is_empty() || (ids.len() == 1 && ids[0] == "all") {
-        // Export all
+    // Resolve the entire selection before emitting output or changing files.
+    let prompts = if all || ids.is_empty() || (ids.len() == 1 && ids[0] == "all") {
         match db.list_prompts_filtered(None, None, false) {
-            Ok(p) => p,
-            Err(e) => {
-                if use_json {
-                    println!(r#"{{"error": "database_error", "message": "{}"}}"#, e);
-                } else {
-                    eprintln!("Error listing prompts: {}", e);
-                }
-                return ExitCode::FAILURE;
-            }
+            Ok(prompts) => prompts,
+            Err(error) => return db_error(error),
         }
     } else {
-        // Export specific IDs
-        let mut prompts = Vec::new();
-        for id in &ids {
-            match db.get_prompt(id) {
-                Ok(Some(p)) => prompts.push(p),
+        let mut selected = Vec::with_capacity(ids.len());
+        for id in ids {
+            match db.get_prompt(&id) {
+                Ok(Some(prompt)) => selected.push(prompt),
                 Ok(None) => {
-                    if use_json {
-                        println!(r#"{{"error": "not_found", "id": "{}"}}"#, id);
-                    } else {
-                        eprintln!("Warning: Prompt '{}' not found, skipping", id);
-                    }
+                    return fail(
+                        use_json,
+                        serde_json::json!({
+                            "error": "not_found", "id": id, "message": format!("Prompt '{id}' not found"),
+                        }),
+                    );
                 }
-                Err(e) => {
-                    if use_json {
-                        println!(r#"{{"error": "database_error", "message": "{}"}}"#, e);
-                    } else {
-                        eprintln!("Error getting prompt '{}': {}", id, e);
-                    }
-                }
+                Err(error) => return db_error(error),
             }
         }
-        prompts
+        selected
     };
-
     if prompts.is_empty() {
-        if use_json {
-            println!(r#"{{"error": "no_prompts"}}"#);
-        } else {
-            eprintln!("No prompts to export");
-        }
-        return ExitCode::FAILURE;
+        return fail(
+            use_json,
+            serde_json::json!({"error": "no_prompts", "message": "No prompts to export"}),
+        );
     }
 
-    // Export
     let mut exported = Vec::new();
+    let mut failed = Vec::new();
 
     if stdout {
-        // Write to stdout
-        for prompt in &prompts {
-            let content = format_prompt(prompt, format);
-            if !use_json {
-                println!("{}", content);
-                if prompts.len() > 1 {
-                    println!("\n---\n");
-                }
-            }
+        if !use_json {
+            // Treat a closed downstream pipe as a normal end of the stream.
+            return match write_documents(&mut io::stdout().lock(), &prompts, format) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+                Err(error) => fail(false, serde_json::json!({"message": error.to_string()})),
+            };
+        }
+        for prompt in prompts {
             exported.push(ExportedPrompt {
-                id: prompt.id.clone(),
+                content: Some(format_prompt(&prompt, format)),
+                id: prompt.id,
                 file: None,
             });
         }
     } else {
-        // Write to files
-        let dir = output_dir.as_deref().unwrap_or(".");
-        let dir_path = Path::new(dir);
-
-        // Create directory if needed
-        if !dir_path.exists() {
-            if let Err(e) = fs::create_dir_all(dir_path) {
-                if use_json {
-                    println!(r#"{{"error": "mkdir_error", "message": "{}"}}"#, e);
-                } else {
-                    eprintln!("Error creating directory: {}", e);
-                }
-                return ExitCode::FAILURE;
-            }
-        }
-
-        let canonical_dir = match fs::canonicalize(dir_path) {
-            Ok(path) => path,
-            Err(e) => {
-                if use_json {
-                    println!(r#"{{"error": "canonicalize_error", "message": "{}"}}"#, e);
-                } else {
-                    eprintln!("Error resolving output directory: {}", e);
-                }
-                return ExitCode::FAILURE;
+        let display_dir = Path::new(output_dir.as_deref().unwrap_or("."));
+        let dir = match fs::create_dir_all(display_dir).and_then(|()| fs::canonicalize(display_dir))
+        {
+            Ok(dir) => dir,
+            Err(error) => {
+                return fail(
+                    use_json,
+                    serde_json::json!({
+                        "error": "mkdir_error", "message": format!("Could not open export directory: {error}"),
+                    }),
+                );
             }
         };
-
-        for prompt in &prompts {
-            let ext = if format == "skill" { "md" } else { "md" };
-            let filename = match build_safe_export_filename(&prompt.id, ext) {
-                Ok(name) => name,
-                Err(err) => {
-                    if use_json {
-                        eprintln!(
-                            r#"{{"error": "invalid_prompt_id", "id": "{}", "message": "{}"}}"#,
-                            prompt.id, err
-                        );
-                    } else {
-                        eprintln!("Skipping unsafe prompt id '{}': {}", prompt.id, err);
-                    }
-                    continue;
-                }
-            };
-            let path = dir_path.join(&filename);
-
-            if let Err(err) = validate_export_target_path(&path, &canonical_dir) {
-                if use_json {
-                    eprintln!(
-                        r#"{{"error": "path_escape_detected", "id": "{}", "file": "{}", "message": "{}"}}"#,
-                        prompt.id, filename, err
-                    );
-                } else {
-                    eprintln!(
-                        "Refusing to write '{}' for prompt '{}': {}",
-                        filename, prompt.id, err
-                    );
-                }
-                continue;
-            }
-
-            let content = format_prompt(prompt, format);
-
-            match fs::write(&path, &content) {
-                Ok(()) => {
+        for prompt in prompts {
+            match write_export(&prompt, format, &dir, display_dir) {
+                Ok(file) => {
                     if !use_json {
-                        println!("Exported: {}", path.display());
+                        println!("Exported: {file}");
                     }
                     exported.push(ExportedPrompt {
-                        id: prompt.id.clone(),
-                        file: Some(path.display().to_string()),
+                        id: prompt.id,
+                        file: Some(file),
+                        content: None,
                     });
                 }
-                Err(e) => {
-                    if use_json {
-                        eprintln!(
-                            r#"{{"error": "write_error", "id": "{}", "message": "{}"}}"#,
-                            prompt.id, e
-                        );
-                    } else {
-                        eprintln!("Error writing {}: {}", path.display(), e);
+                Err(error) => {
+                    if !use_json {
+                        eprintln!("Failed to export {}: {error}", prompt.id);
                     }
+                    failed.push(ExportFailure {
+                        id: prompt.id,
+                        error,
+                    });
                 }
             }
         }
     }
 
+    let success = failed.is_empty();
     if use_json {
         let output = ExportOutput {
+            success,
+            stdout,
             count: exported.len(),
             exported,
+            failed,
             format: format.to_string(),
             output_dir,
         };
         match serde_json::to_string_pretty(&output) {
-            Ok(json) => println!("{}", json),
-            Err(e) => {
-                println!(r#"{{"error": "serialization_error", "message": "{}"}}"#, e);
-                return ExitCode::FAILURE;
+            Ok(json) => println!("{json}"),
+            Err(error) => {
+                return fail(
+                    use_json,
+                    serde_json::json!({
+                        "error": "serialization_error", "message": error.to_string(),
+                    }),
+                );
             }
         }
-    } else if !stdout {
-        println!("\nExported {} prompt(s)", exported.len());
+    } else {
+        println!("Exported {} prompt(s)", exported.len());
     }
-
-    ExitCode::SUCCESS
+    if success {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 /// Format a prompt for export
