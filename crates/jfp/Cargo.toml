@@ -25,6 +25,7 @@ reqwest.workspace = true
 # Serialization
 serde.workspace = true
 serde_json.workspace = true
+rmcp.workspace = true
 
 # Terminal output
 crossterm.workspace = true

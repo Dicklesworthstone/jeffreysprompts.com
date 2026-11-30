@@ -223,6 +223,14 @@ enum Commands {
     /// Refresh local registry cache
     Refresh,
 
+    /// Expose the installed prompt catalog as an MCP server over stdio
+    #[command(long_about = "Expose prompts, resources and tools over MCP stdio.\n\nUses the same SQLite catalog as list/search/render, including local prompts.\nRun jfp refresh to install registry updates. Tool arguments are plain text;\nfile variables never read files on the server.\n\nClaude Desktop configuration:\n{\"mcpServers\":{\"jeffreysprompts\":{\"command\":\"jfp\",\"args\":[\"serve\"]}}}")]
+    Serve {
+        /// Print the MCP client configuration and exit
+        #[arg(long = "config")]
+        show_config: bool,
+    },
+
     /// Check for CLI updates
     #[command(name = "update-cli")]
     UpdateCli {
@@ -428,6 +436,9 @@ fn main() -> ExitCode {
         }
         Commands::Refresh => {
             commands::refresh::run(use_json)
+        }
+        Commands::Serve { show_config } => {
+            commands::serve::run(show_config)
         }
         Commands::Render { id, fill, context, stdin, max_context, variables } => {
             commands::render::run(&id, fill, context, stdin, max_context, variables, use_json)

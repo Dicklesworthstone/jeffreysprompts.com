@@ -28,6 +28,9 @@ reqwest = { version = "0.12", features = ["json", "rustls-tls", "blocking"], def
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# Model Context Protocol over stdio (no HTTP or authentication transport)
+rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
+
 # Terminal output
 crossterm = "0.28"
 ratatui = "0.29"

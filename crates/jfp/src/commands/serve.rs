@@ -1,0 +1,582 @@
+//! Native MCP access to the installed SQLite catalog. Only protocol messages
+//! reach stdout; tool inputs are strings, never host filenames or commands.
+
+use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode, ErrorData,
+    GetPromptRequestParams, GetPromptResponse, GetPromptResult, Implementation, ListPromptsResult,
+    ListResourcesResult, ListToolsResult, PaginatedRequestParams, Prompt as McpPrompt,
+    PromptArgument, PromptMessage, ReadResourceRequestParams, ReadResourceResponse,
+    ReadResourceResult, Resource, ResourceContents, Role, ServerCapabilities, ServerConfig, Tool,
+    ToolAnnotations,
+};
+use rmcp::service::{QuitReason, RequestContext, ServerInitializeError};
+use rmcp::transport::{async_rw::AsyncRwTransport, io::stdio_pipes};
+use rmcp::{RoleServer, ServerHandler, ServiceExt};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
+
+use crate::commands::render::{DEFAULT_MAX_CONTEXT, compile_text};
+use crate::storage::{Database, db_path};
+use crate::types::Prompt;
+
+const PAGE_SIZE: usize = 100;
+const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+
+struct Catalog {
+    path: PathBuf,
+    prompts: Vec<Prompt>,
+    fingerprint: String,
+    revision: String,
+    search: Database,
+}
+
+impl Catalog {
+    fn load() -> Result<Self> {
+        let db = Database::open_catalog()?;
+        let (prompts, _) = db.snapshot_prompts()?;
+        Self::from_prompts(db_path(), prompts)
+    }
+
+    fn from_prompts(path: PathBuf, mut prompts: Vec<Prompt>) -> Result<Self> {
+        prompts.sort_by(|left, right| left.id.cmp(&right.id));
+        let fingerprint = serde_json::to_string(&prompts)?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        fingerprint.hash(&mut hasher);
+        let revision = format!("{:016x}", hasher.finish());
+        let mut search = Database::in_memory()?;
+        search.bulk_upsert_prompts(&prompts)?;
+        Ok(Self {
+            path,
+            prompts,
+            fingerprint,
+            revision,
+            search,
+        })
+    }
+
+    fn reload(&mut self) -> Result<()> {
+        // A removed or unreadable catalog must not silently resurrect bundled
+        // records. Only first startup is allowed to seed a brand-new store.
+        ensure!(
+            self.path.is_file(),
+            "The installed prompt database is unavailable"
+        );
+        let db = Database::open_at(&self.path)?;
+        let (mut prompts, _) = db.snapshot_prompts()?;
+        prompts.sort_by(|left, right| left.id.cmp(&right.id));
+        if serde_json::to_string(&prompts)? != self.fingerprint {
+            // Publish data and its search index together, including an explicit
+            // empty import. Failed reads/rebuilds leave this snapshot untouched.
+            *self = Self::from_prompts(self.path.clone(), prompts)?;
+        }
+        Ok(())
+    }
+
+    fn prompt(&self, id: &str) -> Option<&Prompt> {
+        self.prompts
+            .binary_search_by(|prompt| prompt.id.as_str().cmp(id))
+            .ok()
+            .map(|index| &self.prompts[index])
+    }
+
+    fn page(
+        &self,
+        request: Option<PaginatedRequestParams>,
+    ) -> Result<(usize, usize, Option<String>), ErrorData> {
+        let offset = match request.and_then(|params| params.cursor) {
+            None => 0,
+            Some(cursor) => {
+                let (revision, offset) = cursor.split_once(':').ok_or_else(invalid_cursor)?;
+                if revision != self.revision {
+                    return Err(ErrorData::invalid_params(
+                        "The catalog changed; restart discovery without a cursor",
+                        None,
+                    ));
+                }
+                let offset = offset.parse::<usize>().map_err(|_| invalid_cursor())?;
+                if offset > self.prompts.len() || offset % PAGE_SIZE != 0 {
+                    return Err(invalid_cursor());
+                }
+                offset
+            }
+        };
+        let end = offset.saturating_add(PAGE_SIZE).min(self.prompts.len());
+        let next = (end < self.prompts.len()).then(|| format!("{}:{end}", self.revision));
+        Ok((offset, end, next))
+    }
+}
+
+fn invalid_cursor() -> ErrorData {
+    ErrorData::invalid_params("Invalid discovery cursor", None)
+}
+
+#[derive(Clone)]
+struct PromptServer {
+    catalog: Arc<Mutex<Catalog>>,
+}
+
+impl PromptServer {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            catalog: Arc::new(Mutex::new(Catalog::load()?)),
+        })
+    }
+
+    async fn with_catalog<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&Catalog) -> Result<T, ErrorData> + Send + 'static,
+    ) -> Result<T, ErrorData> {
+        let catalog = Arc::clone(&self.catalog);
+        // SQLite reads may wait briefly for a writer. Keep them off the protocol
+        // event loop so cancellation, EOF and other messages remain responsive.
+        tokio::task::spawn_blocking(move || {
+            let mut catalog = catalog.lock().map_err(|_| {
+                ErrorData::internal_error("Prompt catalog lock is unavailable", None)
+            })?;
+            catalog.reload().map_err(|error| {
+                eprintln!("MCP catalog reload failed: {error:#}");
+                ErrorData::internal_error(
+                    "The installed prompt catalog could not be read; try again after recovery",
+                    None,
+                )
+            })?;
+            action(&catalog)
+        })
+        .await
+        .map_err(|error| ErrorData::internal_error(error.to_string(), None))?
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchInput {
+    #[serde(default)]
+    query: String,
+    category: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default = "default_limit")]
+    limit: usize,
+}
+
+fn default_limit() -> usize {
+    5
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenderInput {
+    id: String,
+    #[serde(default)]
+    variables: BTreeMap<String, String>,
+    context: Option<String>,
+}
+
+fn parse_arguments<T: DeserializeOwned>(
+    arguments: Option<Map<String, Value>>,
+) -> Result<T, CallToolResult> {
+    let arguments = arguments.unwrap_or_default();
+    if arguments.values().any(Value::is_null) {
+        return Err(tool_error(
+            "invalid_arguments",
+            "Arguments must have the types declared in the tool schema",
+        ));
+    }
+    serde_json::from_value(Value::Object(arguments))
+        .map_err(|error| tool_error("invalid_arguments", &error.to_string()))
+}
+
+fn tool_error(code: &str, message: &str) -> CallToolResult {
+    CallToolResult::structured_error(json!({ "error": code, "message": message }))
+}
+
+fn tool_definitions() -> Vec<Tool> {
+    let search = json!({
+        "type": "object",
+        "properties": {
+            "query": { "type": "string", "description": "Natural-language search query (up to 4096 UTF-8 bytes)", "maxLength": 4096 },
+            "category": { "type": "string", "description": "Filter by category" },
+            "tags": { "type": "array", "items": { "type": "string" }, "description": "Match any listed tag" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 5 }
+        },
+        "additionalProperties": false
+    });
+    let render = json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "minLength": 1, "description": "Prompt ID" },
+            "variables": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Literal variable values. Supply file contents, never a filename to read." },
+            "context": { "type": "string", "description": "Literal context to append; capped at 204800 UTF-8 bytes" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    });
+    [
+        ("search_prompts", "Search the installed JeffreysPrompts catalog by query, category or tags.", search),
+        ("render_prompt", "Render an installed prompt using supplied text and authored defaults. Does not access host files or execute commands.", render),
+    ].into_iter().map(|(name, description, schema)| {
+        Tool::new(name, description, schema.as_object().expect("static object schema").clone())
+            .with_annotations(ToolAnnotations::new().read_only(true).destructive(false).idempotent(true).open_world(false))
+    }).collect()
+}
+
+fn resource_uri(id: &str) -> String {
+    let mut uri = String::from("prompt://");
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            uri.push(char::from(byte));
+        } else {
+            use std::fmt::Write;
+            write!(&mut uri, "%{byte:02X}").expect("writing to String cannot fail");
+        }
+    }
+    uri
+}
+
+fn search_catalog(catalog: &Catalog, input: SearchInput) -> Result<CallToolResult, ErrorData> {
+    if !(1..=100).contains(&input.limit) || input.query.len() > 4096 {
+        return Ok(tool_error(
+            "invalid_arguments",
+            "limit must be an integer from 1 to 100; query must not exceed 4096 UTF-8 bytes",
+        ));
+    }
+    let query = input.query.trim();
+    let mut results = if query.is_empty() {
+        catalog
+            .prompts
+            .iter()
+            .cloned()
+            .map(|prompt| (prompt, 0.0))
+            .collect()
+    } else {
+        // MCP queries are natural-language text, not executable FTS syntax.
+        // Quote each term and OR them, then filter before applying the limit.
+        let query = query
+            .split_whitespace()
+            .filter(|term| term.chars().any(char::is_alphanumeric))
+            .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        if query.is_empty() {
+            Vec::new()
+        } else {
+            catalog
+                .search
+                .search(&query, catalog.prompts.len())
+                .map_err(|error| ErrorData::internal_error(error.to_string(), None))?
+        }
+    };
+    results.retain(|(prompt, _)| {
+        input
+            .category
+            .as_ref()
+            .is_none_or(|category| prompt.matches_category(category))
+            && (input.tags.is_empty() || input.tags.iter().any(|tag| prompt.has_tag(tag)))
+    });
+    results.sort_by(|(left, left_score), (right, right_score)| {
+        right_score
+            .total_cmp(left_score)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    let total = results.len();
+    let results: Vec<_> = results
+        .into_iter()
+        .take(input.limit)
+        .map(|(prompt, score)| {
+            json!({
+                "id": prompt.id, "title": prompt.title, "description": prompt.description,
+                "category": prompt.category, "tags": prompt.tags, "score": score
+            })
+        })
+        .collect();
+    Ok(CallToolResult::structured(
+        json!({ "results": results, "total": total }),
+    ))
+}
+
+fn render_catalog(catalog: &Catalog, input: RenderInput) -> CallToolResult {
+    if input.id.is_empty() {
+        return tool_error("invalid_arguments", "id must not be empty");
+    }
+    let Some(prompt) = catalog.prompt(&input.id) else {
+        return tool_error("not_found", &format!("Prompt not found: {}", input.id));
+    };
+    let mut compiled = match compile_text(prompt, &input.variables) {
+        Ok(compiled) => compiled,
+        Err(error) => return CallToolResult::structured_error(json!(error)),
+    };
+    let mut output = json!({ "id": input.id });
+    if let Some(context) = input.context.filter(|context| !context.is_empty()) {
+        let mut end = context.len().min(DEFAULT_MAX_CONTEXT);
+        while !context.is_char_boundary(end) {
+            end -= 1;
+        }
+        let truncated = end < context.len();
+        compiled.rendered.push_str("\n\n---\n\n**Context:**\n");
+        compiled.rendered.push_str(&context[..end]);
+        if truncated {
+            compiled.rendered.push_str(&format!(
+                "\n\n[Context truncated to {DEFAULT_MAX_CONTEXT} bytes]"
+            ));
+        }
+        output["context"] = json!({ "bytes": end, "truncated": truncated });
+    }
+    output["rendered"] = json!(compiled.rendered);
+    let mut result = CallToolResult::success(vec![ContentBlock::text(compiled.rendered)]);
+    result.structured_content = Some(output);
+    result
+}
+
+impl ServerHandler for PromptServer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_prompts().enable_resources().build())
+            .with_server_info(Implementation::new("jeffreysprompts", env!("CARGO_PKG_VERSION")))
+            .with_instructions("Search and render the installed prompt catalog. Run jfp refresh or import-jsonl outside MCP to update it; subsequent requests observe the new SQLite snapshot. File variables and context are literal text. No filesystem access is provided to MCP clients.")
+    }
+
+    async fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        if request.and_then(|request| request.cursor).is_some() {
+            return Err(invalid_cursor());
+        }
+        Ok(ListToolsResult::with_all_items(tool_definitions()))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        match request.name.as_ref() {
+            "search_prompts" => {
+                let input = match parse_arguments::<SearchInput>(request.arguments) {
+                    Ok(input) => input,
+                    Err(error) => return Ok(error.into()),
+                };
+                self.with_catalog(move |catalog| search_catalog(catalog, input))
+                    .await
+                    .map(Into::into)
+            }
+            "render_prompt" => {
+                let input = match parse_arguments::<RenderInput>(request.arguments) {
+                    Ok(input) => input,
+                    Err(error) => return Ok(error.into()),
+                };
+                self.with_catalog(move |catalog| Ok(render_catalog(catalog, input)))
+                    .await
+                    .map(Into::into)
+            }
+            name => Err(ErrorData::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                format!("Unknown tool: {name}"),
+                None,
+            )),
+        }
+    }
+
+    async fn list_prompts(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        self.with_catalog(move |catalog| {
+            let (start, end, next) = catalog.page(request)?;
+            let prompts = catalog.prompts[start..end]
+                .iter()
+                .map(|prompt| {
+                    let arguments = prompt
+                        .variables
+                        .iter()
+                        .map(|variable| {
+                            let mut argument = PromptArgument::new(&variable.name).with_required(
+                                variable.required
+                                    && variable
+                                        .default
+                                        .as_ref()
+                                        .is_none_or(|value| value.trim().is_empty()),
+                            );
+                            argument.description = variable.description.clone();
+                            argument
+                        })
+                        .collect();
+                    McpPrompt::new(&prompt.id, prompt.description.clone(), Some(arguments))
+                        .with_title(&prompt.title)
+                })
+                .collect();
+            let mut result = ListPromptsResult::with_all_items(prompts);
+            result.next_cursor = next;
+            Ok(result)
+        })
+        .await
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        self.with_catalog(move |catalog| {
+            let prompt = catalog.prompt(&request.name).ok_or_else(|| {
+                ErrorData::invalid_params(format!("Unknown prompt: {}", request.name), None)
+            })?;
+            let arguments: BTreeMap<String, String> =
+                serde_json::from_value(Value::Object(request.arguments.unwrap_or_default()))
+                    .map_err(|_| {
+                        ErrorData::invalid_params("Prompt arguments must be strings", None)
+                    })?;
+            let compiled = compile_text(prompt, &arguments).map_err(|error| {
+                ErrorData::invalid_params(error.message().to_owned(), Some(json!(error)))
+            })?;
+            let mut result =
+                GetPromptResult::new(vec![PromptMessage::new_text(Role::User, compiled.rendered)]);
+            result.description = prompt.description.clone();
+            Ok(result.into())
+        })
+        .await
+    }
+
+    async fn list_resources(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        self.with_catalog(move |catalog| {
+            let (start, end, next) = catalog.page(request)?;
+            let resources = catalog.prompts[start..end]
+                .iter()
+                .map(|prompt| {
+                    let mut resource = Resource::new(resource_uri(&prompt.id), &prompt.title)
+                        .with_mime_type("text/plain")
+                        .with_size(prompt.content.len() as u64);
+                    resource.description = prompt.description.clone();
+                    resource
+                })
+                .collect();
+            let mut result = ListResourcesResult::with_all_items(resources);
+            result.next_cursor = next;
+            Ok(result)
+        })
+        .await
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        if !request.uri.starts_with("prompt://") {
+            return Err(ErrorData::invalid_params(
+                "Only prompt:// resources are available",
+                None,
+            ));
+        }
+        self.with_catalog(move |catalog| {
+            let prompt = catalog
+                .prompts
+                .iter()
+                .find(|prompt| resource_uri(&prompt.id) == request.uri)
+                .ok_or_else(|| {
+                    ErrorData::new(
+                        ErrorCode(-32002),
+                        "Prompt resource not found",
+                        Some(json!({ "uri": request.uri })),
+                    )
+                })?;
+            Ok(
+                ReadResourceResult::new(vec![ResourceContents::text(&prompt.content, request.uri)])
+                    .into(),
+            )
+        })
+        .await
+    }
+}
+
+async fn shutdown_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
+}
+
+async fn serve(server: PromptServer) -> Result<()> {
+    let (read, write) = stdio_pipes();
+    let transport =
+        AsyncRwTransport::new_server(read, write).with_max_line_length(MAX_REQUEST_BYTES);
+    let signal = shutdown_signal();
+    tokio::pin!(signal);
+    let service = tokio::select! {
+        result = server.serve(transport) => match result {
+            Ok(service) => service,
+            Err(ServerInitializeError::ConnectionClosed(_)) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        },
+        result = &mut signal => { result?; return Ok(()); }
+    };
+    let cancellation = service.cancellation_token();
+    let waiting = service.waiting();
+    tokio::pin!(waiting);
+    let reason = tokio::select! {
+        result = &mut waiting => result?,
+        result = &mut signal => {
+            result?;
+            cancellation.cancel();
+            tokio::time::timeout(Duration::from_secs(3), &mut waiting).await
+                .context("Timed out closing the MCP transport")??
+        }
+    };
+    match reason {
+        QuitReason::Closed | QuitReason::Cancelled => Ok(()),
+        QuitReason::JoinError(error) => Err(error.into()),
+        other => bail!("MCP server stopped unexpectedly: {other:?}"),
+    }
+}
+
+pub fn run(show_config: bool) -> ExitCode {
+    if show_config {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": { "jeffreysprompts": { "command": "jfp", "args": ["serve"] } }
+            }))
+            .expect("static MCP configuration")
+        );
+        return ExitCode::SUCCESS;
+    }
+    let result = (|| -> Result<()> {
+        let server = PromptServer::new().context("Failed to load the installed prompt catalog")?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let result = runtime.block_on(serve(server));
+        // The cross-platform stdio fallback can have an uncancellable blocking
+        // stdin read. Do not let runtime teardown hang after client cancellation.
+        runtime.shutdown_timeout(Duration::from_secs(1));
+        result
+    })();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("MCP server failed: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}

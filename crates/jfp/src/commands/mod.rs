@@ -16,6 +16,7 @@ pub mod recovery;
 pub mod refresh;
 pub mod render;
 pub mod search;
+pub mod serve;
 pub mod show;
 pub mod status;
 pub mod suggest;

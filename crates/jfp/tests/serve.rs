@@ -1,0 +1,547 @@
+//! Exercise the actual native executable and SQLite catalog over MCP stdio.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tempfile::{TempDir, tempdir};
+
+fn command(root: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_jfp"));
+    command
+        .args(args)
+        .env("JFP_HOME", root.join("home"))
+        .current_dir(root);
+    command
+}
+
+fn import(root: &Path, prompts: &[Value]) {
+    let mut contents = format!(
+        "{}\n",
+        json!({ "_meta": {
+            "version": "mcp-test", "count": prompts.len(), "exported_at": "2026-01-01", "schema_version": 3
+        }})
+    );
+    for prompt in prompts {
+        contents.push_str(&format!("{prompt}\n"));
+    }
+    fs::write(root.join("prompts.jsonl"), contents).unwrap();
+    let output = command(root, &["import-jsonl", "prompts.jsonl", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+fn fixture() -> TempDir {
+    let root = tempdir().unwrap();
+    fs::write(
+        root.path().join("private.txt"),
+        "HOST_SECRET_MUST_NOT_APPEAR",
+    )
+    .unwrap();
+    import(
+        root.path(),
+        &[
+            json!({
+                "id": "template", "title": "Nebula review", "description": "A templated review",
+                "content": "Review {{NAME}} in {{STYLE}} style.\n{{FILE}}\n{{PATH}}\n{{CWD}}\n{{GIT_BRANCH}}",
+                "category": "testing", "tags": ["mcp", "review"], "is_local": true,
+                "variables": [
+                    {"name": "NAME", "required": true},
+                    {"name": "STYLE", "type": "select", "default": "brief", "options": ["brief", "full"]},
+                    {"name": "FILE", "type": "file", "default": "private.txt"},
+                    {"name": "PATH", "type": "path", "default": "some/path"}
+                ]
+            }),
+            json!({"id": "other", "title": "Nebula design", "content": "Design nebula software", "category": "ideation", "tags": ["design"]}),
+            json!({"id": "other-test", "title": "Nebula tests", "content": "Test nebula software", "category": "testing", "tags": ["tests"]}),
+        ],
+    );
+    root
+}
+
+struct Session {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    responses: Receiver<String>,
+    id: u64,
+    stopped: bool,
+}
+
+impl Session {
+    fn spawn(root: &Path) -> Self {
+        let mut child = command(root, &["serve", "--json", "--no-color"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().unwrap();
+        let (send, responses) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if send.send(line.expect("read MCP stdout")).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            stdin,
+            responses,
+            id: 0,
+            stopped: false,
+        }
+    }
+
+    fn start(root: &Path) -> Self {
+        let mut session = Self::spawn(root);
+        let initialization = session.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": { "name": "rust-mcp-regression", "version": "1" }
+            }),
+        );
+        assert_eq!(initialization["result"]["protocolVersion"], "2025-11-25");
+        assert_eq!(
+            initialization["result"]["serverInfo"]["name"],
+            "jeffreysprompts"
+        );
+        for capability in ["tools", "prompts", "resources"] {
+            assert!(initialization["result"]["capabilities"][capability].is_object());
+        }
+        session.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        session
+    }
+
+    fn send(&mut self, value: Value) {
+        self.raw(&format!("{value}\n"));
+    }
+
+    fn raw(&mut self, text: &str) {
+        let stdin = self.stdin.as_mut().expect("open stdin");
+        stdin.write_all(text.as_bytes()).unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn read(&self) -> Value {
+        let line = self
+            .responses
+            .recv_timeout(Duration::from_secs(8))
+            .expect("timely MCP response");
+        let value: Value = serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("Nonprotocol stdout: {error}: {line}"));
+        assert_eq!(value["jsonrpc"], "2.0");
+        value
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        self.send(json!({ "jsonrpc": "2.0", "id": self.id, "method": method, "params": params }));
+        let value = self.read();
+        assert_eq!(value["id"], self.id);
+        value
+    }
+
+    fn result(&mut self, method: &str, params: Value) -> Value {
+        let value = self.request(method, params);
+        assert!(value.get("error").is_none(), "{value}");
+        value["result"].clone()
+    }
+
+    fn tool(&mut self, name: &str, arguments: Value) -> Value {
+        self.result(
+            "tools/call",
+            json!({ "name": name, "arguments": arguments }),
+        )
+    }
+
+    fn close(mut self) {
+        drop(self.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                self.stopped = true;
+                assert!(status.success(), "MCP exit status: {status}");
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "MCP did not exit after stdin EOF"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if !self.stopped {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn error_payload(result: &Value) -> Value {
+    assert_eq!(result["isError"], true, "{result}");
+    let payload: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["structuredContent"], payload);
+    payload
+}
+
+#[test]
+fn discovers_one_catalog_through_tools_prompts_and_resources() {
+    let root = fixture();
+    let mut session = Session::start(root.path());
+    let tools = session.result("tools/list", json!({}));
+    assert_eq!(
+        tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["search_prompts", "render_prompt"]
+    );
+    let prompts = session.result("prompts/list", json!({}));
+    let template = prompts["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "template")
+        .unwrap();
+    assert_eq!(template["title"], "Nebula review");
+    let arguments = template["arguments"].as_array().unwrap();
+    assert_eq!(
+        arguments
+            .iter()
+            .find(|argument| argument["name"] == "NAME")
+            .unwrap()["required"],
+        true
+    );
+    assert_eq!(
+        arguments
+            .iter()
+            .find(|argument| argument["name"] == "STYLE")
+            .unwrap()["required"],
+        false
+    );
+    let resources = session.result("resources/list", json!({}));
+    assert_eq!(resources["resources"].as_array().unwrap().len(), 3);
+    let content = session.result("resources/read", json!({ "uri": "prompt://template" }));
+    assert!(
+        content["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("{{NAME}}")
+    );
+    assert_eq!(content["contents"][0]["mimeType"], "text/plain");
+    let file = session.request("resources/read", json!({ "uri": "file://private.txt" }));
+    assert_eq!(file["error"]["code"], -32602);
+    let missing = session.request("resources/read", json!({ "uri": "prompt://missing" }));
+    assert_eq!(missing["error"]["code"], -32002);
+    assert_eq!(session.result("ping", json!({})), json!({}));
+    session.close();
+}
+
+#[test]
+fn rendering_uses_authored_defaults_and_never_interprets_host_paths_or_substitutions() {
+    let root = fixture();
+    let mut session = Session::start(root.path());
+    let result = session.tool(
+        "render_prompt",
+        json!({
+            "id": "template", "variables": { "NAME": "{{STYLE}}", "STYLE": "" },
+            "context": "private.txt"
+        }),
+    );
+    assert_eq!(result["isError"], false);
+    let rendered = result["content"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        rendered,
+        "Review {{STYLE}} in brief style.\nprivate.txt\nsome/path\n{{CWD}}\n{{GIT_BRANCH}}\n\n---\n\n**Context:**\nprivate.txt"
+    );
+    assert!(!rendered.contains("HOST_SECRET"));
+    assert_eq!(result["structuredContent"]["rendered"], rendered);
+    let prompt = session.result("prompts/get", json!({
+        "name": "template", "arguments": { "NAME": "Atlas", "FILE": "Inline {{STYLE}} contents", "PATH": "../../missing" }
+    }));
+    assert_eq!(
+        prompt["messages"],
+        json!([{
+            "role": "user", "content": { "type": "text", "text": "Review Atlas in brief style.\nInline {{STYLE}} contents\n../../missing\n{{CWD}}\n{{GIT_BRANCH}}" }
+        }])
+    );
+    session.close();
+}
+
+#[test]
+fn reports_actionable_validation_errors_and_continues_serving() {
+    let root = fixture();
+    let mut session = Session::start(root.path());
+    let missing = session.tool("render_prompt", json!({ "id": "template" }));
+    assert_eq!(error_payload(&missing)["missing"], json!(["NAME"]));
+    for variables in [
+        json!({ "NAME": "  " }),
+        json!({ "NAME": "Atlas", "STYLE": "unknown" }),
+    ] {
+        let result = session.tool(
+            "render_prompt",
+            json!({ "id": "template", "variables": variables }),
+        );
+        assert_eq!(result["isError"], true);
+    }
+    let prompt_error = session.request("prompts/get", json!({ "name": "template" }));
+    assert_eq!(prompt_error["error"]["code"], -32602);
+    assert!(
+        prompt_error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Missing required variables")
+    );
+    for arguments in [
+        json!({ "id": 7 }),
+        json!({ "id": "" }),
+        json!({ "id": "template", "variables": { "NAME": 7 } }),
+        json!({ "id": "template", "variables": ["NAME"] }),
+        json!({ "id": "template", "context": false }),
+        json!({ "id": "template", "context": null }),
+        json!({ "id": "template", "unexpected": "value" }),
+    ] {
+        assert_eq!(
+            error_payload(&session.tool("render_prompt", arguments))["error"],
+            "invalid_arguments"
+        );
+    }
+    for arguments in [
+        json!({ "limit": 0 }),
+        json!({ "limit": 101 }),
+        json!({ "limit": 1.5 }),
+        json!({ "tags": "mcp" }),
+        json!({ "query": "x".repeat(4097) }),
+    ] {
+        assert_eq!(
+            error_payload(&session.tool("search_prompts", arguments))["error"],
+            "invalid_arguments"
+        );
+    }
+    let unknown = session.request(
+        "tools/call",
+        json!({ "name": "read_file", "arguments": {} }),
+    );
+    assert_eq!(unknown["error"]["code"], -32601);
+    assert_eq!(session.result("ping", json!({})), json!({}));
+    session.close();
+}
+
+#[test]
+fn context_limit_preserves_utf8_and_reports_truncation() {
+    let root = fixture();
+    let mut session = Session::start(root.path());
+    let result = session.tool("render_prompt", json!({
+        "id": "template", "variables": { "NAME": "Atlas" }, "context": "a".to_string() + &"🚀".repeat(52_000)
+    }));
+    assert_eq!(
+        result["structuredContent"]["context"],
+        json!({ "bytes": 204797, "truncated": true })
+    );
+    let rendered = result["structuredContent"]["rendered"].as_str().unwrap();
+    assert!(!rendered.contains('\u{fffd}'));
+    assert!(rendered.ends_with("[Context truncated to 204800 bytes]"));
+    session.close();
+}
+
+#[test]
+fn search_filters_before_limiting_and_treats_queries_as_text() {
+    let root = fixture();
+    let mut session = Session::start(root.path());
+    let result = session.tool(
+        "search_prompts",
+        json!({ "query": "nebula", "category": "TESTING", "limit": 1 }),
+    );
+    let data = &result["structuredContent"];
+    assert_eq!(data["total"], 2);
+    assert_eq!(data["results"].as_array().unwrap().len(), 1);
+    assert_eq!(data["results"][0]["category"], "testing");
+    let result = session.tool("search_prompts", json!({ "tags": ["MCP", "design"] }));
+    assert_eq!(result["structuredContent"]["total"], 2);
+    let result = session.tool(
+        "search_prompts",
+        json!({ "query": "nebula OR (((unclosed:" }),
+    );
+    assert_eq!(result["isError"], false);
+    assert_eq!(result["structuredContent"]["total"], 3);
+    session.close();
+}
+
+#[test]
+fn catalog_reloads_imports_and_explicit_empty_snapshots_without_reseeding() {
+    let root = fixture();
+    let mut session = Session::start(root.path());
+    import(
+        root.path(),
+        &[
+            json!({ "id": "replacement", "title": "Replacement", "content": "currentword", "is_local": true }),
+        ],
+    );
+    let prompts = session.result("prompts/list", json!({}));
+    assert_eq!(prompts["prompts"].as_array().unwrap().len(), 1);
+    assert_eq!(prompts["prompts"][0]["name"], "replacement");
+    assert_eq!(
+        error_payload(&session.tool(
+            "render_prompt",
+            json!({ "id": "template", "variables": { "NAME": "Atlas" } })
+        ))["error"],
+        "not_found"
+    );
+    let found = session.tool("search_prompts", json!({ "query": "currentword" }));
+    assert_eq!(
+        found["structuredContent"]["results"][0]["id"],
+        "replacement"
+    );
+    import(root.path(), &[]);
+    assert_eq!(
+        session.result("prompts/list", json!({}))["prompts"],
+        json!([])
+    );
+    assert_eq!(
+        session.result("resources/list", json!({}))["resources"],
+        json!([])
+    );
+    assert_eq!(
+        session.tool("search_prompts", json!({}))["structuredContent"],
+        json!({ "results": [], "total": 0 })
+    );
+    session.close();
+}
+
+#[test]
+fn catalog_observes_remote_refresh_without_overwriting_local_prompts() {
+    let root = fixture();
+    let mut session = Session::start(root.path());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/registry", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut request = BufReader::new(&stream);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if request.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+        }
+        let payload = json!({ "prompts": [
+            {"id": "template", "title": "Remote override", "content": "remote should not replace local"},
+            {"id": "new-remote", "title": "Remote addition", "content": "remoteadditionword"}
+        ] }).to_string();
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len()).unwrap();
+    });
+    let output = command(root.path(), &["refresh", "--json"])
+        .env("JFP_REGISTRY_URL", endpoint)
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let resources = session.result("resources/list", json!({}));
+    let uris: Vec<_> = resources["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(uris, ["prompt://new-remote", "prompt://template"]);
+    let template = session.result("resources/read", json!({ "uri": "prompt://template" }));
+    assert!(
+        template["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Review {{NAME}}")
+    );
+    assert_eq!(
+        session.tool("search_prompts", json!({ "query": "remoteadditionword" }))["structuredContent"]
+            ["results"][0]["id"],
+        "new-remote"
+    );
+    session.close();
+}
+
+#[test]
+fn discovery_paginates_and_rejects_stale_or_invalid_cursors() {
+    let root = tempdir().unwrap();
+    let prompts: Vec<_> = (0..105)
+        .map(
+            |index| json!({ "id": format!("item-{index:03}"), "title": "Item", "content": "text" }),
+        )
+        .collect();
+    import(root.path(), &prompts);
+    let mut session = Session::start(root.path());
+    for (method, key) in [("prompts/list", "prompts"), ("resources/list", "resources")] {
+        let first = session.result(method, json!({}));
+        assert_eq!(first[key].as_array().unwrap().len(), 100);
+        let second = session.result(method, json!({ "cursor": first["nextCursor"] }));
+        assert_eq!(second[key].as_array().unwrap().len(), 5);
+        assert!(second.get("nextCursor").is_none());
+        assert_eq!(
+            session.request(method, json!({ "cursor": "garbage" }))["error"]["code"],
+            -32602
+        );
+    }
+    let cursor = session.result("prompts/list", json!({}))["nextCursor"].clone();
+    import(root.path(), &prompts[..1]);
+    assert_eq!(
+        session.request("prompts/list", json!({ "cursor": cursor }))["error"]["code"],
+        -32602
+    );
+    session.close();
+}
+
+#[test]
+fn first_run_is_offline_and_configuration_and_eof_exit_cleanly() {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("not-a-directory"), "sentinel").unwrap();
+    let output = command(root.path(), &["serve", "--config"])
+        .env("JFP_HOME", root.path().join("not-a-directory"))
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let config: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        config["mcpServers"]["jeffreysprompts"]["args"],
+        json!(["serve"])
+    );
+    assert!(output.stderr.is_empty());
+
+    let mut session = Session::start(root.path());
+    let prompts = session.result("prompts/list", json!({}));
+    assert!(
+        prompts["prompts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|prompt| prompt["name"] == "idea-wizard")
+    );
+    session.close();
+    Session::spawn(root.path()).close();
+}

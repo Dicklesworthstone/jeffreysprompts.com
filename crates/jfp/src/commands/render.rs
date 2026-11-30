@@ -18,10 +18,12 @@ pub const DEFAULT_MAX_CONTEXT: usize = 204_800;
 const MAX_CONTEXT: usize = 10_000_000;
 const MAX_FILE_VARIABLE: usize = 102_400;
 
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub struct RenderError {
+    #[serde(rename = "error")]
     code: &'static str,
     message: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     missing: Vec<String>,
 }
 
@@ -32,6 +34,10 @@ impl RenderError {
             message: message.into(),
             missing: Vec::new(),
         }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
     }
 
     pub fn report(&self, use_json: bool) -> ExitCode {
@@ -258,6 +264,24 @@ pub fn compile_prompt(
     resolve_values(prompt, values)
 }
 
+/// Compile strings supplied by an MCP client. File/path values and authored
+/// defaults remain literal text: no filesystem, environment or subprocess IO.
+pub fn compile_text(
+    prompt: &Prompt,
+    supplied: &BTreeMap<String, String>,
+) -> Result<CompiledPrompt, RenderError> {
+    let mut values: BTreeMap<_, _> = prompt.variables.iter()
+        .filter_map(|variable| variable.default.as_ref()
+            .map(|value| (variable.name.clone(), value.clone())))
+        .collect();
+    for (name, value) in supplied {
+        if !value.is_empty() || !values.contains_key(name) {
+            values.insert(name.clone(), value.clone());
+        }
+    }
+    validate_and_render(prompt, values)
+}
+
 fn resolve_values(
     prompt: &Prompt,
     mut values: BTreeMap<String, String>,
@@ -278,6 +302,13 @@ fn resolve_values(
             }
         }
     }
+    validate_and_render(prompt, values)
+}
+
+fn validate_and_render(
+    prompt: &Prompt,
+    values: BTreeMap<String, String>,
+) -> Result<CompiledPrompt, RenderError> {
     let missing: Vec<_> = prompt
         .variables
         .iter()
