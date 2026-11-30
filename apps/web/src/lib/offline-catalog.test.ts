@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
-import { Window } from "happy-dom";
+import { Window, type HTMLButtonElement, type HTMLElement } from "happy-dom";
 import { expect, it, vi } from "vitest";
 
 const html = readFileSync(new URL("../../public/offline.html", import.meta.url), "utf8");
@@ -26,7 +26,7 @@ it("opens an unvisited localized permalink, copies its exact content and searche
     await vi.waitFor(() => expect(document.querySelector("#content")?.textContent).toBe(content));
     expect(fetch).toHaveBeenCalledWith("/registry.json");
     expect(document.querySelector("#content code")).toBeNull();
-    document.getElementById("copy")!.click();
+    document.querySelector<HTMLButtonElement>("#copy")!.click();
     expect(writeText).toHaveBeenCalledWith(content);
     window.location.hash = "#browse";
     window.dispatchEvent(new window.Event("hashchange"));
@@ -38,7 +38,7 @@ it("opens an unvisited localized permalink, copies its exact content and searche
     window.location.hash = "#prompt=missing";
     window.dispatchEvent(new window.Event("hashchange"));
     expect(document.getElementById("status")!.textContent).toMatch(/unavailable/);
-    expect(document.getElementById("detail")!.hidden).toBe(true);
+    expect(document.querySelector<HTMLElement>("#detail")!.hidden).toBe(true);
   } finally {
     await window.happyDOM.close();
   }

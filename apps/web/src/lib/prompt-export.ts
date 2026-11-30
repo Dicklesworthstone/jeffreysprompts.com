@@ -21,7 +21,8 @@ export async function exportPrompt(
 /** Export the basket's original templates without depending on the API. */
 export async function exportPromptCollection(
   promptIds: string[],
-  format: "md" | "skill"
+  format: "md" | "skill",
+  promptsMap?: ReadonlyMap<string, Prompt>
 ): Promise<{ blob: Blob; filename: string }> {
   if (!promptIds.length || promptIds.length > MAX_EXPORT_IDS || (format !== "md" && format !== "skill")) {
     throw new ExportError("bad_request", "Choose between 1 and 200 prompts and a supported export format", 400);
@@ -29,7 +30,9 @@ export async function exportPromptCollection(
 
   const prompts: Prompt[] = [];
   for (const id of new Set(promptIds)) {
-    const prompt = getPrompt(id);
+    // A refreshed browser catalog may contain prompts absent from this build.
+    // When supplied, it is authoritative even for IDs removed from the catalog.
+    const prompt = promptsMap ? promptsMap.get(id) : getPrompt(id);
     if (!prompt) {
       throw new ExportError("not_found", "Some selected prompts are unavailable. Refresh the basket and try again.", 404);
     }

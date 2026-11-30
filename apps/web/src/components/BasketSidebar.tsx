@@ -19,7 +19,7 @@ import { useToast } from "./ui/toast";
 import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 import { copyToClipboard } from "@/lib/clipboard";
-import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
+import { useRegistry } from "@/contexts/registry-context";
 import { generateInstallScript } from "@jeffreysprompts/core/export/skill-document";
 import { exportPromptCollection } from "@/lib/prompt-export";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
@@ -46,6 +46,7 @@ function downloadBlob(blob: Blob, filename: string) {
 
 export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
   const { items, removeItem, clearBasket } = useBasket();
+  const { promptsMap } = useRegistry();
   const { toast } = useToast();
   const [copied, setCopied] = useState(false);
   const [, setCopyFlash] = useState(false);
@@ -61,19 +62,13 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
   }, []);
 
   const basketPrompts = useMemo(
-    () => items.map((id) => getPrompt(id)).filter((p): p is Prompt => p !== undefined),
-    [items]
+    () => items.map((id) => promptsMap.get(id)).filter((p): p is Prompt => p !== undefined),
+    [items, promptsMap]
   );
 
-  // Clean up any missing prompts from the basket (e.g., if registry changed)
-  useEffect(() => {
-    if (basketPrompts.length === items.length) return;
-    const missingIds = items.filter((id) => !getPrompt(id));
-    if (missingIds.length === 0) return;
-    for (const id of missingIds) {
-      removeItem(id);
-    }
-  }, [items, basketPrompts.length, removeItem]);
+  // A saved selection may be newer than the embedded/offline catalog. Keep its
+  // IDs until the user removes them, so a background refresh can resolve them.
+  const hasUnavailableItems = basketPrompts.length !== items.length;
 
   useEffect(() => {
     return () => {
@@ -88,7 +83,7 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
     setExporting(true);
     try {
       const ids = basketPrompts.map((p) => p.id);
-      const { blob, filename } = await exportPromptCollection(ids, "md");
+      const { blob, filename } = await exportPromptCollection(ids, "md", promptsMap);
       downloadBlob(blob, filename);
       toast({
         type: "success",
@@ -113,7 +108,7 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
     setExporting(true);
     try {
       const ids = basketPrompts.map((p) => p.id);
-      const { blob, filename } = await exportPromptCollection(ids, "skill");
+      const { blob, filename } = await exportPromptCollection(ids, "skill", promptsMap);
       downloadBlob(blob, filename);
       toast({
         type: "success",
@@ -176,7 +171,7 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
   };
 
   const handleClearBasket = () => {
-    const count = basketPrompts.length;
+    const count = items.length;
     clearBasket();
     toast({
       type: "info",
@@ -227,7 +222,7 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
                 <div>
                   <h2 className="font-bold text-lg leading-tight">Your Basket</h2>
                   <p className="text-xs font-bold uppercase tracking-widest text-neutral-400">
-                    {basketPrompts.length} {basketPrompts.length === 1 ? "Item" : "Items"}
+                    {items.length} {items.length === 1 ? "Item" : "Items"}
                   </p>
                 </div>
               </div>
@@ -245,7 +240,7 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
             <div className="flex-1 overflow-y-auto p-6 scrollbar-thin">
               <ul className="space-y-3">
                 <AnimatePresence mode="popLayout">
-                  {basketPrompts.length === 0 ? (
+                  {items.length === 0 ? (
                     <motion.li 
                       key="empty-state"
                       initial={{ opacity: 0, scale: 0.9 }}
@@ -281,9 +276,11 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
                       </Button>
                     </motion.li>
                   ) : (
-                    basketPrompts.map((prompt, index) => (
+                    items.map((id, index) => {
+                      const prompt = promptsMap.get(id);
+                      return (
                       <motion.li
-                        key={prompt.id}
+                        key={id}
                         layout={!prefersReducedMotion}
                         initial={{ opacity: 0, y: 10 }}
                         animate={{ opacity: 1, y: 0 }}
@@ -296,22 +293,24 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
                       >
                         <div className="min-w-0 flex-1">
                           <p className="text-sm font-bold truncate group-hover:text-indigo-500 transition-colors">
-                            {prompt.title}
+                            {prompt?.title ?? id}
                           </p>
                           <p className="text-xs font-bold uppercase tracking-widest text-neutral-400 mt-1">
-                            {prompt.category}
+                            {prompt?.category ?? "Unavailable in this catalog"}
                           </p>
                         </div>
                         <Button
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8 rounded-full opacity-0 group-hover:opacity-100 hover:bg-rose-500/10 hover:text-rose-500 transition-all"
-                          onClick={() => removeItem(prompt.id)}
+                          onClick={() => removeItem(id)}
+                          aria-label={`Remove ${prompt?.title ?? id} from basket`}
                         >
                           <Trash2 className="h-4 w-4" aria-hidden="true" />
                         </Button>
                       </motion.li>
-                    ))
+                      );
+                    })
                   )}
                 </AnimatePresence>
               </ul>
@@ -319,15 +318,21 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
 
             {/* Actions */}
             <AnimatePresence>
-              {basketPrompts.length > 0 && (
+              {items.length > 0 && (
                 <motion.div 
                   initial={{ opacity: 0, y: 20 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: 20 }}
                   className="p-6 border-t border-neutral-100 dark:border-neutral-800 space-y-3 bg-neutral-50/50 dark:bg-neutral-900/30"
                 >
+                  {hasUnavailableItems && (
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                      Unavailable items stay in your basket. Exports include the {basketPrompts.length} available {basketPrompts.length === 1 ? "prompt" : "prompts"}.
+                    </p>
+                  )}
                   <Button
                     onClick={handleCopyInstallCommand}
+                    disabled={basketPrompts.length === 0}
                     className={cn(
                       "w-full h-12 rounded-xl font-bold relative overflow-hidden transition-all duration-300 shadow-xl shadow-indigo-500/10",
                       copied ? "bg-emerald-500 hover:bg-emerald-600" : "bg-neutral-900 dark:bg-white dark:text-neutral-900"
@@ -359,7 +364,7 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
                       variant="outline"
                       className="h-11 rounded-xl font-bold border-2 text-xs"
                       onClick={handleDownloadMarkdown}
-                      disabled={exporting}
+                      disabled={exporting || basketPrompts.length === 0}
                     >
                       <FileText className="h-4 w-4 mr-2 text-sky-500" />
                       MD Files
@@ -368,7 +373,7 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
                       variant="outline"
                       className="h-11 rounded-xl font-bold border-2 text-xs"
                       onClick={handleDownloadSkills}
-                      disabled={exporting}
+                      disabled={exporting || basketPrompts.length === 0}
                     >
                       <Package className="h-4 w-4 mr-2 text-amber-500" />
                       Skills ZIP

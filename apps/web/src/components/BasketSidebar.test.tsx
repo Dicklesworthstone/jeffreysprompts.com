@@ -8,10 +8,12 @@
  * @see @/components/BasketSidebar.tsx
  */
 
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BasketProvider } from "@/contexts/basket-context";
+import { RegistryProvider } from "@/contexts/registry-context";
+import { prompts } from "@jeffreysprompts/core/prompts/registry";
 import { ToastProvider } from "@/components/ui/toast";
 import { BasketSidebar } from "./BasketSidebar";
 
@@ -53,6 +55,7 @@ describe("BasketSidebar", () => {
     vi.useRealTimers();
     localStorage.clear();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   describe("visibility states", () => {
@@ -336,6 +339,35 @@ describe("BasketSidebar", () => {
   });
 
   describe("download buttons", () => {
+    it("downloads refreshed basket content locally after the network becomes unavailable", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const freshPrompt = {
+        ...prompts[0], id: "fresh-offline-prompt", title: "Fresh offline prompt",
+        content: "This newly published prompt must remain exportable without network access.",
+      };
+      const fetch = vi.fn()
+        .mockResolvedValueOnce(Response.json({
+          schemaVersion: 1, version: "2.0.0", generatedAt: "2026-01-01T00:00:00.000Z",
+          prompts: [freshPrompt], meta: { promptCount: 1 },
+        }))
+        .mockRejectedValue(new TypeError("offline"));
+      vi.stubGlobal("fetch", fetch);
+      seedBasket([freshPrompt.id]);
+      render(
+        <RegistryProvider>
+          <TestWrapper><BasketSidebar isOpen onClose={mockOnClose} /></TestWrapper>
+        </RegistryProvider>
+      );
+      await waitFor(() => expect(screen.getByText(freshPrompt.title)).toBeInTheDocument());
+
+      await user.click(screen.getByRole("button", { name: "MD Files" }));
+
+      await waitFor(() => expect(mockCreateObjectURL).toHaveBeenCalledOnce());
+      const blob = mockCreateObjectURL.mock.calls[0][0] as Blob;
+      expect(await blob.text()).toContain(freshPrompt.content);
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
     it("has markdown download button", () => {
       seedBasket([REAL_PROMPT_IDS[0]]);
       render(

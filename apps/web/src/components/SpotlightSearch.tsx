@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils"
 import { trackEvent } from "@/lib/analytics"
 import { searchPrompts, type SearchResult } from "@jeffreysprompts/core/search/engine"
 import { semanticRerank, type RankedResult } from "@jeffreysprompts/core/search/semantic"
-import { featuredPrompts, prompts, categories as CATEGORIES } from "@jeffreysprompts/core/prompts/registry"
+import { useRegistry } from "@/contexts/registry-context"
 import type { Prompt, PromptCategory } from "@jeffreysprompts/core/prompts/types"
 import { Badge } from "./ui/badge"
 import { useToast } from "@/components/ui/toast"
@@ -150,6 +150,7 @@ export function SpotlightSearch({
   onSelect,
   copyOnSelect = true,
 }: SpotlightSearchProps) {
+  const { prompts, featuredPrompts, categories, promptsMap, scorerIndex } = useRegistry()
   const [isOpen, setIsOpen] = React.useState(false)
   const [query, setQuery] = React.useState("")
   const [selectedIndex, setSelectedIndex] = React.useState(0)
@@ -222,7 +223,7 @@ export function SpotlightSearch({
 
       // Get more results if we'll be reranking
       const limit = semanticMode ? 20 : 10;
-      const searchOptions: Parameters<typeof searchPrompts>[1] = { limit };
+      const searchOptions: Parameters<typeof searchPrompts>[1] = { limit, promptsMap, scorerIndex };
 
       // Add category filter if selected
       if (selectedCategory) {
@@ -320,7 +321,7 @@ export function SpotlightSearch({
       searchGeneration.cancelled = true;
       setIsReranking(false);
     };
-  }, [debouncedQuery, semanticMode, selectedCategory]);
+  }, [debouncedQuery, semanticMode, selectedCategory, prompts, promptsMap, scorerIndex]);
 
   // Global keyboard shortcut (Cmd+K / Ctrl+K)
   React.useEffect(() => {
@@ -630,7 +631,7 @@ export function SpotlightSearch({
               >
                 All
               </button>
-              {CATEGORIES.map((category) => (
+              {categories.map((category) => (
                 <button
                   key={category}
                   type="button"

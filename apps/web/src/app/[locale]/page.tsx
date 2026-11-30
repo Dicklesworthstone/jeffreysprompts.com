@@ -5,7 +5,7 @@ import { Suspense, useMemo, useCallback, useState, useEffect, useRef, useDeferre
 import Link from "next/link";
 import { useLocale } from "next-intl";
 import { AlertTriangle, Sparkles, X } from "lucide-react";
-import { prompts, categories, tags } from "@jeffreysprompts/core/prompts/registry";
+import { useRegistry } from "@/contexts/registry-context";
 import { searchPrompts } from "@jeffreysprompts/core/search/engine";
 import { Hero } from "@/components/Hero";
 import { PromptGrid } from "@/components/PromptGrid";
@@ -56,6 +56,7 @@ function PromptGridFallback({ onRefresh }: { onRefresh: () => void }) {
 
 function HomeContent() {
   const locale = useLocale();
+  const { prompts, categories, tags, promptsMap, scorerIndex } = useRegistry();
   const { filters, setQuery, setCategory, setTags, setSortBy, setMinRating, clearFilters, hasActiveFilters } =
     useFilterState();
   const { summaries: ratingSummaries, loading: ratingsLoading } = useAllRatings();
@@ -77,8 +78,8 @@ function HomeContent() {
   // Shared search results to avoid calling searchPrompts multiple times per render
   const baseSearchResults = useMemo(() => {
     if (!deferredQuery.trim()) return null;
-    return searchPrompts(deferredQuery.trim(), { limit: 500 }).map((r) => r.prompt);
-  }, [deferredQuery]);
+    return searchPrompts(deferredQuery.trim(), { limit: 500, promptsMap, scorerIndex }).map((r) => r.prompt);
+  }, [deferredQuery, promptsMap, scorerIndex]);
 
   // Compute category and tag counts in a single pass based on current filters
   const { categoryCounts, tagCounts } = useMemo(() => {
@@ -110,7 +111,7 @@ function HomeContent() {
     }
     
     return { categoryCounts: categories, tagCounts: tagsMap };
-  }, [baseSearchResults, filters.tags, filters.category]);
+  }, [baseSearchResults, filters.tags, filters.category, prompts]);
 
   // Count active filters for badge
   const filterCount = useMemo(() => {
@@ -130,7 +131,7 @@ function HomeContent() {
     // Fill with non-featured prompts if not enough featured
     const nonFeatured = prompts.filter((p) => !p.featured);
     return [...featured, ...nonFeatured].slice(0, 6);
-  }, []);
+  }, [prompts]);
 
   const featuredPromptIds = useMemo(() => new Set(featuredPrompts.map(p => p.id)), [featuredPrompts]);
 
@@ -215,7 +216,7 @@ function HomeContent() {
     }
 
     return results;
-  }, [filters, ratingSummaries, hasActiveFilters, baseSearchResults, featuredPromptIds]);
+  }, [filters, ratingSummaries, hasActiveFilters, baseSearchResults, featuredPromptIds, prompts]);
 
   const handlePromptClick = useCallback((prompt: Prompt) => {
     if (modalCloseTimerRef.current) {
@@ -540,7 +541,7 @@ function HomeContent() {
 
       {/* Prompt Detail Modal */}
       <PromptDetailModal
-        prompt={selectedPrompt}
+        prompt={selectedPrompt ? (promptsMap.get(selectedPrompt.id) ?? selectedPrompt) : null}
         open={isModalOpen}
         onClose={handleModalClose}
       />

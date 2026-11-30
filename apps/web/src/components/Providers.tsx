@@ -7,6 +7,7 @@ import { useLocale } from "next-intl";
 import { ThemeProvider } from "./theme-provider";
 import { AlertTriangle } from "lucide-react";
 import { BasketProvider } from "@/contexts/basket-context";
+import { RegistryProvider } from "@/contexts/registry-context";
 import { ToastProvider } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
@@ -168,6 +169,7 @@ export function Providers({ children }: ProvidersProps) {
   return (
     <ThemeProvider defaultTheme="system">
       <ToastProvider>
+        <RegistryProvider>
         <BasketProvider>
           <LazyMouseSpotlight />
           <ErrorBoundary variant="default">
@@ -195,6 +197,7 @@ export function Providers({ children }: ProvidersProps) {
             <FirstVisitWelcome show={isFirstVisit} onDismiss={completeFirstVisit} />
           ) : null}
         </BasketProvider>
+        </RegistryProvider>
       </ToastProvider>
     </ThemeProvider>
   );
