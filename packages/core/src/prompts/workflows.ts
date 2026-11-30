@@ -42,3 +42,17 @@ export const workflows: Workflow[] = [
 export function getWorkflow(id: string): Workflow | undefined {
   return workflows.find((w) => w.id === id);
 }
+
+/** A custom draft may reuse a curated ID. Link to a detail page only when it reproduces the export. */
+export function getWorkflowSourceUrl(workflow: Workflow): string {
+  const base = "https://jeffreysprompts.com/workflows";
+  const curated = getWorkflow(workflow.id);
+  if (!curated || curated.title !== workflow.title || curated.description !== workflow.description) return base;
+  const sameUses = curated.whenToUse.length === workflow.whenToUse.length
+    && curated.whenToUse.every((reason, i) => reason === workflow.whenToUse[i]);
+  const sameSteps = curated.steps.length === workflow.steps.length && curated.steps.every((step, i) => {
+    const other = workflow.steps[i];
+    return step.promptId === other.promptId && step.note === other.note;
+  });
+  return sameUses && sameSteps ? `${base}/${curated.id}` : base;
+}

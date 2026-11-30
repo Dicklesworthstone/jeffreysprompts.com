@@ -4,7 +4,7 @@
 
 import { createHash, randomUUID } from "crypto";
 import type { Prompt } from "../prompts/types";
-import type { Workflow } from "../prompts/workflows";
+import { getWorkflowSourceUrl, type Workflow } from "../prompts/workflows";
 import { getPrompt } from "../prompts/registry";
 import { escapeYamlValue, escapeYamlArrayItem } from "./yaml";
 
@@ -80,13 +80,14 @@ export function generateSkillMd(prompt: Prompt): string {
  * Generate SKILL.md content for a workflow
  */
 export function generateWorkflowSkillMd(workflow: Workflow): string {
+  const sourceUrl = getWorkflowSourceUrl(workflow);
   const frontmatter = [
     "---",
     `name: ${escapeYamlValue(workflow.id)}`,
     `description: ${escapeYamlValue(workflow.description)}`,
     `version: 1.0.0`,
     `category: workflow`,
-    `source: https://jeffreysprompts.com/workflows/${workflow.id}`,
+    `source: ${sourceUrl}`,
     "x_jfp_generated: true",
     "x_jfp_kind: workflow",
     "---",
@@ -125,7 +126,7 @@ export function generateWorkflowSkillMd(workflow: Workflow): string {
   });
 
   content.push("---", "");
-  content.push(`*From [JeffreysPrompts.com](https://jeffreysprompts.com/workflows/${workflow.id})*`);
+  content.push(`*From [JeffreysPrompts.com](${sourceUrl})*`);
   content.push("");
 
   return frontmatter + content.join("\n");

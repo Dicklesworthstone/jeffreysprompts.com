@@ -2,7 +2,7 @@
 // Generate standalone markdown files from prompts
 
 import type { Prompt } from "../prompts/types";
-import type { Workflow } from "../prompts/workflows";
+import { getWorkflowSourceUrl, type Workflow } from "../prompts/workflows";
 import { getPrompt } from "../prompts/registry";
 
 /**
@@ -106,6 +106,7 @@ export function generateBundleMarkdown(prompts: Prompt[], title: string): string
  * Generate markdown for a workflow (ordered prompt chain)
  */
 export function generateWorkflowMarkdown(workflow: Workflow): string {
+  const sourceUrl = getWorkflowSourceUrl(workflow);
   const sections: string[] = [
     `# ${workflow.title}`,
     "",
@@ -145,7 +146,7 @@ export function generateWorkflowMarkdown(workflow: Workflow): string {
   sections.push(
     "---",
     "",
-    `*From [JeffreysPrompts.com](https://jeffreysprompts.com/workflows/${workflow.id})*`
+    `*From [JeffreysPrompts.com](${sourceUrl})*`
   );
 
   return sections.join("\n") + "\n";

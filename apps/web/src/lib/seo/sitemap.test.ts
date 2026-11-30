@@ -3,6 +3,7 @@
  * Tests static routes, prompt routes, bundle routes, and XML generation.
  */
 
+import { workflows } from "@jeffreysprompts/core/prompts/workflows";
 import { describe, it, expect } from "vitest";
 import {
   getStaticRoutes,
@@ -120,12 +121,15 @@ describe("getBundleRoutes", () => {
 });
 
 describe("getAllSitemapEntries", () => {
-  it("combines static, prompt, and bundle routes", () => {
+  it("combines static, prompt, bundle, and curated workflow routes", () => {
     const all = getAllSitemapEntries();
     const staticCount = getStaticRoutes().length;
     const promptCount = getPromptRoutes().length;
     const bundleCount = getBundleRoutes().length;
-    expect(all.length).toBe(staticCount + promptCount + bundleCount);
+    expect(all.length).toBe(staticCount + promptCount + bundleCount + workflows.length);
+    for (const workflow of workflows) {
+      expect(all.some(({ url }) => url === `${SITE_URL}/workflows/${workflow.id}`)).toBe(true);
+    }
   });
 });
 

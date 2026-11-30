@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
-import { workflows, getWorkflow } from "../../src/prompts/workflows";
+import { workflows, getWorkflow, getWorkflowSourceUrl } from "../../src/prompts/workflows";
 import { prompts } from "../../src/prompts/registry";
 
 // ---------------------------------------------------------------------------
@@ -123,5 +123,22 @@ describe("workflow-registry cross-references", () => {
         }
       }
     }
+  });
+});
+
+describe("workflow export source", () => {
+  it("links serialized curated exports to their public detail page", () => {
+    for (const workflow of workflows) {
+      expect(getWorkflowSourceUrl(JSON.parse(JSON.stringify(workflow))))
+        .toBe(`https://jeffreysprompts.com/workflows/${workflow.id}`);
+    }
+  });
+
+  it("links unpublished drafts, including edited curated workflows, to the builder", () => {
+    const original = workflows[0];
+    const builder = "https://jeffreysprompts.com/workflows";
+    expect(getWorkflowSourceUrl({ ...original, id: "private-draft" })).toBe(builder);
+    expect(getWorkflowSourceUrl({ ...original, steps: original.steps.map((step) => ({ ...step, note: "Edited" })) })).toBe(builder);
+    expect(getWorkflowSourceUrl({ ...original, whenToUse: [] })).toBe(builder);
   });
 });

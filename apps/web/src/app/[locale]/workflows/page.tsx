@@ -2,19 +2,17 @@
 
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { Sparkles, ArrowRight, FileText, Download } from "lucide-react";
+import Link from "next/link";
+import { useLocale } from "next-intl";
+import { localizeHref } from "@/i18n/config";
+import { WorkflowDetails } from "@/components/workflow-details";
+import { Sparkles, ArrowRight } from "lucide-react";
 import { WorkflowBuilder } from "@/components/workflow-builder";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { useToast } from "@/components/ui/toast";
-import { copyToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { trackHistoryView } from "@/lib/history/client";
 import { workflows, type Workflow } from "@jeffreysprompts/core/prompts/workflows";
-import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
-import { generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
-import { downloadWorkflow, type WorkflowExportFormat } from "@/lib/workflow-export";
 
 export default function WorkflowsPage() {
   const [activeTab, setActiveTab] = useState<"builder" | "library">("builder");
@@ -107,37 +105,12 @@ interface WorkflowCardProps {
 
 function WorkflowCard({ workflow }: WorkflowCardProps) {
   const [expanded, setExpanded] = useState(false);
-  const [exporting, setExporting] = useState(false);
-  const { success, error } = useToast();
+  const locale = useLocale();
 
   useEffect(() => {
     if (!expanded) return;
     trackHistoryView({ resourceType: "workflow", resourceId: workflow.id, source: "workflow_expand" });
   }, [expanded, workflow.id]);
-
-  const handleDownload = async (format: WorkflowExportFormat) => {
-    if (exporting) return;
-    setExporting(true);
-    try {
-      await downloadWorkflow(workflow, format);
-      success("Workflow downloaded", format === "skill" ? "SKILL.md is ready to install" : "Markdown is ready to use");
-    } catch (cause) {
-      error("Export failed", cause instanceof Error ? cause.message : "Please try again");
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  const handleCopy = async () => {
-    const markdown = generateWorkflowMarkdown(workflow);
-    const result = await copyToClipboard(markdown);
-    if (result.success) {
-      success("Copied workflow", `${workflow.steps.length} steps copied`);
-      trackHistoryView({ resourceType: "workflow", resourceId: workflow.id, source: "workflow_copy" });
-      return;
-    }
-    error("Failed to copy", "Please try again");
-  };
 
   return (
     <Card className="overflow-hidden">
@@ -177,39 +150,10 @@ function WorkflowCard({ workflow }: WorkflowCardProps) {
           className="border-t dark:border-neutral-700"
         >
           <div className="p-6 space-y-4">
-            {workflow.steps.map((step, index) => {
-              const prompt = getPrompt(step.promptId);
-              return (
-                <div key={step.id} className="flex items-start gap-3">
-                  <div className="w-7 h-7 rounded-full bg-violet-500/20 text-violet-600 dark:text-violet-400 flex items-center justify-center text-sm font-bold flex-shrink-0">
-                    {index + 1}
-                  </div>
-                  <div className="flex-1">
-                    <div className="font-medium">
-                      {prompt?.title ?? step.promptId}
-                    </div>
-                    <div className="text-sm text-neutral-500 mt-0.5">
-                      {step.note}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-
-            <div className="flex flex-wrap gap-2 pt-2">
-              <Button onClick={handleCopy} size="sm">
-                <FileText className="w-4 h-4 mr-2" />
-                Copy as Markdown
-              </Button>
-              <Button variant="outline" onClick={() => handleDownload("md")} size="sm" disabled={exporting}>
-                <Download className="w-4 h-4 mr-2" />
-                Download Markdown
-              </Button>
-              <Button variant="outline" onClick={() => handleDownload("skill")} size="sm" disabled={exporting}>
-                <Download className="w-4 h-4 mr-2" />
-                Download SKILL.md
-              </Button>
-            </div>
+            <WorkflowDetails workflow={workflow} />
+            <Link className="inline-block text-sm underline" href={localizeHref(locale, `/workflows/${workflow.id}`)}>
+              Open workflow page
+            </Link>
           </div>
         </motion.div>
       )}

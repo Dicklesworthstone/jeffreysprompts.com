@@ -48,9 +48,8 @@ function isPublicPage(url) {
   if (url.origin !== self.location.origin) return false;
   const path = publicPath(url.pathname);
   return path === "/"
-    || path === "/workflows"
     || path === "/contribute"
-    || /^\/(?:prompts|bundles)(?:\/[^/]+)?\/?$/.test(path);
+    || /^\/(?:prompts|bundles|workflows)(?:\/[^/]+)?\/?$/.test(path);
 }
 
 // A registry revision is usable only when BOTH files agree. Including the

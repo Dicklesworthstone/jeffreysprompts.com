@@ -1,6 +1,7 @@
 import type { MetadataRoute } from "next";
 import { prompts } from "@jeffreysprompts/core/prompts";
 import { bundles } from "@jeffreysprompts/core/prompts/bundles";
+import { workflows } from "@jeffreysprompts/core/prompts/workflows";
 
 const SITE_URL = "https://jeffreysprompts.com";
 const MAX_URLS_PER_SITEMAP = 50000;
@@ -74,6 +75,11 @@ export function getAllSitemapEntries(): MetadataRoute.Sitemap {
     ...getStaticRoutes(),
     ...getPromptRoutes(),
     ...getBundleRoutes(),
+    ...workflows.map(({ id }) => ({
+      url: buildUrl(`/workflows/${id}`),
+      changeFrequency: "monthly" as const,
+      priority: 0.6,
+    })),
   ];
 }
 
