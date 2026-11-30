@@ -25,8 +25,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use crate::commands::render::{DEFAULT_MAX_CONTEXT, compile_text};
+use crate::commands::workflows::markdown;
 use crate::storage::{Database, db_path};
-use crate::types::Prompt;
+use crate::types::{Prompt, Workflow};
 
 const PAGE_SIZE: usize = 100;
 const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
@@ -34,7 +35,7 @@ const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 struct Catalog {
     path: PathBuf,
     prompts: Vec<Prompt>,
-    fingerprint: String,
+    workflows: Vec<Workflow>,
     revision: String,
     search: Database,
 }
@@ -42,25 +43,46 @@ struct Catalog {
 impl Catalog {
     fn load() -> Result<Self> {
         let db = Database::open_catalog()?;
-        let (prompts, _) = db.snapshot_prompts()?;
-        Self::from_prompts(db_path(), prompts)
+        let (prompts, workflows) = Self::read_snapshot(&db)?;
+        Self::from_snapshot(db_path(), prompts, workflows)
     }
 
-    fn from_prompts(path: PathBuf, mut prompts: Vec<Prompt>) -> Result<Self> {
+    fn read_snapshot(db: &Database) -> Result<(Vec<Prompt>, Vec<Workflow>)> {
+        let (mut prompts, mut workflows) = db.snapshot_catalog()?;
         prompts.sort_by(|left, right| left.id.cmp(&right.id));
-        let fingerprint = serde_json::to_string(&prompts)?;
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        fingerprint.hash(&mut hasher);
-        let revision = format!("{:016x}", hasher.finish());
+        // Only advertise workflows that can be read in full in this snapshot.
+        workflows.retain(|workflow| {
+            workflow.steps.iter().all(|step| {
+                prompts
+                    .binary_search_by(|prompt| prompt.id.cmp(&step.prompt_id))
+                    .is_ok()
+            })
+        });
+        workflows.sort_by(|left, right| left.id.cmp(&right.id));
+        Ok((prompts, workflows))
+    }
+
+    fn from_snapshot(
+        path: PathBuf,
+        prompts: Vec<Prompt>,
+        workflows: Vec<Workflow>,
+    ) -> Result<Self> {
+        let revision = Self::revision(&prompts, &workflows)?;
         let mut search = Database::in_memory()?;
         search.bulk_upsert_prompts(&prompts)?;
         Ok(Self {
             path,
             prompts,
-            fingerprint,
+            workflows,
             revision,
             search,
         })
+    }
+
+    fn revision(prompts: &[Prompt], workflows: &[Workflow]) -> Result<String> {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        serde_json::to_vec(&(prompts, workflows))?.hash(&mut hasher);
+        Ok(format!("{:016x}", hasher.finish()))
     }
 
     fn reload(&mut self) -> Result<()> {
@@ -71,12 +93,14 @@ impl Catalog {
             "The installed prompt database is unavailable"
         );
         let db = Database::open_at(&self.path)?;
-        let (mut prompts, _) = db.snapshot_prompts()?;
-        prompts.sort_by(|left, right| left.id.cmp(&right.id));
-        if serde_json::to_string(&prompts)? != self.fingerprint {
+        let (prompts, workflows) = Self::read_snapshot(&db)?;
+        if prompts != self.prompts {
             // Publish data and its search index together, including an explicit
             // empty import. Failed reads/rebuilds leave this snapshot untouched.
-            *self = Self::from_prompts(self.path.clone(), prompts)?;
+            *self = Self::from_snapshot(self.path.clone(), prompts, workflows)?;
+        } else if workflows != self.workflows {
+            self.revision = Self::revision(&prompts, &workflows)?;
+            self.workflows = workflows;
         }
         Ok(())
     }
@@ -91,6 +115,7 @@ impl Catalog {
     fn page(
         &self,
         request: Option<PaginatedRequestParams>,
+        count: usize,
     ) -> Result<(usize, usize, Option<String>), ErrorData> {
         let offset = match request.and_then(|params| params.cursor) {
             None => 0,
@@ -103,14 +128,14 @@ impl Catalog {
                     ));
                 }
                 let offset = offset.parse::<usize>().map_err(|_| invalid_cursor())?;
-                if offset > self.prompts.len() || offset % PAGE_SIZE != 0 {
+                if offset > count || offset % PAGE_SIZE != 0 {
                     return Err(invalid_cursor());
                 }
                 offset
             }
         };
-        let end = offset.saturating_add(PAGE_SIZE).min(self.prompts.len());
-        let next = (end < self.prompts.len()).then(|| format!("{}:{end}", self.revision));
+        let end = offset.saturating_add(PAGE_SIZE).min(count);
+        let next = (end < count).then(|| format!("{}:{end}", self.revision));
         Ok((offset, end, next))
     }
 }
@@ -229,8 +254,8 @@ fn tool_definitions() -> Vec<Tool> {
     }).collect()
 }
 
-fn resource_uri(id: &str) -> String {
-    let mut uri = String::from("prompt://");
+fn resource_uri(scheme: &str, id: &str) -> String {
+    let mut uri = format!("{scheme}://");
     for byte in id.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
             uri.push(char::from(byte));
@@ -328,7 +353,7 @@ impl ServerHandler for PromptServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_prompts().enable_resources().build())
             .with_server_info(Implementation::new("jeffreysprompts", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Search and render the installed prompt catalog. Run jfp refresh or import-jsonl outside MCP to update it; subsequent requests observe the new SQLite snapshot. File variables and context are literal text. No filesystem access is provided to MCP clients.")
+            .with_instructions("Search and render installed prompts. Read ordered workflows from workflow:// resources. Run jfp refresh or import-jsonl outside MCP to update it; subsequent requests observe the new SQLite snapshot. File variables and context are literal text. No filesystem access is provided to MCP clients.")
     }
 
     async fn list_tools(
@@ -380,7 +405,7 @@ impl ServerHandler for PromptServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
         self.with_catalog(move |catalog| {
-            let (start, end, next) = catalog.page(request)?;
+            let (start, end, next) = catalog.page(request, catalog.prompts.len())?;
             let prompts = catalog.prompts[start..end]
                 .iter()
                 .map(|prompt| {
@@ -441,17 +466,26 @@ impl ServerHandler for PromptServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
         self.with_catalog(move |catalog| {
-            let (start, end, next) = catalog.page(request)?;
-            let resources = catalog.prompts[start..end]
-                .iter()
-                .map(|prompt| {
-                    let mut resource = Resource::new(resource_uri(&prompt.id), &prompt.title)
-                        .with_mime_type("text/plain")
-                        .with_size(prompt.content.len() as u64);
-                    resource.description = prompt.description.clone();
-                    resource
-                })
-                .collect();
+            let prompt_count = catalog.prompts.len();
+            let (start, end, next) =
+                catalog.page(request, prompt_count + catalog.workflows.len())?;
+            let mut resources = Vec::with_capacity(end - start);
+            for prompt in &catalog.prompts[start.min(prompt_count)..end.min(prompt_count)] {
+                let mut resource = Resource::new(resource_uri("prompt", &prompt.id), &prompt.title)
+                    .with_mime_type("text/plain")
+                    .with_size(prompt.content.len() as u64);
+                resource.description = prompt.description.clone();
+                resources.push(resource);
+            }
+            for workflow in &catalog.workflows
+                [start.saturating_sub(prompt_count)..end.saturating_sub(prompt_count)]
+            {
+                let mut resource =
+                    Resource::new(resource_uri("workflow", &workflow.id), &workflow.title)
+                        .with_mime_type("text/markdown");
+                resource.description = Some(workflow.description.clone());
+                resources.push(resource);
+            }
             let mut result = ListResourcesResult::with_all_items(resources);
             result.next_cursor = next;
             Ok(result)
@@ -464,28 +498,42 @@ impl ServerHandler for PromptServer {
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        if !request.uri.starts_with("prompt://") {
-            return Err(ErrorData::invalid_params(
-                "Only prompt:// resources are available",
-                None,
-            ));
-        }
+        let is_workflow = match request.uri.split_once("://") {
+            Some(("prompt", _)) => false,
+            Some(("workflow", _)) => true,
+            _ => {
+                return Err(ErrorData::invalid_params(
+                    "Expected a prompt:// or workflow:// resource URI",
+                    None,
+                ));
+            }
+        };
         self.with_catalog(move |catalog| {
-            let prompt = catalog
-                .prompts
-                .iter()
-                .find(|prompt| resource_uri(&prompt.id) == request.uri)
-                .ok_or_else(|| {
-                    ErrorData::new(
-                        ErrorCode(-32002),
-                        "Prompt resource not found",
-                        Some(json!({ "uri": request.uri })),
-                    )
-                })?;
-            Ok(
-                ReadResourceResult::new(vec![ResourceContents::text(&prompt.content, request.uri)])
-                    .into(),
-            )
+            let missing = || {
+                ErrorData::new(
+                    ErrorCode(-32002),
+                    "Catalog resource not found",
+                    Some(json!({ "uri": request.uri })),
+                )
+            };
+            let content = if is_workflow {
+                let workflow = catalog
+                    .workflows
+                    .iter()
+                    .find(|workflow| resource_uri("workflow", &workflow.id) == request.uri)
+                    .ok_or_else(missing)?;
+                let document = markdown(workflow, |id| catalog.prompt(id))
+                    .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+                ResourceContents::text(document, request.uri).with_mime_type("text/markdown")
+            } else {
+                let prompt = catalog
+                    .prompts
+                    .iter()
+                    .find(|prompt| resource_uri("prompt", &prompt.id) == request.uri)
+                    .ok_or_else(missing)?;
+                ResourceContents::text(&prompt.content, request.uri)
+            };
+            Ok(ReadResourceResult::new(vec![content]).into())
         })
         .await
     }

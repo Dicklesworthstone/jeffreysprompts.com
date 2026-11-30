@@ -12,6 +12,7 @@ use std::process::ExitCode;
 
 use serde::Serialize;
 
+use crate::commands::workflows::markdown;
 use crate::storage::Database;
 use crate::types::Prompt;
 
@@ -106,17 +107,12 @@ fn validate_export_target_path(path: &Path, canonical_dir: &Path) -> Result<(), 
 }
 
 /// Publish each complete document in one rename. Retrying never exposes a partial file.
-fn write_export(
-    prompt: &Prompt,
-    format: &str,
-    dir: &Path,
-    display_dir: &Path,
-) -> Result<String, String> {
-    let filename = build_safe_export_filename(&prompt.id, "md")?;
+fn write_export(id: &str, content: &str, dir: &Path, display_dir: &Path) -> Result<String, String> {
+    let filename = build_safe_export_filename(id, "md")?;
     let path = dir.join(&filename);
     validate_export_target_path(&path, dir)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    temp.write_all(format_prompt(prompt, format).as_bytes())
+    temp.write_all(content.as_bytes())
         .map_err(|e| e.to_string())?;
     if let Ok(metadata) = fs::symlink_metadata(&path) {
         if metadata.is_file() {
@@ -130,12 +126,15 @@ fn write_export(
     Ok(display_dir.join(filename).display().to_string())
 }
 
-fn write_documents(out: &mut impl Write, prompts: &[Prompt], format: &str) -> io::Result<()> {
-    for (index, prompt) in prompts.iter().enumerate() {
+fn write_documents(
+    out: &mut impl Write,
+    documents: impl Iterator<Item = (String, String)>,
+) -> io::Result<()> {
+    for (index, (_, content)) in documents.enumerate() {
         if index > 0 {
             writeln!(out, "\n---\n")?;
         }
-        write!(out, "{}", format_prompt(prompt, format))?;
+        out.write_all(content.as_bytes())?;
     }
     out.flush()
 }
@@ -152,6 +151,7 @@ fn fail(use_json: bool, error: serde_json::Value) -> ExitCode {
 pub fn run(
     ids: Vec<String>,
     all: bool,
+    workflow_id: Option<String>,
     format: &str,
     output_dir: Option<String>,
     stdout: bool,
@@ -177,6 +177,47 @@ pub fn run(
         Ok(db) => db,
         Err(error) => return db_error(error),
     };
+
+    if let Some(id) = workflow_id {
+        if format != "md" {
+            return fail(
+                use_json,
+                serde_json::json!({
+                    "error": "invalid_format", "message": "Workflow export requires Markdown (--format md)"
+                }),
+            );
+        }
+        let (workflow, prompts) = match db.workflow_details(&id) {
+            Ok(Some(details)) => details,
+            Ok(None) => {
+                return fail(
+                    use_json,
+                    serde_json::json!({
+                        "error": "not_found", "id": id, "message": format!("Workflow '{id}' not found")
+                    }),
+                );
+            }
+            Err(error) => return db_error(error),
+        };
+        let content = match markdown(&workflow, |id| prompts.get(id)) {
+            Ok(content) => content,
+            Err(error) => {
+                return fail(
+                    use_json,
+                    serde_json::json!({
+                        "error": "incomplete_workflow", "id": id, "message": error.to_string()
+                    }),
+                );
+            }
+        };
+        return publish(
+            std::iter::once((id, content)),
+            format,
+            output_dir,
+            stdout,
+            use_json,
+        );
+    }
 
     // Resolve the entire selection before emitting output or changing files.
     let prompts = if all || ids.is_empty() || (ids.len() == 1 && ids[0] == "all") {
@@ -209,22 +250,36 @@ pub fn run(
         );
     }
 
+    let documents = prompts.into_iter().map(|prompt| {
+        let content = format_prompt(&prompt, format);
+        (prompt.id, content)
+    });
+    publish(documents, format, output_dir, stdout, use_json)
+}
+
+fn publish(
+    documents: impl Iterator<Item = (String, String)>,
+    format: &str,
+    output_dir: Option<String>,
+    stdout: bool,
+    use_json: bool,
+) -> ExitCode {
     let mut exported = Vec::new();
     let mut failed = Vec::new();
 
     if stdout {
         if !use_json {
             // Treat a closed downstream pipe as a normal end of the stream.
-            return match write_documents(&mut io::stdout().lock(), &prompts, format) {
+            return match write_documents(&mut io::stdout().lock(), documents) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
                 Err(error) => fail(false, serde_json::json!({"message": error.to_string()})),
             };
         }
-        for prompt in prompts {
+        for (id, content) in documents {
             exported.push(ExportedPrompt {
-                content: Some(format_prompt(&prompt, format)),
-                id: prompt.id,
+                content: Some(content),
+                id,
                 file: None,
             });
         }
@@ -242,26 +297,23 @@ pub fn run(
                 );
             }
         };
-        for prompt in prompts {
-            match write_export(&prompt, format, &dir, display_dir) {
+        for (id, content) in documents {
+            match write_export(&id, &content, &dir, display_dir) {
                 Ok(file) => {
                     if !use_json {
                         println!("Exported: {file}");
                     }
                     exported.push(ExportedPrompt {
-                        id: prompt.id,
+                        id,
                         file: Some(file),
                         content: None,
                     });
                 }
                 Err(error) => {
                     if !use_json {
-                        eprintln!("Failed to export {}: {error}", prompt.id);
+                        eprintln!("Failed to export {id}: {error}");
                     }
-                    failed.push(ExportFailure {
-                        id: prompt.id,
-                        error,
-                    });
+                    failed.push(ExportFailure { id, error });
                 }
             }
         }
@@ -290,7 +342,7 @@ pub fn run(
             }
         }
     } else {
-        println!("Exported {} prompt(s)", exported.len());
+        println!("Exported {} document(s)", exported.len());
     }
     if success {
         ExitCode::SUCCESS

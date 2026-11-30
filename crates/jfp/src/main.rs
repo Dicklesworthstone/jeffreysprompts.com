@@ -127,6 +127,10 @@ enum Commands {
         #[arg(long, conflicts_with = "ids")]
         all: bool,
 
+        /// Export an ordered workflow as a single Markdown document
+        #[arg(long, conflicts_with_all = ["ids", "all"])]
+        workflow: Option<String>,
+
         /// Output format (md, skill)
         #[arg(long, short, default_value = "md")]
         format: String,
@@ -431,10 +435,10 @@ fn main() -> ExitCode {
         Commands::Copy { id, fill, variables } => {
             commands::copy::run(&id, fill, variables, use_json)
         }
-        Commands::Export { ids, all, format, output_dir, stdout } => {
+        Commands::Export { ids, all, workflow, format, output_dir, stdout } => {
             // A redirected --stdout is a document stream unless JSON was explicitly requested.
             let json_output = cli.json || (use_json && !stdout);
-            commands::export::run(ids, all, &format, output_dir, stdout, json_output)
+            commands::export::run(ids, all, workflow, &format, output_dir, stdout, json_output)
         }
         Commands::ExportJsonl { path } => {
             commands::recovery::run(

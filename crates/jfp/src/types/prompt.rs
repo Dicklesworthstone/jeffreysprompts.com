@@ -34,7 +34,7 @@ pub enum VariableType {
 }
 
 /// Core prompt structure
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Prompt {
     pub id: String,
     pub title: String,

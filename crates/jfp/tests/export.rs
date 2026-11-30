@@ -110,3 +110,51 @@ fn dangling_symlink_target_is_preserved() {
     assert!(link.is_symlink());
     assert!(!target.exists());
 }
+
+#[test]
+fn workflow_export_preserves_step_order_and_agrees_across_outputs() {
+    let dir = tempdir().unwrap();
+    let base = ["--workflow", "new-feature"];
+    let raw = export(dir.path(), &[base[0], base[1], "--stdout"]);
+    assert!(
+        raw.status.success(),
+        "{}",
+        String::from_utf8_lossy(&raw.stderr)
+    );
+    let document = String::from_utf8(raw.stdout).unwrap();
+    assert!(document.starts_with("# New Feature Development"));
+    assert!(
+        document.find("The Idea Wizard").unwrap() < document.find("The README Reviser").unwrap()
+    );
+    assert!(document.contains("Generate and evaluate improvement ideas"));
+    assert!(document.contains("First generate a list of 30 ideas"));
+    let json = export(dir.path(), &[base[0], base[1], "--stdout", "--json"]);
+    assert!(json.status.success());
+    let result: Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(result["count"], 1);
+    assert_eq!(result["exported"][0]["content"], document);
+    assert!(
+        export(dir.path(), &[base[0], base[1], "--output-dir", "out"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("out/new-feature.md")).unwrap(),
+        document
+    );
+}
+
+#[test]
+fn rejected_workflow_selections_leave_the_destination_untouched() {
+    let dir = tempdir().unwrap();
+    for args in [
+        vec!["--workflow", "missing"],
+        vec!["--workflow", "new-feature", "--all"],
+        vec!["idea-wizard", "--workflow", "new-feature"],
+        vec!["--workflow", "new-feature", "--format", "skill"],
+    ] {
+        let args = [args, vec!["--output-dir", "out", "--json"]].concat();
+        assert!(!export(dir.path(), &args).status.success());
+        assert!(!dir.path().join("out").exists());
+    }
+}

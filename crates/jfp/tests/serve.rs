@@ -429,10 +429,7 @@ fn catalog_reloads_imports_and_explicit_empty_snapshots_without_reseeding() {
     session.close();
 }
 
-#[test]
-fn catalog_observes_remote_refresh_without_overwriting_local_prompts() {
-    let root = fixture();
-    let mut session = Session::start(root.path());
+fn refresh(root: &Path, registry: Value) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/registry", listener.local_addr().unwrap());
     let server = thread::spawn(move || {
@@ -448,13 +445,10 @@ fn catalog_observes_remote_refresh_without_overwriting_local_prompts() {
                 break;
             }
         }
-        let payload = json!({ "prompts": [
-            {"id": "template", "title": "Remote override", "content": "remote should not replace local"},
-            {"id": "new-remote", "title": "Remote addition", "content": "remoteadditionword"}
-        ] }).to_string();
+        let payload = registry.to_string();
         write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len()).unwrap();
     });
-    let output = command(root.path(), &["refresh", "--json"])
+    let output = command(root, &["refresh", "--json"])
         .env("JFP_REGISTRY_URL", endpoint)
         .output()
         .unwrap();
@@ -464,6 +458,28 @@ fn catalog_observes_remote_refresh_without_overwriting_local_prompts() {
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
+}
+
+#[test]
+fn catalog_observes_remote_refresh_without_overwriting_local_prompts() {
+    let root = fixture();
+    let mut session = Session::start(root.path());
+    let mut registry = json!({
+        "prompts": [
+            {"id": "template", "title": "Remote override", "content": "remote should not replace local"},
+            {"id": "new-remote", "title": "Remote addition", "content": "remoteadditionword"}
+        ],
+        "workflows": [{
+            "id": "review / draft", "title": "Review cycle", "description": "Two passes",
+            "whenToUse": ["When auditing a change"],
+            "steps": [
+                {"id": "review", "promptId": "template", "note": "Review the draft"},
+                {"id": "check", "promptId": "new-remote", "note": "Check additions"},
+                {"id": "revisit", "promptId": "template", "note": "Review again"}
+            ]
+        }]
+    });
+    refresh(root.path(), registry.clone());
     let resources = session.result("resources/list", json!({}));
     let uris: Vec<_> = resources["resources"]
         .as_array()
@@ -471,7 +487,38 @@ fn catalog_observes_remote_refresh_without_overwriting_local_prompts() {
         .iter()
         .map(|item| item["uri"].as_str().unwrap())
         .collect();
-    assert_eq!(uris, ["prompt://new-remote", "prompt://template"]);
+    let uri = "workflow://review%20%2F%20draft";
+    assert_eq!(uris, ["prompt://new-remote", "prompt://template", uri]);
+    assert_eq!(resources["resources"][2]["mimeType"], "text/markdown");
+    let read = session.result("resources/read", json!({ "uri": uri }));
+    assert_eq!(read["contents"][0]["mimeType"], "text/markdown");
+    let text = read["contents"][0]["text"].as_str().unwrap();
+    assert!(text.contains("When auditing a change"));
+    assert_eq!(text.matches("Review {{NAME}}").count(), 2);
+    assert!(text.find("Review the draft").unwrap() < text.find("Check additions").unwrap());
+    assert!(text.find("Check additions").unwrap() < text.find("Review again").unwrap());
+    let exported = command(
+        root.path(),
+        &["export", "--workflow", "review / draft", "--stdout"],
+    )
+    .output()
+    .unwrap();
+    assert!(exported.status.success());
+    assert_eq!(String::from_utf8(exported.stdout).unwrap(), text);
+    registry["workflows"][0]["steps"][0]["note"] = json!("Updated instructions");
+    refresh(root.path(), registry.clone());
+    assert!(
+        session.result("resources/read", json!({ "uri": uri }))["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Updated instructions")
+    );
+    registry["workflows"] = json!([]);
+    refresh(root.path(), registry);
+    assert_eq!(
+        session.request("resources/read", json!({ "uri": uri }))["error"]["code"],
+        -32002
+    );
     let template = session.result("resources/read", json!({ "uri": "prompt://template" }));
     assert!(
         template["contents"][0]["text"]
@@ -514,6 +561,45 @@ fn discovery_paginates_and_rejects_stale_or_invalid_cursors() {
         session.request("prompts/list", json!({ "cursor": cursor }))["error"]["code"],
         -32602
     );
+    session.close();
+}
+
+#[test]
+fn resource_cursor_crosses_prompt_workflow_boundary_and_detects_workflow_edits() {
+    let root = tempdir().unwrap();
+    let prompts: Vec<_> = (0..99)
+        .map(|i| {
+            json!({
+                "id": format!("item-{i}"), "title": "Prompt", "content": "body"
+            })
+        })
+        .collect();
+    let workflows: Vec<_> = ["alpha", "beta"]
+        .iter()
+        .map(|id| {
+            json!({
+                "id": id, "title": id, "description": "", "whenToUse": [],
+                "steps": [{"id": "read", "promptId": "item-0", "note": "Start here"}]
+            })
+        })
+        .collect();
+    let mut registry = json!({ "prompts": prompts, "workflows": workflows });
+    refresh(root.path(), registry.clone());
+    let mut session = Session::start(root.path());
+    let prompts = session.result("prompts/list", json!({}));
+    assert_eq!(prompts["prompts"].as_array().unwrap().len(), 99);
+    assert!(prompts.get("nextCursor").is_none());
+    let first = session.result("resources/list", json!({}));
+    assert_eq!(first["resources"][99]["uri"], "workflow://alpha");
+    let cursor = &first["nextCursor"];
+    let second = session.result("resources/list", json!({ "cursor": cursor }));
+    assert_eq!(second["resources"].as_array().unwrap().len(), 1);
+    assert_eq!(second["resources"][0]["uri"], "workflow://beta");
+    assert!(second.get("nextCursor").is_none());
+    registry["workflows"][0]["description"] = json!("Changed");
+    refresh(root.path(), registry);
+    let stale = session.request("resources/list", json!({ "cursor": cursor }));
+    assert_eq!(stale["error"]["code"], -32602);
     session.close();
 }
 
