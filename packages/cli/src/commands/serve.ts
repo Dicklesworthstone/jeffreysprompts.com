@@ -7,7 +7,8 @@
  *   prompts/list and prompts/get - Discover templates and fill their arguments in an MCP client
  *
  * Resources:
- *   prompt://<id> - Returns the rendered prompt content
+ *   prompt://<id> - Returns the prompt template content
+ *   workflow://<id> - Returns an ordered Markdown chain with full prompt bodies and handoff notes
  *
  * Tools:
  *   search_prompts - Search prompts by query, category, tags
@@ -31,6 +32,9 @@ import {
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { searchPrompts, buildScorerIndex } from "@jeffreysprompts/core/search";
+import { generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
+import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
+import { validateWorkflow, WorkflowResolutionError } from "./workflows";
 import { renderPrompt, validatePromptVariables } from "@jeffreysprompts/core/template";
 import { loadRegistry, refreshRegistry, type LoadedRegistry } from "../lib/registry-loader";
 import { loadConfig } from "../lib/config";
@@ -99,6 +103,21 @@ function compileCatalog(prompts: Prompt[]) {
   };
 }
 
+function compileWorkflows(workflows: Workflow[], promptsMap: ReadonlyMap<string, Prompt>) {
+  const ready = new Map<string, Workflow>();
+  const errors = new Map<string, WorkflowResolutionError>();
+  for (const candidate of workflows) {
+    if (typeof candidate?.id !== "string" || ready.has(candidate.id) || errors.has(candidate.id)) continue;
+    try {
+      ready.set(candidate.id, validateWorkflow(candidate, promptsMap));
+    } catch (error) {
+      if (!(error instanceof WorkflowResolutionError)) throw error;
+      errors.set(candidate.id, error);
+    }
+  }
+  return { ready, errors, fingerprint: JSON.stringify(workflows) };
+}
+
 /** Build a transport-independent server with one coherent, live catalog. */
 export async function createPromptServer(options: {
   env?: NodeJS.ProcessEnv;
@@ -115,6 +134,7 @@ export async function createPromptServer(options: {
     registry = await loadRegistry(env, { offline: true });
   }
   let catalog = compileCatalog(registry.prompts);
+  let workflows = compileWorkflows(registry.workflows, catalog.promptsMap);
 
   function getPrompt(id: string): Prompt | undefined {
     return catalog.promptsMap.get(id);
@@ -156,17 +176,23 @@ export async function createPromptServer(options: {
     // catalog with the older embedded snapshot.
     if (registry.source !== "bundled" && next.source === "bundled") return;
     const fingerprint = JSON.stringify(next.prompts);
-    if (fingerprint === catalog.fingerprint) {
+    const promptsChanged = fingerprint !== catalog.fingerprint;
+    if (!promptsChanged && JSON.stringify(next.workflows) === workflows.fingerprint) {
       registry = next;
       lastReloadError = undefined;
       return;
     }
-    const nextCatalog = compileCatalog(next.prompts);
+    const nextCatalog = promptsChanged ? compileCatalog(next.prompts) : catalog;
+    const nextWorkflows = compileWorkflows(next.workflows, nextCatalog.promptsMap);
     registry = next;
     catalog = nextCatalog;
+    workflows = nextWorkflows;
     lastReloadError = undefined;
     try {
-      await Promise.all([server.sendPromptListChanged(), server.sendResourceListChanged()]);
+      await Promise.all([
+        ...(promptsChanged ? [server.sendPromptListChanged()] : []),
+        server.sendResourceListChanged(),
+      ]);
     } catch (error) {
       if (!closed) console.error("MCP catalog change notification failed:", error);
     }
@@ -243,21 +269,46 @@ export async function createPromptServer(options: {
     };
   });
 
-  // List available resources (all prompts)
+  // Advertise only workflow chains whose entire Markdown document can be served.
   server.setRequestHandler(ListResourcesRequestSchema, async () => {
     return {
-      resources: catalog.prompts.map((prompt) => ({
-        uri: `prompt://${prompt.id}`,
-        name: prompt.title,
-        description: prompt.description,
-        mimeType: "text/plain",
-      })),
+      resources: [
+        ...catalog.prompts.map((prompt) => ({
+          uri: `prompt://${prompt.id}`,
+          name: prompt.title,
+          description: prompt.description,
+          mimeType: "text/plain",
+        })),
+        ...Array.from(workflows.ready.values(), (workflow) => ({
+          uri: `workflow://${encodeURIComponent(workflow.id)}`,
+          name: workflow.title,
+          description: workflow.description,
+          mimeType: "text/markdown",
+        })),
+      ],
     };
   });
 
-  // Read a specific prompt resource
+  // Read resources from the same in-memory snapshot used for discovery.
   server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
     const uri = request.params.uri;
+
+    if (uri.startsWith("workflow://")) {
+      let id: string;
+      try {
+        id = decodeURIComponent(uri.slice("workflow://".length));
+      } catch {
+        throw new McpError(ErrorCode.InvalidParams, "Invalid workflow resource URI", { uri });
+      }
+      const workflow = workflows.ready.get(id);
+      if (!workflow) {
+        const error = workflows.errors.get(id);
+        throw new McpError(ErrorCode.InvalidParams, error?.message ?? `Workflow not found: ${id}`, {
+          uri, code: error?.code ?? "not_found", missing: error?.missing,
+        });
+      }
+      return { contents: [{ uri, mimeType: "text/markdown", text: generateWorkflowMarkdown(workflow, getPrompt) }] };
+    }
 
     if (!uri.startsWith("prompt://")) {
       throw new Error(`Unknown resource URI scheme: ${uri}`);

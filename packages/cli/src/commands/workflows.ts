@@ -41,12 +41,17 @@ export function resolveWorkflow(
   const candidate = registry.workflows.find((workflow) => workflow?.id === id);
   if (!candidate) throw new WorkflowResolutionError("not_found", `Workflow not found: ${id}`);
 
+  const promptsMap = new Map(registry.prompts.map((prompt) => [prompt.id, prompt]));
+  return { workflow: validateWorkflow(candidate, promptsMap), promptsMap };
+}
+
+/** Validate a single workflow against the exact catalog that will serve its steps. */
+export function validateWorkflow(candidate: Workflow, promptsMap: ReadonlyMap<string, Prompt>): Workflow {
   const parsed = WorkflowSchema.safeParse(candidate);
   if (!parsed.success) {
-    throw new WorkflowResolutionError("invalid_workflow", `Workflow has invalid metadata or no steps: ${id}`);
+    throw new WorkflowResolutionError("invalid_workflow", `Workflow has invalid metadata or no steps: ${candidate.id}`);
   }
 
-  const promptsMap = new Map(registry.prompts.map((prompt) => [prompt.id, prompt]));
   const missing = [...new Set(parsed.data.steps
     .filter((step) => !promptsMap.has(step.promptId))
     .map((step) => step.promptId))];
@@ -57,7 +62,7 @@ export function resolveWorkflow(
       missing
     );
   }
-  return { workflow: parsed.data, promptsMap };
+  return parsed.data;
 }
 
 async function fail(error: WorkflowResolutionError, options: WorkflowOptions): Promise<never> {

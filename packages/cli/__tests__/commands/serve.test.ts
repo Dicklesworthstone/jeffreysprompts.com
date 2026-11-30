@@ -6,6 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { PromptListChangedNotificationSchema, ResourceListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import { createPromptServer } from "../../src/commands/serve";
 import { PromptSchema, type Prompt } from "@jeffreysprompts/core/prompts";
 
@@ -31,7 +32,14 @@ describe("MCP prompt compilation over stdio", () => {
           { name: "FILE", label: "File contents", type: "file", default: "No file supplied." },
         ],
       }],
-      bundles: [], workflows: [], version: "test",
+      bundles: [], workflows: [{
+        id: "review-chain", title: "Review workflow", description: "Run two review passes",
+        whenToUse: ["When a second review is needed"],
+        steps: [
+          { id: "review", promptId: "mcp-template", note: "Collect the findings" },
+          { id: "revisit", promptId: "mcp-template", note: "Revisit the first pass" },
+        ],
+      }], version: "test",
     }));
     const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
     await client.connect(new StdioClientTransport({
@@ -79,10 +87,25 @@ describe("MCP prompt compilation over stdio", () => {
 
   it("discovers the same registry through resources and filtered search", async () => {
     const resources = await client.listResources();
-    expect(resources.resources.map((resource) => resource.uri)).toEqual(["prompt://mcp-template"]);
+    expect(resources.resources.map((resource) => resource.uri)).toEqual(["prompt://mcp-template", "workflow://review-chain"]);
     const found = await client.callTool({ name: "search_prompts", arguments: { tags: ["mcp"] } });
     const payload = JSON.parse((found.content as Array<{ text: string }>)[0].text);
     expect(payload.results[0].id).toBe("mcp-template");
+  });
+
+  it("serves complete ordered workflow resources through stdio, including repeated steps", async () => {
+    const { contents } = await client.readResource({ uri: "workflow://review-chain" });
+    expect(contents[0]).toMatchObject({ uri: "workflow://review-chain", mimeType: "text/markdown" });
+    const markdown = (contents[0] as { text: string }).text;
+    expect(markdown).toContain("When a second review is needed");
+    const steps = markdown.split("### Step ");
+    expect(steps).toHaveLength(3);
+    expect(steps[1]).toStartWith("1: MCP template");
+    expect(steps[1]).toContain("Collect the findings");
+    expect(steps[2]).toStartWith("2: MCP template");
+    expect(steps[2]).toContain("Revisit the first pass");
+    for (const step of steps.slice(1)) expect(step).toContain("Review {{TARGET}} using {{STYLE}} style. {{FILE}}");
+    await expect(client.readResource({ uri: "workflow://unknown" })).rejects.toThrow("Workflow not found");
   });
 
   it("returns an actionable tool error instead of an unresolved required placeholder", async () => {
@@ -153,8 +176,8 @@ describe("live MCP catalog", () => {
     const localDir = join(configDir, "local");
     mkdirSync(localDir, { recursive: true });
     const cachePath = join(configDir, "registry.json");
-    const writeCache = (prompts: Prompt[]) => writeFileSync(cachePath, JSON.stringify({
-      prompts: prompts.map((item) => PromptSchema.parse(item)), bundles: [], workflows: [], version: "live-test",
+    const writeCache = (prompts: Prompt[], workflows: Workflow[] = []) => writeFileSync(cachePath, JSON.stringify({
+      prompts: prompts.map((item) => PromptSchema.parse(item)), bundles: [], workflows, version: "live-test",
     }));
     const setRegistry = (settings: Record<string, unknown>) => writeFileSync(join(configDir, "config.json"), JSON.stringify({
       registry: { autoRefresh: false, ...settings }, updates: { autoCheck: false },
@@ -208,6 +231,30 @@ describe("live MCP catalog", () => {
     await waitFor(() => changed.prompts === 3);
     expect((await client.listPrompts()).prompts.map((item) => item.name)).toEqual(["live-base"]);
     await expect(client.getPrompt({ name: "local-template" })).rejects.toThrow("Unknown prompt");
+  });
+
+  it("updates workflow discovery and handoffs independently and withdraws incomplete chains", async () => {
+    const { client, writeCache, changed } = await start();
+    const step = { id: "first", promptId: prompt.id, note: "Collect evidence" };
+    const workflow: Workflow = {
+      id: "team review", title: "Review chain", description: "Review in sequence", whenToUse: [], steps: [step],
+    };
+    const uri = "workflow://team%20review";
+    writeCache([prompt], [workflow]);
+    await waitFor(() => changed.resources === 1);
+    expect((await client.listResources()).resources.map((r) => r.uri)).toContain(uri);
+    expect(changed.prompts).toBe(0);
+
+    writeCache([prompt], [{ ...workflow, steps: [{ ...step, note: "Summarize evidence" }] }]);
+    await waitFor(() => changed.resources === 2);
+    expect((await client.readResource({ uri })).contents[0]).toMatchObject({
+      text: expect.stringContaining("Summarize evidence"),
+    });
+    writeCache([prompt], [{ ...workflow, steps: [{ ...step, promptId: "unavailable" }] }]);
+    await waitFor(() => changed.resources === 3);
+    expect((await client.listResources()).resources.map((r) => r.uri)).toEqual(["prompt://live-base"]);
+    await expect(client.readResource({ uri })).rejects.toThrow("Workflow contains unavailable prompts: unavailable");
+    expect(changed.prompts).toBe(0);
   });
 
   it("publishes complete cache replacements, including an empty catalog, without duplicate notifications", async () => {

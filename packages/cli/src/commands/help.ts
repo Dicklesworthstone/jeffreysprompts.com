@@ -91,6 +91,7 @@ function getHelpData() {
         { name: "dedupe scan", description: "Scan for duplicate prompts (Pro)", options: ["--min-score", "--limit", "--json"] },
       ],
       utilities: [
+        { name: "serve", description: "Serve prompt templates and ordered workflow resources over MCP", options: ["--config"] },
         { name: "open <id>", description: "Open prompt in browser", options: [] },
         { name: "doctor", description: "Check environment for issues", options: ["--json"] },
         { name: "about", description: "About this tool", options: ["--json"] },
@@ -216,6 +217,7 @@ JeffreysPrompts CLI v${version}
   // Utilities
   sections.push(chalk.yellow("  Utilities"));
   sections.push(formatCommand("open <id>", "Open prompt in browser"));
+  sections.push(formatCommand("serve [--config]", "Start the MCP server or print client configuration"));
   sections.push(formatCommand("doctor", "Check environment for issues"));
   sections.push(formatCommand("about", "About this tool"));
   sections.push(formatCommand("completion", "Generate shell completion script"));
@@ -264,7 +266,7 @@ JeffreysPrompts CLI v${version}
   // Agent tips
   sections.push(chalk.bold.white("AGENT INTEGRATION\n"));
   sections.push(chalk.dim("  jfp is designed for AI agent use. Key features:"));
-  sections.push(chalk.dim("  • All commands support --json for structured output"));
+  sections.push(chalk.dim("  • Read workflow://new-feature in an MCP client for the ordered prompts and handoff notes"));
   sections.push(chalk.dim("  • Auto-JSON when stdout is not a TTY (piping)"));
   sections.push(chalk.dim("  • Consistent error payloads: { error: \"type\" }"));
   sections.push(chalk.dim("  • Use 'jfp suggest <task>' to find relevant prompts"));
