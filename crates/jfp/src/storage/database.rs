@@ -47,6 +47,7 @@ pub struct PromptImpact {
 /// Database wrapper with connection management
 pub struct Database {
     conn: Connection,
+    local_workflows: Vec<Workflow>,
 }
 
 /// Get the default database path
@@ -66,14 +67,18 @@ impl Database {
     /// Open the catalog used by discovery, rendering and export commands.
     /// Recovery and refresh open the underlying store without seeding it.
     pub fn open_catalog() -> Result<Self> {
-        let installed = Self::open_installed_catalog()?;
-        let locals = crate::registry::local::read_prompts(false)?;
-        if locals.is_empty() {
+        let mut installed = Self::open_installed_catalog()?;
+        let locals = crate::registry::local::read_catalog(false)?;
+        if locals.prompts.is_empty() {
+            installed.local_workflows = locals.workflows;
             return Ok(installed);
         }
         // Overlay only this reader's snapshot. Refresh, restore and JSONL
         // backup keep using the installed rows, including any saved overrides.
-        let mut view = Self { conn: Connection::open_in_memory()? };
+        let mut view = Self {
+            conn: Connection::open_in_memory()?,
+            local_workflows: locals.workflows,
+        };
         let page_size: u32 = installed.conn.pragma_query_value(None, "page_size", |row| row.get(0))?;
         view.conn.pragma_update(None, "page_size", page_size)?;
         view.conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -82,7 +87,7 @@ impl Database {
             let backup = Backup::new(&installed.conn, &mut view.conn)?;
             ensure!(matches!(backup.step(-1)?, StepResult::Done), "Installed catalog is busy; retry");
         }
-        view.bulk_upsert_prompts(&locals)?;
+        view.bulk_upsert_prompts(&locals.prompts)?;
         Ok(view)
     }
 
@@ -161,6 +166,7 @@ impl Database {
 
         let db = Self {
             conn,
+            local_workflows: Vec::new(),
         };
 
         // Initialize schema if needed
@@ -176,6 +182,7 @@ impl Database {
 
         let db = Self {
             conn,
+            local_workflows: Vec::new(),
         };
 
         db.init_schema()?;
@@ -503,7 +510,7 @@ impl Database {
         let bundles = self.catalog_bundle_definitions()?.into_iter()
             .filter(|bundle| bundle.prompt_ids.iter().any(|member| member == id))
             .map(|b| CatalogItem { id: b.id, title: b.title }).collect();
-        let workflows = Self::read_workflows(&tx)?.into_iter()
+        let workflows = self.read_workflows(&tx)?.into_iter()
             .filter(|workflow| workflow.steps.iter().any(|step| step.prompt_id == id))
             .map(|w| CatalogItem { id: w.id, title: w.title }).collect();
         tx.commit()?;
@@ -527,7 +534,7 @@ impl Database {
         let snapshot = DependencyCatalog {
             titles: self.prompt_titles()?,
             bundles: self.catalog_bundle_definitions()?,
-            workflows: Self::read_workflows(&tx)?,
+            workflows: self.read_workflows(&tx)?,
             categories,
             tags,
         };
@@ -582,7 +589,15 @@ impl Database {
         Self::set_meta_in(conn, "registry_workflow_version", version)
     }
 
-    fn read_workflows(conn: &Connection) -> Result<Vec<Workflow>> {
+    fn read_workflows(&self, conn: &Connection) -> Result<Vec<Workflow>> {
+        let installed = Self::read_installed_workflows(conn)?;
+        if self.local_workflows.is_empty() {
+            return Ok(installed);
+        }
+        Ok(crate::registry::local::merge_workflows(installed, &self.local_workflows))
+    }
+
+    fn read_installed_workflows(conn: &Connection) -> Result<Vec<Workflow>> {
         // Older binaries can write a new remote snapshot without writing its
         // workflows. Such a snapshot must fetch its definitions unconditionally.
         let stored: Option<String> = conn.query_row(
@@ -614,7 +629,7 @@ impl Database {
     /// Used by MCP to publish definitions and prompt bodies from the same read transaction.
     pub fn snapshot_catalog(&self) -> Result<(Vec<Prompt>, Vec<Workflow>)> {
         let tx = self.conn.unchecked_transaction()?;
-        let workflows = Self::read_workflows(&tx)?;
+        let workflows = self.read_workflows(&tx)?;
         let prompts = self.list_prompts()?;
         tx.commit()?;
         Ok((prompts, workflows))
@@ -622,7 +637,7 @@ impl Database {
 
     pub fn workflow_summaries(&self) -> Result<(Vec<Workflow>, HashMap<String, String>)> {
         let tx = self.conn.unchecked_transaction()?;
-        let workflows = Self::read_workflows(&tx)?;
+        let workflows = self.read_workflows(&tx)?;
         let titles = self.prompt_titles()?;
         tx.commit()?;
         Ok((workflows, titles))
@@ -631,14 +646,14 @@ impl Database {
     /// Read a portable definition without fetching the prompt bodies it references.
     pub fn workflow_definition(&self, id: &str) -> Result<Option<Workflow>> {
         let tx = self.conn.unchecked_transaction()?;
-        let workflow = Self::read_workflows(&tx)?.into_iter().find(|item| item.id == id);
+        let workflow = self.read_workflows(&tx)?.into_iter().find(|item| item.id == id);
         tx.commit()?;
         Ok(workflow)
     }
 
     pub fn workflow_details(&self, id: &str) -> Result<Option<(Workflow, HashMap<String, Prompt>)>> {
         let tx = self.conn.unchecked_transaction()?;
-        let workflow = Self::read_workflows(&tx)?.into_iter().find(|w| w.id == id);
+        let workflow = self.read_workflows(&tx)?.into_iter().find(|w| w.id == id);
         let Some(workflow) = workflow else { return Ok(None) };
         let mut prompts = HashMap::new();
         for step in &workflow.steps {
@@ -1446,7 +1461,7 @@ mod tests {
              INSERT INTO prompt_variables (prompt_id, name, default_value)
              VALUES ('legacy', 'NAME', 'Existing value');"
         )?;
-        let db = Database { conn };
+        let db = Database { conn, local_workflows: Vec::new() };
         db.init_schema()?;
         let variables = db.get_prompt_variables("legacy")?;
         assert_eq!(variables[0].default.as_deref(), Some("Existing value"));

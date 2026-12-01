@@ -51,10 +51,11 @@ impl Catalog {
         let (mut prompts, mut workflows) = db.snapshot_catalog()?;
         // MCP already maintains its own in-memory search index. Merge the
         // current scratchpad directly into this snapshot on startup and reload.
-        let locals = crate::registry::local::read_prompts(strict)?;
-        if !locals.is_empty() {
+        let locals = crate::registry::local::read_catalog(strict)?;
+        workflows = crate::registry::local::merge_workflows(workflows, &locals.workflows);
+        if !locals.prompts.is_empty() {
             let mut merged = BTreeMap::new();
-            for prompt in prompts.into_iter().chain(locals) {
+            for prompt in prompts.into_iter().chain(locals.prompts) {
                 merged.insert(prompt.id.clone(), prompt);
             }
             prompts = merged.into_values().collect();

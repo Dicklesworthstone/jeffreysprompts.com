@@ -17,6 +17,9 @@ fn command(root: &Path, args: &[&str]) -> Command {
     command
         .args(args)
         .env("JFP_HOME", root.join("home"))
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("JFP_REGISTRY_URL")
+        .env_remove("JFP_CACHE_TTL")
         .current_dir(root);
     command
 }
@@ -653,5 +656,54 @@ fn scratchpad_edits_and_removals_rebuild_the_live_search_index() {
     fs::remove_file(file).unwrap();
     let response = session.result("resources/read", json!({"uri":"prompt://template"}));
     assert!(response["contents"][0]["text"].as_str().unwrap().contains("Review {{NAME}}"));
+    session.close();
+}
+
+#[test]
+fn editable_workflow_files_update_mcp_resources_without_restarting() {
+    let root = fixture();
+    let mut session = Session::start(root.path());
+    let local = root.path().join("home/.config/jfp/local");
+    fs::create_dir_all(&local).unwrap();
+    let file = local.join("review.workflow.json");
+    let mut workflow = json!({
+        "id":"local-review", "title":"Local review", "description":"Repeated review",
+        "whenToUse":["Before release"],
+        "steps":[
+            {"id":"first","promptId":"template","note":"Gather evidence"},
+            {"id":"second","promptId":"template","note":"Recheck evidence"}
+        ]
+    });
+    fs::write(&file, workflow.to_string()).unwrap();
+    let listed = session.result("resources/list", json!({}));
+    assert!(listed["resources"].as_array().unwrap().iter()
+        .any(|resource| resource["uri"] == "workflow://local-review"));
+    let result = session.result("resources/read", json!({"uri":"workflow://local-review"}));
+    let text = result["contents"][0]["text"].as_str().unwrap();
+    assert_eq!(text.matches("Review {{NAME}}").count(), 2);
+    assert!(text.contains("Gather evidence") && text.contains("Recheck evidence"));
+
+    fs::write(&file, "{").unwrap();
+    let failed = session.request("resources/read", json!({"uri":"workflow://local-review"}));
+    assert_eq!(failed["error"]["code"], -32603);
+    workflow["steps"][1]["note"] = json!("Confirm all findings");
+    fs::write(&file, workflow.to_string()).unwrap();
+    let result = session.result("resources/read", json!({"uri":"workflow://local-review"}));
+    assert!(result["contents"][0]["text"].as_str().unwrap().contains("Confirm all findings"));
+
+    workflow["steps"][0]["promptId"] = json!("unavailable-local");
+    fs::write(&file, workflow.to_string()).unwrap();
+    let listed = session.result("resources/list", json!({}));
+    assert!(!listed["resources"].as_array().unwrap().iter()
+        .any(|resource| resource["uri"] == "workflow://local-review"));
+    fs::write(local.join("unavailable-local.md"),
+        "New local instructions make the whole workflow available.").unwrap();
+    let listed = session.result("resources/list", json!({}));
+    assert!(listed["resources"].as_array().unwrap().iter()
+        .any(|resource| resource["uri"] == "workflow://local-review"));
+    fs::remove_file(file).unwrap();
+    let listed = session.result("resources/list", json!({}));
+    assert!(!listed["resources"].as_array().unwrap().iter()
+        .any(|resource| resource["uri"] == "workflow://local-review"));
     session.close();
 }

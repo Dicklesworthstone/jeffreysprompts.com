@@ -1,4 +1,4 @@
-//! Personal prompt files are an overlay. Nothing in this loader writes to the scratchpad.
+//! Personal prompt and workflow files overlay the active catalog.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -9,30 +9,40 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
 
 use crate::config;
-use crate::types::Prompt;
+use crate::types::{Prompt, Workflow, MAX_WORKFLOW_FILE_BYTES};
+
+#[derive(Default)]
+pub struct LocalCatalog {
+    pub prompts: Vec<Prompt>,
+    pub workflows: Vec<Workflow>,
+}
 
 /// In filename order, the last valid definition of an ID wins. An invalid
 /// record never hides a valid sibling in the same JSON array.
-pub fn read_prompts(strict: bool) -> Result<Vec<Prompt>> {
+pub fn read_catalog(strict: bool) -> Result<LocalCatalog> {
     let settings = config::load()?.local_prompts;
     if !settings.enabled {
-        return Ok(Vec::new());
+        return Ok(LocalCatalog::default());
     }
     let mut paths = Vec::new();
     let dir = match fs::read_dir(&settings.dir) {
         Ok(dir) => dir,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(LocalCatalog::default()),
         Err(error) => {
-            if strict { return Err(error).with_context(|| format!("Cannot read local prompt directory {}", settings.dir.display())); }
+            if strict {
+                return Err(error).with_context(|| format!("Cannot read local prompt directory {}", settings.dir.display()));
+            }
             eprintln!("Cannot read local prompt directory {}: {error}", settings.dir.display());
-            return Ok(Vec::new());
+            return Ok(LocalCatalog::default());
         }
     };
     for entry in dir {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                if strict { return Err(error).context("Cannot inspect local prompt directory entry"); }
+                if strict {
+                    return Err(error).context("Cannot inspect local prompt directory entry");
+                }
                 eprintln!("Cannot inspect local prompt directory entry: {error}");
                 continue;
             }
@@ -41,41 +51,88 @@ pub fn read_prompts(strict: bool) -> Result<Vec<Prompt>> {
             Ok(kind) if kind.is_file() => {}
             Ok(_) => continue,
             Err(error) if strict => return Err(error).context("Cannot inspect local prompt file"),
-            Err(error) => { eprintln!("Cannot inspect local prompt file: {error}"); continue; }
+            Err(error) => {
+                eprintln!("Cannot inspect local prompt file: {error}");
+                continue;
+            }
         }
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if (name.ends_with(".md") || name.ends_with(".json")) && !name.ends_with(".workflow.json") {
+        if name.ends_with(".md") || name.ends_with(".json") {
             paths.push(entry.path());
         }
     }
     paths.sort();
     let mut prompts = BTreeMap::new();
+    let mut workflows = BTreeMap::new();
     for path in paths {
         let report = |error: anyhow::Error| -> Result<()> {
-            let error = error.context(format!("Invalid local prompt in {}", path.display()));
-            if strict { return Err(error); }
+            let error = error.context(format!("Invalid local catalog file {}", path.display()));
+            if strict {
+                return Err(error);
+            }
             eprintln!("{error:#}");
             Ok(())
         };
+        let (record, bytes) = match read_file(&path) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                report(error)?;
+                continue;
+            }
+        };
+        let workflow_file = path.file_name().is_some_and(|name| {
+            name.to_string_lossy().to_ascii_lowercase().ends_with(".workflow.json")
+        });
+        // Existing prompt objects and arrays remain prompts even when a user
+        // previously chose a filename ending in .workflow.json.
+        if workflow_file && !record.is_array() && record.get("content").is_none() {
+            match parse_workflow(record, bytes) {
+                Ok(workflow) => {
+                    workflows.insert(workflow.id.clone(), workflow);
+                }
+                Err(error) => report(error)?,
+            }
+            continue;
+        }
         let mut add = |record| -> Result<()> {
             match parse_prompt(record) {
-                Ok(prompt) => { prompts.insert(prompt.id.clone(), prompt); Ok(()) }
+                Ok(prompt) => {
+                    prompts.insert(prompt.id.clone(), prompt);
+                    Ok(())
+                }
                 Err(error) => report(error),
             }
         };
-        match read_file(&path) {
-            Ok(Value::Array(records)) => records.into_iter().try_for_each(add)?,
-            Ok(record) => add(record)?,
-            Err(error) => report(error)?,
+        match record {
+            Value::Array(records) => records.into_iter().try_for_each(add)?,
+            record => add(record)?,
         }
     }
-    Ok(prompts.into_values().collect())
+    Ok(LocalCatalog {
+        prompts: prompts.into_values().collect(),
+        workflows: workflows.into_values().collect(),
+    })
 }
 
-fn read_file(path: &Path) -> Result<Value> {
+pub fn merge_workflows(installed: Vec<Workflow>, local: &[Workflow]) -> Vec<Workflow> {
+    let merged: BTreeMap<_, _> = installed.into_iter().chain(local.iter().cloned())
+        .map(|workflow| (workflow.id.clone(), workflow))
+        .collect();
+    merged.into_values().collect()
+}
+
+fn parse_workflow(record: Value, bytes: usize) -> Result<Workflow> {
+    ensure!(bytes <= MAX_WORKFLOW_FILE_BYTES, "Workflow JSON must be 256 KiB or smaller");
+    let mut workflow: Workflow = serde_json::from_value(record)?;
+    workflow.validate_file()?;
+    Ok(workflow)
+}
+
+fn read_file(path: &Path) -> Result<(Value, usize)> {
     let source = fs::read_to_string(path)?;
+    let bytes = source.len();
     if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")) {
-        return Ok(serde_json::from_str(&source)?);
+        return Ok((serde_json::from_str(&source)?, bytes));
     }
     let source = source.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     let (mut fields, body) = markdown_parts(&source)?;
@@ -91,7 +148,7 @@ fn read_file(path: &Path) -> Result<Value> {
     fields.entry("tags").or_insert_with(|| json!(["local"]));
     fields.entry("version").or_insert_with(|| json!("1.0.0"));
     fields.insert("content".into(), json!(body));
-    Ok(Value::Object(fields))
+    Ok((Value::Object(fields), bytes))
 }
 
 fn markdown_parts(source: &str) -> Result<(Map<String, Value>, &str)> {
