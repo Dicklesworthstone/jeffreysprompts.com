@@ -2,11 +2,19 @@ import { select, search, Separator } from "@inquirer/prompts";
 import { type Prompt } from "@jeffreysprompts/core/prompts";
 import { searchPrompts, buildScorerIndex } from "@jeffreysprompts/core/search";
 import { generatePromptMarkdown } from "@jeffreysprompts/core/export";
+import {
+  extractVariables,
+  formatVariableName,
+  getDynamicDefaults,
+  renderPrompt,
+  validatePromptVariables,
+} from "@jeffreysprompts/core/template";
 import chalk from "chalk";
 import boxen from "boxen";
 import { atomicWriteFileSync } from "../lib/utils";
 import { loadRegistry } from "../lib/registry-loader";
 import { copyToClipboard } from "../lib/clipboard";
+import { promptForVariable, resolveCliTemplate } from "../lib/variables";
 
 interface InteractiveOptions {
   // No options yet, placeholder for future
@@ -38,41 +46,108 @@ async function exportToMd(prompt: Prompt): Promise<void> {
   console.log(chalk.green(`✓ Exported to ${chalk.bold(filename)}`));
 }
 
-async function promptAction(prompt: Prompt): Promise<"back" | "exit"> {
+function wasCancelled(error: unknown): boolean {
+  return error instanceof Error && (
+    error.name === "ExitPromptError" || error.message.includes("User force closed")
+  );
+}
+
+async function preparePrompt(
+  prompt: Prompt,
+  inputs: Record<string, string>,
+  editAll: boolean
+): Promise<Prompt | null> {
+  let toFill = prompt.variables ?? [];
+  if (!editAll) {
+    const template = resolveCliTemplate(prompt, inputs);
+    const validation = validatePromptVariables(template.prompt, template.variables);
+    const invalid = new Set(validation.invalid.map((issue) => issue.name));
+    toFill = toFill.filter((variable) =>
+      validation.missing.includes(variable.name)
+      || invalid.has(variable.name)
+      || (!Object.hasOwn(inputs, variable.name) && (
+        template.variables[variable.name] === undefined || template.variables[variable.name] === ""
+      ))
+    );
+  }
+
+  const dynamicDefaults = getDynamicDefaults(process.cwd());
+  for (const variable of toFill) {
+    const dynamicDefault = Object.hasOwn(dynamicDefaults, variable.name)
+      ? dynamicDefaults[variable.name] : undefined;
+    const currentValue = inputs[variable.name] ?? variable.default ?? dynamicDefault;
+    inputs[variable.name] = await promptForVariable(variable, currentValue, { readFileContents: false });
+  }
+
+  const template = resolveCliTemplate(prompt, inputs);
+  const { missing, invalid } = validatePromptVariables(template.prompt, template.variables);
+  if (missing.length || invalid.length) {
+    const messages = [
+      ...(missing.length ? ["Enter a value for " + missing.join(", ") + "."] : []),
+      ...invalid.map((issue) => issue.message),
+    ];
+    console.error(chalk.red(messages.join("\n")));
+    return null;
+  }
+  return { ...prompt, content: renderPrompt(template.prompt, template.variables) };
+}
+
+async function promptAction(source: Prompt): Promise<"back" | "exit"> {
+  const defined = source.variables ?? [];
+  const definedNames = new Set(defined.map((variable) => variable.name));
+  const inferred = extractVariables(source.content)
+    .filter((name) => !definedNames.has(name))
+    .map((name) => ({ name, label: formatVariableName(name), type: "text" as const }));
+  const prompt: Prompt = { ...source, variables: [...defined, ...inferred] };
+
+  // Keep editable values for this selection. File variables remain paths until
+  // each action compiles the prompt through the shared bounded file reader.
+  const inputs: Record<string, string> = Object.create(null);
+
   while (true) {
     const action = await select({
-      message: `${chalk.cyan(prompt.title)} - Choose an action:`,
+      message: chalk.cyan(prompt.title) + " - Choose an action:",
       choices: [
         { name: "📋 Copy to clipboard", value: "copy" },
         { name: "👁️  View full prompt", value: "view" },
         { name: "📄 Export as markdown", value: "export-md" },
+        ...(prompt.variables?.length
+          ? [{ name: "⚙ Customize variables", value: "customize" }]
+          : []),
         new Separator(),
         { name: "← Back to search", value: "back" },
         { name: "✕ Exit", value: "exit" },
       ],
     });
 
-    switch (action) {
-      case "copy": {
-        const copied = await copyToClipboard(prompt.content);
-        if (copied) {
-          console.log(chalk.green("✓ Copied to clipboard"));
-        } else {
-          console.log(chalk.yellow("Could not copy to clipboard. Content:"));
-          console.log(prompt.content);
+    if (action === "back" || action === "exit") return action;
+
+    try {
+      const prepared = await preparePrompt(prompt, inputs, action === "customize");
+      if (!prepared) continue;
+
+      switch (action) {
+        case "copy": {
+          const copied = await copyToClipboard(prepared.content);
+          if (copied) {
+            console.log(chalk.green("✓ Copied to clipboard"));
+          } else {
+            console.log(chalk.yellow("Could not copy to clipboard. Content:"));
+            console.log(prepared.content);
+          }
+          break;
         }
-        break;
+        case "view":
+        case "customize":
+          displayPrompt(prepared);
+          break;
+        case "export-md":
+          await exportToMd(prepared);
+          break;
       }
-      case "view":
-        displayPrompt(prompt);
-        break;
-      case "export-md":
-        await exportToMd(prompt);
-        break;
-      case "back":
-        return "back";
-      case "exit":
-        return "exit";
+    } catch (error) {
+      if (wasCancelled(error)) throw error;
+      console.error(chalk.red(error instanceof Error ? error.message : String(error)));
     }
   }
 }
@@ -132,7 +207,7 @@ export async function interactiveCommand(_options: InteractiveOptions): Promise<
       // "back" continues the loop to search again
     } catch (err) {
       // Handle Ctrl+C or other interrupts
-      if ((err as Error).message?.includes("User force closed")) {
+      if (wasCancelled(err)) {
         console.log(chalk.dim("\n\nGoodbye! 👋\n"));
         break;
       }

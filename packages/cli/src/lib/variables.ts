@@ -35,27 +35,31 @@ const TEMPLATE_OPTIONS = new Set(["context", "stdin", "fill", "json", "help", "v
 /**
  * Resolve explicit variables and authored defaults before processing file values.
  * Dynamic defaults are a fallback; they must not replace a prompt's own default.
+ * Interactive editors supply raw value maps, preserving file paths until use.
  */
 export function resolveCliTemplate(
   prompt: Prompt,
-  args = process.argv,
+  args: string[] | Record<string, string> = process.argv,
   cwd = process.cwd()
 ): { prompt: Prompt; variables: Record<string, string> } {
   const values: Record<string, string> = Object.assign(Object.create(null), getDynamicDefaults(cwd));
   for (const variable of prompt.variables ?? []) {
     if (variable.default !== undefined) values[variable.name] = variable.default;
   }
-  for (const [name, value] of Object.entries(parseVariables(args))) {
-    if (TEMPLATE_OPTIONS.has(name)) continue;
+  const fromArgv = Array.isArray(args);
+  const provided = fromArgv ? parseVariables(args) : args;
+  for (const [name, value] of Object.entries(provided)) {
+    if (fromArgv && TEMPLATE_OPTIONS.has(name)) continue;
     const definition = prompt.variables?.find((variable) => variable.name === name);
-    if (value !== "" || definition?.default === undefined) values[name] = value;
+    if (!fromArgv || value !== "" || definition?.default === undefined) values[name] = value;
   }
-  const variables = Object.fromEntries(
-    Object.entries(values).map(([name, value]) => [
-      name,
-      processVariableValue(value, prompt.variables?.find((variable) => variable.name === name)),
-    ])
-  );
+  const variables: Record<string, string> = Object.create(null);
+  for (const [name, value] of Object.entries(values)) {
+    variables[name] = processVariableValue(
+      value,
+      prompt.variables?.find((variable) => variable.name === name)
+    );
+  }
   return {
     // Defaults have already been resolved and file defaults have become content.
     // Removing them prevents empty files from reverting to their path strings.
@@ -116,7 +120,8 @@ export function readFileVariable(path: string, varName: string): string {
  */
 export async function promptForVariable(
   variable: PromptVariable,
-  currentValue?: string
+  currentValue?: string,
+  options: { readFileContents?: boolean } = {}
 ): Promise<string> {
   const defaultVal = currentValue ?? variable.default;
 
@@ -152,7 +157,9 @@ export async function promptForVariable(
         },
       });
       if (!filePath.trim()) return "";
-      return readFileVariable(filePath, variable.name);
+      // Interactive editors keep the chosen path so later actions can re-read
+      // the file and never confuse its contents with a filename.
+      return options.readFileContents === false ? filePath : readFileVariable(filePath, variable.name);
 
     case "path":
       return input({
