@@ -1,6 +1,7 @@
 import { MAX_WORKFLOW_FILE_BYTES, serializeWorkflowDefinition } from "@jeffreysprompts/core/prompts";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
+import type { WorkflowInputs } from "@jeffreysprompts/core/template";
 import { compileExport, workflowDefinitionSchema, type ExportDocument } from "./export-request";
 
 export type WorkflowExportFormat = "md" | "skill" | "json";
@@ -38,9 +39,10 @@ function definitionDocument(workflow: Workflow): ExportDocument {
 export async function downloadWorkflow(
   workflow: Workflow,
   format: WorkflowExportFormat,
-  promptsMap?: ReadonlyMap<string, Prompt>
+  promptsMap?: ReadonlyMap<string, Prompt>,
+  inputs?: WorkflowInputs
 ): Promise<void> {
-  const exported = format === "json" ? definitionDocument(workflow) : await compileExport({ workflow, format }, promptsMap);
+  const exported = format === "json" ? definitionDocument(workflow) : await compileExport({ workflow, format, inputs }, promptsMap);
   const blob = new Blob([exported.content], { type: exported.contentType });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");

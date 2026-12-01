@@ -47,8 +47,7 @@ import { trackHistoryView } from "@/lib/history/client";
 import type { RatingSummary, RatingValue } from "@/lib/ratings/rating-store";
 import {
   renderPrompt,
-  extractVariables,
-  formatVariableName,
+  getPromptVariables,
   getVariablePlaceholder,
   validatePromptVariables,
 } from "@jeffreysprompts/core/template";
@@ -56,7 +55,7 @@ import { copyToClipboard, copyTextPromiseToClipboard } from "@/lib/clipboard";
 import { exportPrompt, type PromptExportFormat } from "@/lib/prompt-export";
 import { validatePromptDraftSize } from "@/lib/export-request";
 import { localizeHref } from "@/i18n/config";
-import type { Prompt, PromptVariable } from "@jeffreysprompts/core/prompts/types";
+import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 
 interface PromptContentProps {
   prompt?: Prompt;
@@ -137,22 +136,7 @@ function PromptDetails({ prompt }: { prompt: Prompt }) {
     {}
   );
 
-  // Extract variables from content and merge with defined variables
-  const promptVariables = useMemo(() => {
-    const defined = prompt.variables ?? [];
-    const extractedNames = extractVariables(prompt.content);
-    const definedNames = new Set(defined.map((v) => v.name));
-
-    const undefinedVars: PromptVariable[] = extractedNames
-      .filter((name) => !definedNames.has(name))
-      .map((name) => ({
-        name,
-        label: formatVariableName(name),
-        type: "text" as const,
-      }));
-
-    return [...defined, ...undefinedVars];
-  }, [prompt]);
+  const promptVariables = useMemo(() => getPromptVariables(prompt), [prompt]);
 
   // Render the prompt with current variable values
   const renderedContent = useMemo(() => {
@@ -520,7 +504,7 @@ function PromptDetails({ prompt }: { prompt: Prompt }) {
                   <PromptTextInput
                     id={variable.name}
                     label={variable.label}
-                    value={variableValues[variable.name] ?? variable.default ?? ""}
+                    value={Object.hasOwn(variableValues, variable.name) ? variableValues[variable.name] : variable.default ?? ""}
                     onChange={(value) => updateVariable(variable.name, value)}
                     onReadStateChange={handleFileReadState}
                     placeholder="Paste file contents or load a text file..."
@@ -530,7 +514,7 @@ function PromptDetails({ prompt }: { prompt: Prompt }) {
                 ) : variable.type === "multiline" ? (
                   <Textarea
                     id={variable.name}
-                    value={variableValues[variable.name] ?? variable.default ?? ""}
+                    value={Object.hasOwn(variableValues, variable.name) ? variableValues[variable.name] : variable.default ?? ""}
                     onChange={(e) =>
                       updateVariable(variable.name, e.target.value)
                     }
@@ -539,7 +523,7 @@ function PromptDetails({ prompt }: { prompt: Prompt }) {
                   />
                 ) : variable.type === "select" && variable.options?.length ? (
                   <Select
-                    value={variableValues[variable.name] ?? variable.default ?? ""}
+                    value={Object.hasOwn(variableValues, variable.name) ? variableValues[variable.name] : variable.default ?? ""}
                     onValueChange={(value) => updateVariable(variable.name, value)}
                   >
                     <SelectTrigger id={variable.name}>
@@ -555,7 +539,7 @@ function PromptDetails({ prompt }: { prompt: Prompt }) {
                   <Input
                     id={variable.name}
                     type="text"
-                    value={variableValues[variable.name] ?? variable.default ?? ""}
+                    value={Object.hasOwn(variableValues, variable.name) ? variableValues[variable.name] : variable.default ?? ""}
                     onChange={(e) =>
                       updateVariable(variable.name, e.target.value)
                     }

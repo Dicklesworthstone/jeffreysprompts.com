@@ -57,12 +57,11 @@ import { exportPrompt, type PromptExportFormat } from "@/lib/prompt-export";
 import { validatePromptDraftSize } from "@/lib/export-request";
 import {
   renderPrompt,
-  extractVariables,
-  formatVariableName,
+  getPromptVariables,
   getVariablePlaceholder,
   validatePromptVariables,
 } from "@jeffreysprompts/core/template";
-import type { Prompt, PromptVariable } from "@jeffreysprompts/core/prompts/types";
+import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { RatingButton, RatingDisplay } from "@/components/ratings";
 import { ReviewList } from "@/components/reviews";
 import { CostBadge } from "@/components/CostBadge";
@@ -115,28 +114,7 @@ export function PromptDetailModal({
     {}
   );
 
-  // Extract variables from content and merge with defined variables
-  const promptVariables = useMemo(() => {
-    if (!prompt) return [];
-
-    // Get variables defined in the prompt
-    const defined = prompt.variables ?? [];
-
-    // Extract any additional variables from content that aren't defined
-    const extractedNames = extractVariables(prompt.content);
-    const definedNames = new Set(defined.map((v) => v.name));
-
-    // Create entries for undefined variables found in content
-    const undefinedVars: PromptVariable[] = extractedNames
-      .filter((name) => !definedNames.has(name))
-      .map((name) => ({
-        name,
-        label: formatVariableName(name),
-        type: "text" as const,
-      }));
-
-    return [...defined, ...undefinedVars];
-  }, [prompt]);
+  const promptVariables = useMemo(() => prompt ? getPromptVariables(prompt) : [], [prompt]);
 
   // Render prompt with current variable values and context
   const renderedContent = useMemo(() => {
@@ -359,7 +337,7 @@ export function PromptDetailModal({
                   <PromptTextInput
                     id={`var-${variable.name}`}
                     label={variable.label}
-                    value={variableValues[variable.name] ?? variable.default ?? ""}
+                    value={Object.hasOwn(variableValues, variable.name) ? variableValues[variable.name] : variable.default ?? ""}
                     onChange={(value) => updateVariable(variable.name, value)}
                     onReadStateChange={handleFileReadState}
                     placeholder="Paste file contents or load a text file..."
@@ -369,14 +347,14 @@ export function PromptDetailModal({
                 ) : variable.type === "multiline" ? (
                   <Textarea
                     id={`var-${variable.name}`}
-                    value={variableValues[variable.name] ?? variable.default ?? ""}
+                    value={Object.hasOwn(variableValues, variable.name) ? variableValues[variable.name] : variable.default ?? ""}
                     onChange={(e) => updateVariable(variable.name, e.target.value)}
                     placeholder={variable.default ?? getVariablePlaceholder(variable.name, variable.type)}
                     className="h-24 bg-white dark:bg-neutral-950/50 border-neutral-200 dark:border-neutral-800 focus:ring-indigo-500/30"
                   />
                 ) : variable.type === "select" && variable.options?.length ? (
                   <Select
-                    value={variableValues[variable.name] ?? variable.default ?? ""}
+                    value={Object.hasOwn(variableValues, variable.name) ? variableValues[variable.name] : variable.default ?? ""}
                     onValueChange={(value) => updateVariable(variable.name, value)}
                   >
                     <SelectTrigger id={`var-${variable.name}`} className="bg-white dark:bg-neutral-950/50 border-neutral-200 dark:border-neutral-800 h-11">
@@ -393,7 +371,7 @@ export function PromptDetailModal({
                 ) : (
                   <Input
                     id={`var-${variable.name}`}
-                    value={variableValues[variable.name] ?? variable.default ?? ""}
+                    value={Object.hasOwn(variableValues, variable.name) ? variableValues[variable.name] : variable.default ?? ""}
                     onChange={(e) => updateVariable(variable.name, e.target.value)}
                     placeholder={variable.default ?? getVariablePlaceholder(variable.name, variable.type)}
                     className="h-11 bg-white dark:bg-neutral-950/50 border-neutral-200 dark:border-neutral-800 focus:ring-indigo-500/30"

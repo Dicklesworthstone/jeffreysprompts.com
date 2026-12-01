@@ -4,7 +4,8 @@ import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { generatePromptMarkdown, generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
 import { generateInstallOneLiner, generateSkillMd, generateWorkflowSkillMd } from "@jeffreysprompts/core/export/skill-document";
-import { renderPrompt, validatePromptVariables } from "@jeffreysprompts/core/template";
+import { compileWorkflow, parseWorkflowInputs, WorkflowInputError, renderPrompt, validatePromptVariables, type WorkflowInputs } from "@jeffreysprompts/core/template";
+import type { Workflow, WorkflowStep } from "@jeffreysprompts/core/prompts/workflows";
 
 export const MAX_EXPORT_IDS = 200;
 export const MAX_EXPORT_BYTES = 256 * 1024;
@@ -23,6 +24,8 @@ const promptExportSchema = z.object({
 const workflowExportSchema = z.object({
   format: z.enum(["md", "skill"]),
   workflow: workflowDefinitionSchema,
+  // Preserve literal dictionary keys; the shared parser validates the complete shape.
+  inputs: z.unknown().optional(),
 }).strict();
 
 export { workflowDefinitionSchema };
@@ -66,6 +69,35 @@ export function validatePromptDraftSize(
   if (encoder.encode(JSON.stringify({ promptId, format, variables, context })).byteLength > MAX_EXPORT_BYTES) {
     throw new ExportError("payload_too_large", "The combined prompt inputs must be smaller than 256 KB.", 413);
   }
+}
+
+/** Validate prepared workflow values and the full browser/API request together. */
+export function validateWorkflowDraftSize(
+  workflow: Workflow,
+  inputs?: unknown,
+  format: "md" | "skill" = "md"
+): WorkflowInputs {
+  let parsed: WorkflowInputs;
+  try {
+    parsed = parseWorkflowInputs(inputs);
+  } catch (error) {
+    if (!(error instanceof WorkflowInputError)) throw error;
+    throw new ExportError(
+      error.code === "inputs_too_large" ? "payload_too_large" : "invalid_inputs",
+      error.message,
+      error.code === "inputs_too_large" ? 413 : 400
+    );
+  }
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(inputs === undefined ? { workflow, format } : { workflow, format, inputs: parsed });
+  } catch {
+    throw new ExportError("bad_request", "Provide a valid workflow definition and inputs.", 400);
+  }
+  if (new TextEncoder().encode(serialized).byteLength > MAX_EXPORT_BYTES) {
+    throw new ExportError("payload_too_large", "The workflow and its inputs must be smaller than 256 KB.", 413);
+  }
+  return parsed;
 }
 
 /** Use the same conservative filenames in browser and server downloads. */
@@ -136,17 +168,33 @@ export async function compileExport(
     };
   }
 
-  const { workflow, format } = parsed.data;
+  const { workflow, format, inputs } = parsed.data;
   const missing = [...new Set(workflow.steps.map((step) => step.promptId))]
     .filter((id) => !resolvePrompt(id));
   if (missing.length) {
     throw new ExportError("not_found", "Some workflow prompts are unavailable", 404, { missing });
   }
 
+  let resolveStep: (id: string, step: WorkflowStep) => Prompt | undefined = resolvePrompt;
+  if (inputs !== undefined) {
+    const values = validateWorkflowDraftSize(workflow, inputs, format);
+    const prepared = compileWorkflow(workflow, resolvePrompt, values);
+    if (!prepared.ok) {
+      throw new ExportError(
+        "invalid_workflow_inputs",
+        "Complete every workflow step before copying or exporting.",
+        400,
+        { issues: prepared.issues }
+      );
+    }
+    const byStep = new Map(prepared.steps.map((step) => [step.id, step.prompt]));
+    resolveStep = (_id, step) => byStep.get(step.id);
+  }
+
   return {
     content: format === "skill"
-      ? generateWorkflowSkillMd(workflow, resolvePrompt)
-      : generateWorkflowMarkdown(workflow, resolvePrompt),
+      ? generateWorkflowSkillMd(workflow, resolveStep)
+      : generateWorkflowMarkdown(workflow, resolveStep),
     filename: format === "skill" ? "SKILL.md" : `${workflow.id}.md`,
     contentType: "text/markdown; charset=utf-8",
   };

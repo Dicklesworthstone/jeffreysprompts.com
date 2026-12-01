@@ -5,6 +5,7 @@ import { useLocale } from "next-intl";
 import { useState } from "react";
 import { Download, FileText } from "lucide-react";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
+import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { useRegistry } from "@/contexts/registry-context";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
@@ -13,16 +14,14 @@ import { copyTextPromiseToClipboard } from "@/lib/clipboard";
 import { compileExport } from "@/lib/export-request";
 import { trackHistoryView } from "@/lib/history/client";
 import { downloadWorkflow, type WorkflowExportFormat } from "@/lib/workflow-export";
+import { WorkflowStepInputs, useWorkflowPreparation } from "@/components/workflow-step-inputs";
 
 export function WorkflowDetails({
   workflow: initialWorkflow,
   workflowId = initialWorkflow?.id ?? "",
   showOverview = false,
 }: { workflow?: Workflow; workflowId?: string; showOverview?: boolean }) {
-  const locale = useLocale();
   const { promptsMap, workflowsMap, source, initialized } = useRegistry();
-  const [exporting, setExporting] = useState(false);
-  const { success, error } = useToast();
   const workflow = source === "embedded"
     ? initialWorkflow ?? workflowsMap.get(workflowId)
     : workflowsMap.get(workflowId);
@@ -35,13 +34,24 @@ export function WorkflowDetails({
     );
   }
 
+  return <PreparedWorkflowDetails key={workflow.id} workflow={workflow} promptsMap={promptsMap} showOverview={showOverview} />;
+}
+
+function PreparedWorkflowDetails({
+  workflow, promptsMap, showOverview,
+}: { workflow: Workflow; promptsMap: ReadonlyMap<string, Prompt>; showOverview: boolean }) {
+  const locale = useLocale();
+  const [exporting, setExporting] = useState(false);
+  const { success, error } = useToast();
+  const preparation = useWorkflowPreparation(workflow, promptsMap);
   const hasUnavailableSteps = workflow.steps.some((step) => !promptsMap.has(step.promptId));
 
   const handleDownload = async (format: WorkflowExportFormat) => {
-    if (exporting) return;
+    if (exporting || (format !== "json" && !preparation.canExport)) return;
     setExporting(true);
     try {
-      await downloadWorkflow(workflow, format, promptsMap);
+      if (format === "json") await downloadWorkflow(workflow, format, promptsMap);
+      else await downloadWorkflow(workflow, format, promptsMap, preparation.inputs);
       const messages = { skill: "SKILL.md is ready to install", md: "Markdown is ready to use", json: "Editable JSON is ready" };
       success("Workflow downloaded", messages[format]);
     } catch (cause) {
@@ -52,11 +62,11 @@ export function WorkflowDetails({
   };
 
   const handleCopy = async () => {
-    if (exporting) return;
+    if (exporting || !preparation.canExport) return;
     setExporting(true);
     try {
       const result = await copyTextPromiseToClipboard(
-        compileExport({ workflow, format: "md" }, promptsMap).then((document) => document.content)
+        compileExport({ workflow, format: "md", inputs: preparation.inputs }, promptsMap).then((document) => document.content)
       );
       if (result.success) {
         success("Copied workflow", `${workflow.steps.length} steps copied`);
@@ -91,7 +101,7 @@ export function WorkflowDetails({
         </>
       )}
       <ol className="list-decimal space-y-4 ps-6">
-        {workflow.steps.map((step) => {
+        {workflow.steps.map((step, index) => {
           const prompt = promptsMap.get(step.promptId);
           return (
             <li key={step.id} className="ps-1">
@@ -101,10 +111,28 @@ export function WorkflowDetails({
                 </Link>
               ) : <span>{step.promptId} — Unavailable in this catalog</span>}
               <p className="mt-1 text-sm text-muted-foreground">{step.note}</p>
+              {prompt && (
+                <WorkflowStepInputs
+                  key={preparation.generation}
+                  prompt={prompt}
+                  stepNumber={index + 1}
+                  values={preparation.stepValues(step.id)}
+                  preview={preparation.compilation.steps.find((compiled) => compiled.id === step.id)?.prompt.content ?? prompt.content}
+                  messages={preparation.compilation.issues.filter((issue) => issue.stepId === step.id).map((issue) => issue.message)}
+                  onVariableChange={(name, value) => preparation.setVariable(step.id, name, value)}
+                  onContextChange={(value) => preparation.setContext(step.id, value)}
+                  onReadStateChange={preparation.onReadStateChange}
+                />
+              )}
             </li>
           );
         })}
       </ol>
+      {preparation.sizeError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{preparation.sizeError}</p>}
+      {!hasUnavailableSteps && !preparation.compilation.ok && (
+        <p role="status" className="text-sm text-amber-700 dark:text-amber-400">Complete the highlighted step inputs before copying or downloading the prepared workflow.</p>
+      )}
+      {preparation.readingFiles && <p role="status" className="text-sm text-muted-foreground">Reading step files… Copy and document downloads will be available when reading finishes.</p>}
       {hasUnavailableSteps && (
         <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
           Some steps are unavailable in this catalog. Download editable JSON to keep the workflow and update its prompt references.
@@ -115,19 +143,25 @@ export function WorkflowDetails({
           <Download className="w-4 h-4 mr-2" />
           Download editable JSON
         </Button>
-        <Button onClick={handleCopy} size="sm" disabled={exporting || hasUnavailableSteps}>
+        <Button onClick={handleCopy} size="sm" disabled={exporting || !preparation.canExport}>
           <FileText className="w-4 h-4 mr-2" />
           Copy as Markdown
         </Button>
-        <Button variant="outline" onClick={() => handleDownload("md")} size="sm" disabled={exporting || hasUnavailableSteps}>
+        <Button variant="outline" onClick={() => handleDownload("md")} size="sm" disabled={exporting || !preparation.canExport}>
           <Download className="w-4 h-4 mr-2" />
           Download Markdown
         </Button>
-        <Button variant="outline" onClick={() => handleDownload("skill")} size="sm" disabled={exporting || hasUnavailableSteps}>
+        <Button variant="outline" onClick={() => handleDownload("skill")} size="sm" disabled={exporting || !preparation.canExport}>
           <Download className="w-4 h-4 mr-2" />
           Download SKILL.md
         </Button>
       </div>
+      <p className="text-xs text-muted-foreground">
+        Filled values are used for copy and document downloads in this session. Editable JSON saves the reusable steps and notes.
+      </p>
+      {Object.keys(preparation.inputs.steps ?? {}).length > 0 && (
+        <Button type="button" variant="ghost" size="sm" onClick={preparation.reset} disabled={exporting}>Reset filled values</Button>
+      )}
     </div>
   );
 }

@@ -408,4 +408,20 @@ describe("PromptDetailModal", () => {
     );
     expect(screen.getByText("Customize Variables")).toBeInTheDocument();
   });
+  it("edits inferred prototype names as literal values without inherited defaults", async () => {
+    const prompt = {
+      ...basePrompt,
+      content: "Review {{constructor}} with {{toString}} and {{__proto__}}.",
+      variables: [],
+    };
+    render(<PromptDetailModal prompt={prompt} open onClose={vi.fn()} />);
+    for (const [name, value] of [["constructor", "literal constructor"], ["toString", "literal string"], ["__proto__", "literal prototype"]]) {
+      const field = document.getElementById("var-" + name)!;
+      expect(field).toHaveValue("");
+      fireEvent.change(field, { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Copy Final Prompt" }));
+    await waitFor(() => expect(mockCopyToClipboard).toHaveBeenCalledWith("Review literal constructor with literal string and literal prototype."));
+  });
+
 });

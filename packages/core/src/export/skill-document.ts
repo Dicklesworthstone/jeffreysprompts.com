@@ -5,7 +5,7 @@
  */
 
 import type { Prompt } from "../prompts/types";
-import { getWorkflowSourceUrl, type Workflow } from "../prompts/workflows";
+import { getWorkflowSourceUrl, type Workflow, type WorkflowStep } from "../prompts/workflows";
 import { getPrompt } from "../prompts/registry";
 import { escapeYamlValue, escapeYamlArrayItem } from "./yaml";
 
@@ -61,7 +61,7 @@ export function generateSkillMd(prompt: Prompt): string {
 /** Generate one installable SKILL.md containing every workflow step. */
 export function generateWorkflowSkillMd(
   workflow: Workflow,
-  resolvePrompt: (id: string) => Prompt | undefined = getPrompt
+  resolvePrompt: (id: string, step: WorkflowStep, index: number) => Prompt | undefined = getPrompt
 ): string {
   const sourceUrl = getWorkflowSourceUrl(workflow);
   const frontmatter = [
@@ -86,7 +86,7 @@ export function generateWorkflowSkillMd(
 
   content.push("## Steps", "");
   workflow.steps.forEach((step, index) => {
-    const prompt = resolvePrompt(step.promptId);
+    const prompt = resolvePrompt(step.promptId, step, index);
     content.push(`### Step ${index + 1}: ${prompt?.title ?? step.promptId}`, "");
     content.push(`**Prompt ID:** \`${step.promptId}\``);
     content.push(`**Handoff note:** ${step.note}`, "");

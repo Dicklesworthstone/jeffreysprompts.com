@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useMemo, useRef, useEffect, type ChangeEvent } from "react";
+import { useState, useCallback, useMemo, useRef, useEffect, type ChangeEvent, type ReactNode } from "react";
 import { motion, AnimatePresence, Reorder } from "framer-motion";
 import {
   Plus,
@@ -25,6 +25,7 @@ import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import { compileExport } from "@/lib/export-request";
 import { downloadWorkflow, readWorkflowDefinition, type WorkflowExportFormat } from "@/lib/workflow-export";
+import { WorkflowStepInputs, useWorkflowPreparation } from "@/components/workflow-step-inputs";
 
 interface WorkflowBuilderProps {
   className?: string;
@@ -159,10 +160,12 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
     whenToUse: draft.whenToUse ?? [],
   }), [draft]);
 
+  const preparation = useWorkflowPreparation(workflow, promptsMap);
   const hasUnavailableSteps = draft.steps.some((step) => !promptsMap.has(step.promptId));
 
   const replaceDraft = useCallback((replacement: Workflow, message: string) => {
     if (hasDraftRef.current && !window.confirm(message)) return false;
+    preparation.reset();
     setDraft({
       ...replacement,
       steps: replacement.steps.map((step) => ({ ...step })),
@@ -171,7 +174,7 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
     setShowSearch(false);
     setSearchQuery("");
     return true;
-  }, [setDraft]);
+  }, [setDraft, preparation.reset]);
 
   const handleUseTemplate = useCallback((id: string) => {
     const template = workflows.find((item) => item.id === id);
@@ -196,11 +199,12 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
   };
 
   const handleDownload = useCallback(async (format: WorkflowExportFormat) => {
-    if (workflow.steps.length === 0 || exporting) return;
+    if (workflow.steps.length === 0 || exporting || (format !== "json" && !preparation.canExport)) return;
     setExporting(true);
     try {
       const document = format === "json" ? { ...workflow, id: draft.id || workflow.id, description: draft.description } : workflow;
-      await downloadWorkflow(document, format, promptsMap);
+      if (format === "json") await downloadWorkflow(document, format, promptsMap);
+      else await downloadWorkflow(document, format, promptsMap, preparation.inputs);
       onExport?.(document);
       const messages = { skill: "SKILL.md is ready to install", md: "Markdown is ready to use", json: "Editable JSON is ready" };
       success("Workflow downloaded", messages[format]);
@@ -209,15 +213,15 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
     } finally {
       setExporting(false);
     }
-  }, [workflow, draft.id, draft.description, promptsMap, exporting, onExport, success, error]);
+  }, [workflow, draft.id, draft.description, promptsMap, exporting, preparation.canExport, preparation.inputs, onExport, success, error]);
 
   // Export workflow
   const handleExport = useCallback(async () => {
-    if (workflow.steps.length === 0 || exporting) return;
+    if (workflow.steps.length === 0 || exporting || !preparation.canExport) return;
     setExporting(true);
     try {
       const result = await copyTextPromiseToClipboard(
-        compileExport({ workflow, format: "md" }, promptsMap).then((document) => document.content)
+        compileExport({ workflow, format: "md", inputs: preparation.inputs }, promptsMap).then((document) => document.content)
       );
       if (result.success) {
         onExport?.(workflow);
@@ -230,12 +234,13 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
     } finally {
       setExporting(false);
     }
-  }, [workflow, promptsMap, exporting, onExport, success, error]);
+  }, [workflow, promptsMap, exporting, preparation.canExport, preparation.inputs, onExport, success, error]);
 
   // Clear and start fresh
   const handleClear = useCallback(() => {
+    preparation.reset();
     clearDraft();
-  }, [clearDraft]);
+  }, [clearDraft, preparation.reset]);
 
   return (
     <div className={cn("space-y-6", className)}>
@@ -327,7 +332,21 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
                 isLast={index === draft.steps.length - 1}
                 onRemove={() => removeStep(step.id)}
                 onUpdateNote={(note) => updateStepNote(step.id, note)}
-              />
+              >
+                {promptsMap.has(step.promptId) && (
+                  <WorkflowStepInputs
+                    key={preparation.generation}
+                    prompt={promptsMap.get(step.promptId)!}
+                    stepNumber={index + 1}
+                    values={preparation.stepValues(step.id)}
+                    preview={preparation.compilation.steps.find((compiled) => compiled.id === step.id)?.prompt.content ?? promptsMap.get(step.promptId)!.content}
+                    messages={preparation.compilation.issues.filter((issue) => issue.stepId === step.id).map((issue) => issue.message)}
+                    onVariableChange={(name, value) => preparation.setVariable(step.id, name, value)}
+                    onContextChange={(value) => preparation.setContext(step.id, value)}
+                    onReadStateChange={preparation.onReadStateChange}
+                  />
+                )}
+              </StepCard>
             ))}
           </Reorder.Group>
         )}
@@ -410,6 +429,11 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
       </AnimatePresence>
 
       {/* Export Actions */}
+      {preparation.sizeError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{preparation.sizeError}</p>}
+      {workflow.steps.length > 0 && !hasUnavailableSteps && !preparation.compilation.ok && (
+        <p role="status" className="text-sm text-amber-700 dark:text-amber-400">Complete the highlighted step inputs before copying or downloading the prepared workflow.</p>
+      )}
+      {preparation.readingFiles && <p role="status" className="text-sm text-muted-foreground">Reading step files… Copy and document downloads will be available when reading finishes.</p>}
       {hasUnavailableSteps && (
         <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
           Some steps are unavailable in this catalog. Your draft and notes are saved.
@@ -422,19 +446,27 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
             <Download className="w-4 h-4 mr-2" />
             Download editable JSON
           </Button>
-          <Button onClick={handleExport} disabled={exporting || hasUnavailableSteps}>
+          <Button onClick={handleExport} disabled={exporting || !preparation.canExport}>
             <Copy className="w-4 h-4 mr-2" />
             Copy as Markdown
           </Button>
-          <Button variant="outline" onClick={() => handleDownload("md")} disabled={exporting || hasUnavailableSteps}>
+          <Button variant="outline" onClick={() => handleDownload("md")} disabled={exporting || !preparation.canExport}>
             <Download className="w-4 h-4 mr-2" />
             Download Markdown
           </Button>
-          <Button variant="outline" onClick={() => handleDownload("skill")} disabled={exporting || hasUnavailableSteps}>
+          <Button variant="outline" onClick={() => handleDownload("skill")} disabled={exporting || !preparation.canExport}>
             <Download className="w-4 h-4 mr-2" />
             Download SKILL.md
           </Button>
         </div>
+      )}
+      {draft.steps.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          Filled values are used for copy and document downloads in this session. Editable JSON saves the reusable steps and notes.
+        </p>
+      )}
+      {Object.keys(preparation.inputs.steps ?? {}).length > 0 && (
+        <Button type="button" variant="ghost" size="sm" onClick={preparation.reset} disabled={exporting}>Reset filled values</Button>
       )}
     </div>
   );
@@ -447,9 +479,10 @@ interface StepCardProps {
   isLast: boolean;
   onRemove: () => void;
   onUpdateNote: (note: string) => void;
+  children?: ReactNode;
 }
 
-function StepCard({ step, prompt, index, isLast, onRemove, onUpdateNote }: StepCardProps) {
+function StepCard({ step, prompt, index, isLast, onRemove, onUpdateNote, children }: StepCardProps) {
   const [noteExpanded, setNoteExpanded] = useState(false);
 
   return (
@@ -539,6 +572,7 @@ function StepCard({ step, prompt, index, isLast, onRemove, onUpdateNote }: StepC
                 </motion.div>
               )}
             </AnimatePresence>
+            {children}
           </div>
         </div>
       </motion.div>

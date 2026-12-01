@@ -77,6 +77,7 @@ vi.mock("@jeffreysprompts/core/prompts/workflows", async (importOriginal) => ({
 }));
 
 vi.mock("@/components/history/HistoryTracker", () => ({ HistoryTracker: () => null }));
+vi.mock("@/lib/history/client", () => ({ trackHistoryView: vi.fn() }));
 
 const mockSuccess = vi.fn();
 const mockError = vi.fn();
@@ -325,7 +326,7 @@ describe("WorkflowBuilder", () => {
         { id: "improve", promptId: "prompt-alpha", note: "Apply the review findings" },
       ],
       whenToUse: ["Before releasing"],
-    }), "skill", expect.any(Map));
+    }), "skill", expect.any(Map), { steps: {} });
     await waitFor(() => expect(onExport).toHaveBeenCalled());
   });
 
@@ -363,7 +364,7 @@ describe("WorkflowBuilder", () => {
     await waitFor(() => {
       expect(mockDownload).toHaveBeenCalledWith(
         expect.objectContaining({ id: "my-review", title: "My Review" }),
-        "md", expect.any(Map)
+        "md", expect.any(Map), { steps: {} }
       );
       expect(mockSuccess).toHaveBeenCalledWith("Workflow downloaded", "Markdown is ready to use");
     });
@@ -563,6 +564,150 @@ describe("WorkflowBuilder", () => {
     expect(editor.getByLabelText("Workflow title")).toHaveValue(workflow.title);
     expect(JSON.parse(storedDraft!).steps).toEqual(workflow.steps);
     expect(editor.getByRole("button", { name: "Download editable JSON" })).toBeEnabled();
+  });
+
+  it("compiles repeated steps independently for previews, copy and downloads while JSON stays reusable", async () => {
+    const prompt: Prompt = {
+      id: "prepared-review-prompt", title: "Prepared Review Prompt", description: "A parameterized review",
+      category: "testing", tags: ["testing"], author: "Test", version: "1.0.0", created: "2026-01-01",
+      content: "Review {{PROJECT}} in {{STYLE}} mode. Optional: {{OPTIONAL}}.",
+      variables: [
+        { name: "PROJECT", label: "Project", type: "text", required: true },
+        { name: "STYLE", label: "Style", type: "select", options: ["brief", "full"], default: "brief" },
+        { name: "OPTIONAL", label: "Optional note", type: "text", default: "authored note" },
+      ],
+    };
+    const workflow = {
+      id: "prepared-review", title: "Prepared Review", description: "Two independent review passes", whenToUse: [],
+      steps: [
+        { id: "first", promptId: prompt.id, note: "First pass" },
+        { id: "second", promptId: prompt.id, note: "Recheck the findings" },
+      ],
+    };
+    storedDraft = JSON.stringify(workflow);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      schemaVersion: 1, version: "1.0.0", generatedAt: "2026-01-01T00:00:00.000Z",
+      prompts: [prompt], bundles: [], workflows: [workflow],
+      meta: { promptCount: 1, bundleCount: 0, workflowCount: 1 },
+    })));
+    const downloads: Blob[] = [];
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL(blob: Blob) { downloads.push(blob); return "blob:prepared-workflow"; }
+      static revokeObjectURL() {}
+    });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const real = await vi.importActual<typeof import("@/lib/workflow-export")>("@/lib/workflow-export");
+    mockDownload.mockImplementation(real.downloadWorkflow);
+    try {
+      render(<RegistryProvider><WorkflowBuilder /></RegistryProvider>);
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Step 1 Project" })).toBeInTheDocument());
+      expect(screen.getByRole("button", { name: "Copy as Markdown" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Download SKILL.md" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Download editable JSON" })).toBeEnabled();
+
+      const literal = "Atlas $& ${raw} `code`";
+      fireEvent.change(screen.getByRole("textbox", { name: "Step 1 Project" }), { target: { value: literal } });
+      fireEvent.change(screen.getByRole("combobox", { name: "Step 1 Style" }), { target: { value: "full" } });
+      fireEvent.change(screen.getByRole("textbox", { name: "Step 1 Optional note" }), { target: { value: "" } });
+      fireEvent.change(screen.getByRole("textbox", { name: "Step 1 additional context" }), { target: { value: "First pass context {{LITERAL}}" } });
+      fireEvent.change(screen.getByRole("textbox", { name: "Step 2 Project" }), { target: { value: "Second project" } });
+
+      const firstPreview = screen.getByLabelText("Prepared prompt for step 1").textContent!;
+      const secondPreview = screen.getByLabelText("Prepared prompt for step 2").textContent!;
+      expect(firstPreview).toContain("Review " + literal + " in full mode. Optional: .");
+      expect(firstPreview).toContain("First pass context {{LITERAL}}");
+      expect(secondPreview).toBe("Review Second project in brief mode. Optional: authored note.");
+      expect(screen.getByRole("button", { name: "Copy as Markdown" })).toBeEnabled();
+      fireEvent.click(screen.getByRole("button", { name: "Copy as Markdown" }));
+      await waitFor(() => expect(mockCopy).toHaveBeenCalledOnce());
+      const copied = mockCopy.mock.calls[0][0] as string;
+      expect(copied).toContain(firstPreview);
+      expect(copied).toContain(secondPreview);
+      expect(copied.indexOf(firstPreview)).toBeLessThan(copied.indexOf(secondPreview));
+      expect(copied).toContain("Recheck the findings");
+
+      await waitFor(() => expect(screen.getByRole("button", { name: "Download Markdown" })).toBeEnabled());
+      fireEvent.click(screen.getByRole("button", { name: "Download Markdown" }));
+      await waitFor(() => expect(downloads).toHaveLength(1));
+      expect(await downloads[0].text()).toBe(copied);
+      await waitFor(() => expect(screen.getByRole("button", { name: "Download SKILL.md" })).toBeEnabled());
+      fireEvent.click(screen.getByRole("button", { name: "Download SKILL.md" }));
+      await waitFor(() => expect(downloads).toHaveLength(2));
+      const skill = await downloads[1].text();
+      expect(skill).toContain(firstPreview);
+      expect(skill).toContain(secondPreview);
+
+      await waitFor(() => expect(screen.getByRole("button", { name: "Download editable JSON" })).toBeEnabled());
+      fireEvent.click(screen.getByRole("button", { name: "Download editable JSON" }));
+      await waitFor(() => expect(downloads).toHaveLength(3));
+      expect(JSON.parse(await downloads[2].text())).toEqual(workflow);
+      expect(JSON.parse(storedDraft!)).toEqual(workflow);
+    } finally {
+      click.mockRestore();
+    }
+  });
+
+  it("keeps curated file inputs and context current, cancels reads on reset and blocks oversized prepared exports", async () => {
+    const prompt: Prompt = {
+      id: "file-review-prompt", title: "File Review Prompt", description: "Review source files",
+      category: "testing", tags: ["testing"], author: "Test", version: "1.0.0", created: "2026-01-01",
+      content: "Review {{TARGET}}:\n{{SOURCE}}",
+      variables: [{ name: "SOURCE", label: "Source code", type: "file", required: true }],
+    };
+    const workflow = {
+      id: "file-review", title: "File Review", description: "Prepared source review", whenToUse: [],
+      steps: [{ id: "review", promptId: prompt.id, note: "Record the findings" }],
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      schemaVersion: 1, version: "1.0.0", generatedAt: "2026-01-01T00:00:00.000Z",
+      prompts: [prompt], bundles: [], workflows: [workflow],
+      meta: { promptCount: 1, bundleCount: 0, workflowCount: 1 },
+    })));
+    render(<RegistryProvider><WorkflowDetails workflowId={workflow.id} showOverview /></RegistryProvider>);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Step 1 Source code" })).toBeInTheDocument());
+    fireEvent.change(screen.getByRole("textbox", { name: "Step 1 Target" }), { target: { value: "Current file" } });
+    const source = screen.getByRole("textbox", { name: "Step 1 Source code" });
+    fireEvent.change(source, { target: { value: "Earlier source" } });
+    expect(screen.getByRole("button", { name: "Copy as Markdown" })).toBeEnabled();
+
+    const file = new File(["const café = '🚀';"], "main.ts");
+    const bytes = await file.arrayBuffer();
+    let finish!: (value: ArrayBuffer) => void;
+    vi.spyOn(file, "arrayBuffer").mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    fireEvent.change(document.getElementById(source.id + "-file")!, { target: { files: [file] } });
+    expect(screen.getByRole("button", { name: "Copy as Markdown" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Download SKILL.md" })).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "Step 1 additional context" }), { target: { value: "Edited during the file read." } });
+    await act(async () => finish(bytes));
+    expect(source).toHaveValue("const café = '🚀';");
+    expect(screen.getByRole("textbox", { name: "Step 1 additional context" })).toHaveValue("Edited during the file read.");
+    fireEvent.click(screen.getByRole("button", { name: "Copy as Markdown" }));
+    await waitFor(() => expect(mockCopy).toHaveBeenCalledOnce());
+    expect(mockCopy.mock.calls[0][0]).toContain("Review Current file:\nconst café = '🚀';");
+    expect(mockCopy.mock.calls[0][0]).toContain("Edited during the file read.");
+
+    const context = screen.getByRole("textbox", { name: "Step 1 additional context" });
+    const previous = new File(["Old workflow context"], "old.txt");
+    const previousBytes = await previous.arrayBuffer();
+    let finishPrevious!: (value: ArrayBuffer) => void;
+    vi.spyOn(previous, "arrayBuffer").mockReturnValue(new Promise((resolve) => { finishPrevious = resolve; }));
+    fireEvent.change(document.getElementById(context.id + "-file")!, { target: { files: [previous] } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Reset filled values" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Reset filled values" }));
+    await act(async () => finishPrevious(previousBytes));
+    expect(screen.getByRole("textbox", { name: "Step 1 additional context" })).toHaveValue("");
+    expect(screen.getByRole("textbox", { name: "Step 1 Source code" })).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Copy as Markdown" })).toBeDisabled();
+    expect(mockCopy).toHaveBeenCalledOnce();
+
+    const large = "x".repeat(130 * 1024);
+    fireEvent.change(screen.getByRole("textbox", { name: "Step 1 Source code" }), { target: { value: large } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Step 1 additional context" }), { target: { value: large } });
+    expect(screen.getByRole("alert")).toHaveTextContent("256");
+    expect(screen.getByRole("button", { name: "Copy as Markdown" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Download SKILL.md" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Download editable JSON" })).toBeEnabled();
+    expect(screen.getByRole("textbox", { name: "Step 1 Source code" })).toHaveValue(large);
   });
 
 });

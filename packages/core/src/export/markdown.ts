@@ -3,7 +3,7 @@
 
 import type { Bundle } from "../prompts/bundles";
 import type { Prompt } from "../prompts/types";
-import { getWorkflowSourceUrl, type Workflow } from "../prompts/workflows";
+import { getWorkflowSourceUrl, type Workflow, type WorkflowStep } from "../prompts/workflows";
 import { getPrompt } from "../prompts/registry";
 
 /**
@@ -115,7 +115,7 @@ export function generateBundleMarkdown(prompts: Prompt[], title: string | Bundle
  */
 export function generateWorkflowMarkdown(
   workflow: Workflow,
-  resolvePrompt: (id: string) => Prompt | undefined = getPrompt
+  resolvePrompt: (id: string, step: WorkflowStep, index: number) => Prompt | undefined = getPrompt
 ): string {
   const sourceUrl = getWorkflowSourceUrl(workflow);
   const sections: string[] = [
@@ -134,7 +134,7 @@ export function generateWorkflowMarkdown(
   sections.push("", "## Steps", "");
 
   workflow.steps.forEach((step, index) => {
-    const prompt = resolvePrompt(step.promptId);
+    const prompt = resolvePrompt(step.promptId, step, index);
     const stepTitle = prompt?.title ?? step.promptId;
 
     sections.push(`### Step ${index + 1}: ${stepTitle}`, "");

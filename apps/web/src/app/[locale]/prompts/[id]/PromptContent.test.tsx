@@ -245,4 +245,20 @@ describe("PromptContent compiled exports", () => {
     expect(screen.getByRole("button", { name: "Copy" })).toBeEnabled();
     expect(screen.queryByText(/First prompt only|Private old prompt context/)).not.toBeInTheDocument();
   });
+  it("edits inferred prototype names as literal values without inherited defaults", async () => {
+    const prompt = {
+      ...getPrompt("idea-wizard")!,
+      content: "Review {{constructor}} with {{toString}} and {{__proto__}}.",
+      variables: [],
+    };
+    render(<PromptContent prompt={prompt} />);
+    for (const [name, value] of [["constructor", "literal constructor"], ["toString", "literal string"], ["__proto__", "literal prototype"]]) {
+      const field = document.getElementById("" + name)!;
+      expect(field).toHaveValue("");
+      fireEvent.change(field, { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(copy).toHaveBeenCalledWith("Review literal constructor with literal string and literal prototype."));
+  });
+
 });
