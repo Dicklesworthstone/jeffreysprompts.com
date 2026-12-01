@@ -83,10 +83,10 @@ test.describe("Console Health - Prompt Detail Pages", () => {
     await page.goto("/");
     await page.waitForLoadState("networkidle");
 
-    // Find first View button and click it
-    const viewButton = page.getByRole("button", { name: /view/i }).first();
-    if (await viewButton.isVisible()) {
-      await viewButton.click();
+    // Open the first prompt card
+    const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+    if (await viewLink.isVisible()) {
+      await viewLink.click();
       await page.waitForLoadState("networkidle");
 
       const errors = sharedConsoleMonitor.getUnexpectedErrors();

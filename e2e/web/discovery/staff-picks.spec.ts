@@ -266,20 +266,17 @@ test.describe("Featured Content - Click Interactions", () => {
     });
   });
 
-  test("clicking featured prompt navigates to detail page", async ({ page, logger }) => {
-    await logger.step("wait for prompts to load", async () => {
-      await expect(page.getByText("The Idea Wizard")).toBeVisible({ timeout: 10000 });
-    });
-
-    await logger.step("click view on a prompt card", async () => {
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await viewButton.click();
-    });
-
-    await logger.step("verify navigation to detail page", async () => {
-      await page.waitForLoadState("networkidle");
-      // URL should change to a prompt detail page
-      expect(page.url()).toMatch(/\/(prompt|p)\//);
+  test("a featured prompt can open its permalink in a new tab", async ({ page, logger }) => {
+    const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+    await expect(viewLink).toHaveAttribute("href", /^\/prompts\/[\w-]+$/);
+    const href = await viewLink.getAttribute("href");
+    await logger.step("open the prompt permalink", async () => {
+      const [detail] = await Promise.all([
+        page.waitForEvent("popup"),
+        viewLink.click({ modifiers: ["ControlOrMeta"] }),
+      ]);
+      await expect(detail).toHaveURL(new URL(href!, page.url()).href);
+      await expect(detail.getByRole("heading", { level: 1 })).toBeVisible();
     });
   });
 

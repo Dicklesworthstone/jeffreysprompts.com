@@ -26,8 +26,8 @@ test.describe("Prompt Detail Modal - Content Display", () => {
     });
 
     await logger.step("open prompt modal", async () => {
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await viewButton.click();
+      const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+      await viewLink.click();
     });
 
     await logger.step("verify modal is open", async () => {
@@ -50,8 +50,8 @@ test.describe("Prompt Detail Modal - Content Display", () => {
   test("modal displays category badge", async ({ page, logger }) => {
     await logger.step("open prompt modal", async () => {
       await expect(page.getByText("The Idea Wizard")).toBeVisible({ timeout: 10000 });
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await viewButton.click();
+      const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+      await viewLink.click();
     });
 
     await logger.step("verify category badge", async () => {
@@ -65,8 +65,8 @@ test.describe("Prompt Detail Modal - Content Display", () => {
   test("modal displays tags", async ({ page, logger }) => {
     await logger.step("open prompt modal", async () => {
       await expect(page.getByText("The Idea Wizard")).toBeVisible({ timeout: 10000 });
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await viewButton.click();
+      const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+      await viewLink.click();
     });
 
     await logger.step("verify tags display", async () => {
@@ -80,8 +80,8 @@ test.describe("Prompt Detail Modal - Content Display", () => {
   test("modal displays token count if available", async ({ page, logger }) => {
     await logger.step("open prompt modal", async () => {
       await expect(page.getByText("The Idea Wizard")).toBeVisible({ timeout: 10000 });
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await viewButton.click();
+      const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+      await viewLink.click();
     });
 
     await logger.step("verify token count", async () => {
@@ -95,8 +95,8 @@ test.describe("Prompt Detail Modal - Content Display", () => {
   test("modal displays prompt content preview", async ({ page, logger }) => {
     await logger.step("open prompt modal", async () => {
       await expect(page.getByText("The Idea Wizard")).toBeVisible({ timeout: 10000 });
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await viewButton.click();
+      const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+      await viewLink.click();
     });
 
     await logger.step("verify content preview area", async () => {
@@ -124,8 +124,8 @@ test.describe("Prompt Detail Modal - Actions", () => {
   test("copy button copies content to clipboard", async ({ page, logger }) => {
     await logger.step("open prompt modal", async () => {
       await expect(page.getByText("The Idea Wizard")).toBeVisible({ timeout: 10000 });
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await viewButton.click();
+      const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+      await viewLink.click();
     });
 
     await logger.step("click copy button", async () => {
@@ -144,8 +144,8 @@ test.describe("Prompt Detail Modal - Actions", () => {
   test("install button is present and clickable", async ({ page, logger }) => {
     await logger.step("open prompt modal", async () => {
       await expect(page.getByText("The Idea Wizard")).toBeVisible({ timeout: 10000 });
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await viewButton.click();
+      const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+      await viewLink.click();
     });
 
     await logger.step("verify install button", async () => {
@@ -168,8 +168,8 @@ test.describe("Prompt Detail Modal - Actions", () => {
   test("download button triggers file download", async ({ page, logger }) => {
     await logger.step("open prompt modal", async () => {
       await expect(page.getByText("The Idea Wizard")).toBeVisible({ timeout: 10000 });
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await viewButton.click();
+      const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+      await viewLink.click();
     });
 
     await logger.step("click download button", async () => {
@@ -204,8 +204,8 @@ test.describe("Prompt Detail Modal - Context Input", () => {
   test("context textarea is available", async ({ page, logger }) => {
     await logger.step("open prompt modal", async () => {
       await expect(page.getByText("The Idea Wizard")).toBeVisible({ timeout: 10000 });
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await viewButton.click();
+      const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+      await viewLink.click();
     });
 
     await logger.step("verify context textarea exists", async () => {
@@ -220,8 +220,8 @@ test.describe("Prompt Detail Modal - Context Input", () => {
   test("can enter context text", async ({ page, logger }) => {
     await logger.step("open prompt modal", async () => {
       await expect(page.getByText("The Idea Wizard")).toBeVisible({ timeout: 10000 });
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await viewButton.click();
+      const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+      await viewLink.click();
     });
 
     await logger.step("enter context", async () => {
@@ -248,8 +248,8 @@ test.describe("Prompt Detail Modal - Navigation", () => {
 
     await logger.step("open prompt modal", async () => {
       await expect(page.getByText("The Idea Wizard")).toBeVisible({ timeout: 10000 });
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await viewButton.click();
+      const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+      await viewLink.click();
     });
 
     const dialog = page.getByRole("dialog");
@@ -274,8 +274,8 @@ test.describe("Prompt Detail Modal - Navigation", () => {
 
     await logger.step("open prompt modal", async () => {
       await expect(page.getByText("The Idea Wizard")).toBeVisible({ timeout: 10000 });
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await viewButton.click();
+      const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+      await viewLink.click();
     });
 
     const dialog = page.getByRole("dialog");
@@ -473,8 +473,8 @@ test.describe("Prompt Detail - Featured Prompts", () => {
     });
 
     await logger.step("open featured prompt modal", async () => {
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await viewButton.click();
+      const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+      await viewLink.click();
     });
 
     await logger.step("verify featured badge in modal", async () => {

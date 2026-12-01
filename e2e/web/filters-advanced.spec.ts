@@ -80,7 +80,7 @@ test.describe("Advanced Filtering", () => {
     });
 
     await logger.step("navigate to prompt detail", async () => {
-      await page.getByRole("button", { name: /view/i }).first().click();
+      await page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first().click();
       // Wait for modal or navigation
       await expect(page.getByRole("dialog")).toBeVisible();
     });

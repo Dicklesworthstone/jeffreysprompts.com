@@ -34,9 +34,9 @@ test.describe("Search & Copy Flow", () => {
     });
 
     await logger.step("open prompt modal", async () => {
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await expect(viewButton).toBeVisible();
-      await viewButton.click();
+      const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+      await expect(viewLink).toBeVisible();
+      await viewLink.click();
     });
 
     await logger.step("confirm dialog visible", async () => {
@@ -328,8 +328,8 @@ test.describe("Mobile Interactions", () => {
     });
 
     await logger.step("open prompt modal via tap", async () => {
-      const viewButton = page.getByRole("button", { name: /view/i }).first();
-      await viewButton.tap();
+      const viewLink = page.getByTestId("prompt-card").getByRole("link", { name: /^View / }).first();
+      await viewLink.tap();
     });
 
     await logger.step("verify bottom sheet visible", async () => {
