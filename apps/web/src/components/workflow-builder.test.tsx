@@ -5,9 +5,10 @@
  * step rendering, remove step, export/copy, clear all.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { WorkflowBuilder } from "./workflow-builder";
 import { WorkflowDetails } from "./workflow-details";
+import WorkflowPage from "@/app/[locale]/workflows/[id]/page";
 import { RegistryProvider } from "@/contexts/registry-context";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 
@@ -74,6 +75,8 @@ vi.mock("@jeffreysprompts/core/prompts/workflows", async (importOriginal) => ({
     whenToUse: ["Before releasing"],
   }],
 }));
+
+vi.mock("@/components/history/HistoryTracker", () => ({ HistoryTracker: () => null }));
 
 const mockSuccess = vi.fn();
 const mockError = vi.fn();
@@ -510,6 +513,56 @@ describe("WorkflowBuilder", () => {
     expect(screen.getByRole("button", { name: "Copy as Markdown" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Download SKILL.md" })).toBeDisabled();
     expect(mockCopy).not.toHaveBeenCalled();
+  });
+
+  it("loads refreshed workflow templates and details without discarding an adopted draft on withdrawal", async () => {
+    const prompt: Prompt = {
+      id: "live-template-prompt", title: "Live Template Prompt", description: "Fresh catalog template",
+      category: "testing", tags: ["fresh"], author: "Jeffrey Emanuel", version: "2.0.0",
+      created: "2026-01-01", content: "Review this current prompt body from the refreshed catalog.",
+    };
+    const workflow = {
+      id: "live-template", title: "Fresh Review Template", description: "New instructions",
+      steps: [
+        { id: "review", promptId: prompt.id, note: "Review the draft" },
+        { id: "repeat", promptId: prompt.id, note: "Repeat after applying the findings" },
+      ],
+      whenToUse: ["Before a release"],
+    };
+    const catalog = (includeWorkflow: boolean) => Response.json({
+      schemaVersion: 1, version: "2.0.0", generatedAt: "2026-01-01T00:00:00.000Z",
+      prompts: [prompt], bundles: [], workflows: includeWorkflow ? [workflow] : [],
+      meta: { promptCount: 1, bundleCount: 0, workflowCount: includeWorkflow ? 1 : 0 },
+    });
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(catalog(true))
+      .mockResolvedValueOnce(catalog(false)));
+
+    const page = await WorkflowPage({ params: Promise.resolve({ locale: "en", id: workflow.id }) });
+    render(
+      <RegistryProvider>
+        <section aria-label="Workflow editor"><WorkflowBuilder /></section>
+        <section aria-label="Workflow detail">{page}</section>
+      </RegistryProvider>
+    );
+    const editor = within(screen.getByRole("region", { name: "Workflow editor" }));
+    const detail = within(screen.getByRole("region", { name: "Workflow detail" }));
+    await waitFor(() => expect(detail.getByRole("heading", { level: 1 })).toHaveTextContent(workflow.title));
+    fireEvent.change(editor.getByLabelText("Start from a template"), { target: { value: workflow.id } });
+    expect(editor.getByLabelText("Workflow title")).toHaveValue(workflow.title);
+    expect(JSON.parse(storedDraft!).steps).toEqual(workflow.steps);
+
+    fireEvent.click(detail.getByRole("button", { name: "Download Markdown" }));
+    await waitFor(() => expect(mockDownload).toHaveBeenCalledOnce());
+    expect(mockDownload.mock.calls[0][0]).toEqual(workflow);
+    expect(mockDownload.mock.calls[0][2].get(prompt.id)).toEqual(prompt);
+
+    act(() => { window.dispatchEvent(new Event("online")); });
+    await waitFor(() => expect(detail.getByRole("status")).toHaveTextContent("unavailable in the current catalog"));
+    expect(editor.queryByLabelText("Start from a template")).not.toBeInTheDocument();
+    expect(editor.getByLabelText("Workflow title")).toHaveValue(workflow.title);
+    expect(JSON.parse(storedDraft!).steps).toEqual(workflow.steps);
+    expect(editor.getByRole("button", { name: "Download editable JSON" })).toBeEnabled();
   });
 
 });

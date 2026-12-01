@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prompts as embeddedPrompts } from "@jeffreysprompts/core/prompts/registry";
+import { bundles as embeddedBundles } from "@jeffreysprompts/core/prompts/bundles";
+import { workflows as embeddedWorkflows } from "@jeffreysprompts/core/prompts/workflows";
 import { searchPrompts } from "@jeffreysprompts/core/search/engine";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { BasketProvider } from "@/contexts/basket-context";
@@ -64,6 +66,39 @@ describe("shared browser registry", () => {
     expect(result.current.promptsMap.has(embeddedPrompts[0].id)).toBe(false);
     expect(searchPrompts("quasarlattice", result.current).map((entry) => entry.prompt)).toEqual([freshPrompt]);
     expect(fetch).toHaveBeenCalledOnce();
+  });
+
+
+  it("refreshes collection definitions atomically and respects explicit withdrawals", async () => {
+    const bundle = { ...embeddedBundles[0], id: "live-bundle", promptIds: [freshPrompt.id] };
+    const workflow = {
+      ...embeddedWorkflows[0], id: "live-workflow",
+      steps: [
+        { id: "first", promptId: freshPrompt.id, note: "Start here" },
+        { id: "again", promptId: freshPrompt.id, note: "Review the result" },
+      ],
+    };
+    const updatedWorkflow = { ...workflow, steps: [...workflow.steps].reverse() };
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(Response.json({ ...payload(), bundles: [bundle], workflows: [workflow] }))
+      .mockResolvedValueOnce(Response.json({ ...payload(), bundles: [bundle], workflows: [updatedWorkflow] }))
+      .mockResolvedValueOnce(Response.json({ ...payload(), bundles: [], workflows: [] })));
+    const { result } = renderHook(useRegistry, { wrapper: RegistryProvider });
+
+    await waitFor(() => expect(result.current.workflowsMap.get(workflow.id)).toEqual(workflow));
+    expect(result.current.bundlesMap.get(bundle.id)).toEqual(bundle);
+    expect(result.current.bundlesMap.has(embeddedBundles[0].id)).toBe(false);
+    expect(result.current.promptsMap.has(workflow.steps[0].promptId)).toBe(true);
+
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.workflowsMap.get(workflow.id)?.steps).toEqual(updatedWorkflow.steps);
+
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.bundles).toEqual([]);
+    expect(result.current.workflows).toEqual([]);
+    expect(result.current.bundlesMap.size).toBe(0);
+    expect(result.current.workflowsMap.size).toBe(0);
+    expect(result.current.promptsMap.get(freshPrompt.id)).toEqual(freshPrompt);
   });
 
   it("retains the last good catalog when API and offline snapshots become corrupt", async () => {

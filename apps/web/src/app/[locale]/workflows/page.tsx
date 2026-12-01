@@ -12,9 +12,11 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { trackHistoryView } from "@/lib/history/client";
-import { workflows, type Workflow } from "@jeffreysprompts/core/prompts/workflows";
+import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
+import { useRegistry } from "@/contexts/registry-context";
 
 export default function WorkflowsPage() {
+  const { workflows } = useRegistry();
   const [activeTab, setActiveTab] = useState<"builder" | "library">("builder");
 
   return (

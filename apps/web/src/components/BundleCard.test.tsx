@@ -4,9 +4,12 @@
  * Covers: title, description, prompt count, version, prompt IDs,
  * install copy, featured badge, overflow indicator.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { BundleCard } from "./BundleCard";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { BundleCard, BundleGrid } from "./BundleCard";
+import BundleDetailPage from "@/app/[locale]/bundles/[id]/page";
+import { RegistryProvider } from "@/contexts/registry-context";
+import { prompts } from "@jeffreysprompts/core/prompts/registry";
 import type { Bundle } from "@jeffreysprompts/core/prompts/bundles";
 
 // ---------------------------------------------------------------------------
@@ -57,6 +60,12 @@ vi.mock("@/components/featured/staff-pick-badge", () => ({
     <span data-testid="featured-badge">Featured</span>
   ),
 }));
+
+vi.mock("@/components/reviews", () => ({ ReviewList: () => null }));
+vi.mock("@/components/reporting/ReportDialog", () => ({ ReportDialog: () => null }));
+vi.mock("@/components/history/HistoryTracker", () => ({ HistoryTracker: () => null }));
+
+afterEach(() => vi.unstubAllGlobals());
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -195,4 +204,45 @@ describe("BundleCard", () => {
     render(<BundleCard bundle={bundleWithWorkflow} />);
     expect(screen.getByText(/Step 1: Run ideation/)).toBeInTheDocument();
   });
+  it("refreshes the bundle grid, details, and skill download together and withdraws incomplete actions", async () => {
+    const alpha = { ...prompts[0], content: "The current alpha prompt body from the refreshed registry." };
+    const beta = { ...prompts[1], content: "The current beta prompt body from the refreshed registry." };
+    const current = { ...baseBundle, title: "Fresh Bundle", promptIds: [beta.id, alpha.id] };
+    const catalog = (bundles: Bundle[]) => Response.json({
+      schemaVersion: 1, version: "2.0.0", generatedAt: "2026-01-01T00:00:00.000Z",
+      prompts: [alpha, beta], bundles, workflows: [],
+      meta: { promptCount: 2, bundleCount: bundles.length, workflowCount: 0 },
+    });
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(catalog([current]))
+      .mockResolvedValueOnce(catalog([{ ...current, promptIds: [alpha.id, "unavailable-member"] }]))
+      .mockResolvedValueOnce(catalog([])));
+
+    const page = await BundleDetailPage({ params: Promise.resolve({ locale: "en", id: current.id }) });
+    render(
+      <RegistryProvider>
+        <section aria-label="Bundle catalog"><BundleGrid /></section>
+        <section aria-label="Bundle details">{page}</section>
+      </RegistryProvider>
+    );
+    const grid = within(screen.getByRole("region", { name: "Bundle catalog" }));
+    const detail = within(screen.getByRole("region", { name: "Bundle details" }));
+    await waitFor(() => expect(detail.getByRole("heading", { level: 1 })).toHaveTextContent(current.title));
+    expect(grid.getByText(current.title)).toBeInTheDocument();
+    const download = detail.getByRole("link", { name: "Download as SKILL.md" });
+    const content = decodeURIComponent(download.getAttribute("href")!.split(",").slice(1).join(","));
+    expect(content).toContain(alpha.content);
+    expect(content).toContain(beta.content);
+    expect(content.indexOf(beta.content)).toBeLessThan(content.indexOf(alpha.content));
+
+    act(() => { window.dispatchEvent(new Event("online")); });
+    await waitFor(() => expect(grid.getByRole("button", { name: "Install" })).toBeDisabled());
+    expect(detail.getByRole("status")).toHaveTextContent("unavailable-member");
+    expect(detail.queryByRole("link", { name: "Download as SKILL.md" })).not.toBeInTheDocument();
+
+    act(() => { window.dispatchEvent(new Event("online")); });
+    await waitFor(() => expect(grid.getByText("No bundles available yet.")).toBeInTheDocument());
+    expect(detail.getByRole("status")).toHaveTextContent("unavailable in the current catalog");
+  });
+
 });

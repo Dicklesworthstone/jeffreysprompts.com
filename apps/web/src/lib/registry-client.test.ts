@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { prompts } from "@jeffreysprompts/core/prompts/registry";
+import { bundles } from "@jeffreysprompts/core/prompts/bundles";
+import { workflows } from "@jeffreysprompts/core/prompts/workflows";
 import { fetchRegistry, MAX_REGISTRY_BYTES, REGISTRY_TIMEOUT_MS } from "./registry-client";
 
 function payload() {
@@ -47,6 +49,57 @@ describe("browser registry loading", () => {
 
     expect((await fetchRegistry()).source).toBe("offline");
     expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/prompts", "/registry.json"]);
+  });
+
+
+  it("loads ordered bundle and workflow definitions with the same prompt snapshot", async () => {
+    const bundle = { ...bundles[0], id: "live-bundle", promptIds: [prompts[0].id] };
+    const workflow = {
+      ...workflows[0], id: "live-workflow",
+      steps: [
+        { id: "first", promptId: prompts[0].id, note: "Start here" },
+        { id: "again", promptId: prompts[0].id, note: "Revisit the result" },
+      ],
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      ...payload(), bundles: [bundle], workflows: [workflow],
+      meta: { promptCount: 1, bundleCount: 1, workflowCount: 1 },
+    })));
+
+    expect(await fetchRegistry()).toMatchObject({
+      source: "api", prompts: [prompts[0]], bundles: [bundle], workflows: [workflow],
+    });
+  });
+
+  it("uses compatible embedded collections only when a legacy snapshot omits their fields", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ...payload(), prompts, meta: { promptCount: prompts.length } }))
+      .mockResolvedValueOnce(Response.json({
+        ...payload(), prompts, bundles: [], workflows: [],
+        meta: { promptCount: prompts.length, bundleCount: 0, workflowCount: 0 },
+      }))
+      .mockResolvedValueOnce(Response.json({ ...payload(), prompts: [], meta: { promptCount: 0 } }));
+    vi.stubGlobal("fetch", fetch);
+
+    expect(await fetchRegistry()).toMatchObject({ bundles, workflows });
+    expect(await fetchRegistry()).toMatchObject({ bundles: [], workflows: [] });
+    expect(await fetchRegistry()).toMatchObject({ prompts: [], bundles: [], workflows: [] });
+  });
+
+  it.each([
+    ["duplicate bundles", { bundles: [bundles[0], bundles[0]] }],
+    ["duplicate workflows", { workflows: [workflows[0], workflows[0]] }],
+    ["incomplete bundles", { bundles: [bundles[0]], meta: { promptCount: 1, bundleCount: 2 } }],
+    ["omitted workflow records", { meta: { promptCount: 1, workflowCount: 1 } }],
+    ["malformed bundle", { bundles: [{ ...bundles[0], promptIds: "idea-wizard" }] }],
+    ["malformed workflow", { workflows: [{ ...workflows[0], steps: [{ promptId: prompts[0].id }] }] }],
+    ["duplicate workflow steps", { workflows: [{ ...workflows[0], steps: [workflows[0].steps[0], workflows[0].steps[0]] }] }],
+  ])("rejects %s before publishing any part of the catalog", async (_, invalid) => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(Response.json({ ...payload(), ...invalid }))
+      .mockResolvedValueOnce(Response.json(payload())));
+
+    expect((await fetchRegistry()).source).toBe("offline");
   });
 
   it("rejects corrupt fallback data instead of returning a partial catalog", async () => {

@@ -22,7 +22,7 @@ import { copyTextPromiseToClipboard } from "@/lib/clipboard";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
 import { useRegistry } from "@/contexts/registry-context";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
-import { workflows, type Workflow } from "@jeffreysprompts/core/prompts/workflows";
+import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import { compileExport } from "@/lib/export-request";
 import { downloadWorkflow, readWorkflowDefinition, type WorkflowExportFormat } from "@/lib/workflow-export";
 
@@ -65,7 +65,7 @@ const emptyDraft: DraftWorkflow = {
  * - Auto-saves to localStorage
  */
 export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
-  const { prompts, promptsMap } = useRegistry();
+  const { prompts, promptsMap, workflows } = useRegistry();
   const [draft, setDraft, clearDraft] = useLocalStorage<DraftWorkflow>(
     STORAGE_KEY,
     emptyDraft,
@@ -176,7 +176,7 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
   const handleUseTemplate = useCallback((id: string) => {
     const template = workflows.find((item) => item.id === id);
     if (template) replaceDraft(template, "Replace your current draft with this workflow template?");
-  }, [replaceDraft]);
+  }, [replaceDraft, workflows]);
 
   const handleImport = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];

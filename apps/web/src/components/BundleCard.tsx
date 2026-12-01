@@ -12,6 +12,7 @@ import { copyToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import type { Bundle, BundleIcon } from "@jeffreysprompts/core/prompts/bundles";
 import { useMousePosition } from "@/hooks/useMousePosition";
+import { useRegistry } from "@/contexts/registry-context";
 import { FeaturedContentBadge } from "@/components/featured/staff-pick-badge";
 
 // ============================================================================
@@ -45,9 +46,10 @@ const buildInstallCommand = (promptIds: string[]) => {
 interface BundleCardProps {
   bundle: Bundle;
   index?: number;
+  unavailable?: boolean;
 }
 
-export function BundleCard({ bundle, index = 0 }: BundleCardProps) {
+export function BundleCard({ bundle, index = 0, unavailable = false }: BundleCardProps) {
   const [copied, setCopied] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const { success, error } = useToast();
@@ -103,6 +105,7 @@ export function BundleCard({ bundle, index = 0 }: BundleCardProps) {
     async (e: MouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
+      if (unavailable) return;
       try {
         const command = buildInstallCommand(bundle.promptIds);
         const result = await copyToClipboard(command);
@@ -122,7 +125,7 @@ export function BundleCard({ bundle, index = 0 }: BundleCardProps) {
         error("Failed to copy", "Please try again");
       }
     },
-    [bundle.promptIds, success, error]
+    [bundle.promptIds, unavailable, success, error]
   );
 
   return (
@@ -197,6 +200,11 @@ export function BundleCard({ bundle, index = 0 }: BundleCardProps) {
               {bundle.description}
             </p>
 
+            {unavailable && (
+              <p role="status" className="mb-3 text-sm text-amber-700 dark:text-amber-400">
+                Some prompts are unavailable in this catalog.
+              </p>
+            )}
             <div className="flex flex-wrap gap-2">
               {bundle.promptIds.slice(0, 3).map((id) => (
                 <motion.span
@@ -236,6 +244,7 @@ export function BundleCard({ bundle, index = 0 }: BundleCardProps) {
                     variant="ghost"
                     className="h-9 px-4 rounded-full text-xs font-bold transition-all"
                     onClick={handleCopyInstall}
+                    disabled={unavailable}
                   >
                     <AnimatePresence mode="wait">
                       {copied ? (
@@ -268,6 +277,36 @@ export function BundleCard({ bundle, index = 0 }: BundleCardProps) {
         </Card>
       </motion.div>
     </motion.div>
+  );
+}
+
+export function BundleGrid() {
+  const { bundles, promptsMap } = useRegistry();
+  const sortedBundles = [...bundles].sort((a, b) => {
+    if (a.featured && !b.featured) return -1;
+    if (!a.featured && b.featured) return 1;
+    return a.title.localeCompare(b.title);
+  });
+
+  if (!sortedBundles.length) {
+    return (
+      <div className="text-center py-12">
+        <p className="text-neutral-500 dark:text-neutral-400">No bundles available yet.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+      {sortedBundles.map((bundle, index) => (
+        <BundleCard
+          key={bundle.id}
+          bundle={bundle}
+          index={index}
+          unavailable={bundle.promptIds.some((id) => !promptsMap.has(id))}
+        />
+      ))}
+    </div>
   );
 }
 

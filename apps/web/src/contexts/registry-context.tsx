@@ -2,13 +2,23 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { prompts as embeddedPrompts } from "@jeffreysprompts/core/prompts/registry";
-import type { Prompt } from "@jeffreysprompts/core/prompts/types";
+import { bundles as embeddedBundles } from "@jeffreysprompts/core/prompts/bundles";
+import { workflows as embeddedWorkflows } from "@jeffreysprompts/core/prompts/workflows";
 import { buildScorerIndex } from "@jeffreysprompts/core/search";
 import { fetchRegistry, type RegistryCatalog } from "@/lib/registry-client";
 
-function buildSnapshot(prompts: Prompt[], source: RegistryCatalog["source"] | "embedded", version: string | null) {
+function buildSnapshot(
+  catalog: Pick<RegistryCatalog, "prompts" | "bundles" | "workflows">,
+  source: RegistryCatalog["source"] | "embedded",
+  version: string | null
+) {
+  const { prompts, bundles, workflows } = catalog;
   return {
     prompts,
+    bundles,
+    workflows,
+    bundlesMap: new Map(bundles.map((bundle) => [bundle.id, bundle])),
+    workflowsMap: new Map(workflows.map((workflow) => [workflow.id, workflow])),
     source,
     version,
     categories: [...new Set(prompts.map((prompt) => prompt.category))].sort(),
@@ -19,9 +29,14 @@ function buildSnapshot(prompts: Prompt[], source: RegistryCatalog["source"] | "e
   };
 }
 
-const embeddedSnapshot = buildSnapshot(embeddedPrompts, "embedded", null);
+const embeddedSnapshot = buildSnapshot({
+  prompts: embeddedPrompts,
+  bundles: embeddedBundles,
+  workflows: embeddedWorkflows,
+}, "embedded", null);
 interface RegistryContextValue extends ReturnType<typeof buildSnapshot> {
   refreshing: boolean;
+  initialized: boolean;
   refresh: () => Promise<void>;
 }
 
@@ -30,12 +45,14 @@ interface RegistryContextValue extends ReturnType<typeof buildSnapshot> {
 const RegistryContext = createContext<RegistryContextValue>({
   ...embeddedSnapshot,
   refreshing: false,
+  initialized: true,
   refresh: async () => {},
 });
 
 export function RegistryProvider({ children }: { children: ReactNode }) {
   const [snapshot, setSnapshot] = useState(embeddedSnapshot);
   const [refreshing, setRefreshing] = useState(false);
+  const [initialized, setInitialized] = useState(false);
   const activeRequest = useRef<{ controller: AbortController; promise: Promise<void> } | null>(null);
   const reconnectPending = useRef(false);
 
@@ -48,7 +65,7 @@ export function RegistryProvider({ children }: { children: ReactNode }) {
     const promise = (async () => {
       try {
         const catalog = await fetchRegistry(controller.signal);
-        const next = buildSnapshot(catalog.prompts, catalog.source, catalog.version);
+        const next = buildSnapshot(catalog, catalog.source, catalog.version);
         if (!controller.signal.aborted) {
           receivedLiveCatalog = catalog.source === "api";
           setSnapshot((current) => {
@@ -70,6 +87,7 @@ export function RegistryProvider({ children }: { children: ReactNode }) {
             // loading. Give the API one new attempt after that request settles.
             void refreshCatalog();
           } else {
+            setInitialized(true);
             setRefreshing(false);
           }
         }
@@ -95,7 +113,7 @@ export function RegistryProvider({ children }: { children: ReactNode }) {
     };
   }, [refresh]);
 
-  const value = useMemo(() => ({ ...snapshot, refreshing, refresh }), [snapshot, refreshing, refresh]);
+  const value = useMemo(() => ({ ...snapshot, refreshing, initialized, refresh }), [snapshot, refreshing, initialized, refresh]);
   return <RegistryContext.Provider value={value}>{children}</RegistryContext.Provider>;
 }
 

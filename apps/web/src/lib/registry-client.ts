@@ -1,15 +1,36 @@
 import { z } from "zod";
-import { PromptSchema } from "@jeffreysprompts/core/prompts";
+import { PromptSchema, workflowDefinitionSchema } from "@jeffreysprompts/core/prompts";
+import { bundles as embeddedBundles, type Bundle } from "@jeffreysprompts/core/prompts/bundles";
+import { workflows as embeddedWorkflows, type Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 
-// The browser consumes the prompt portion of the public registry. Bundle and
-// workflow pages have their own data sources; do not trust derived API facets.
+const BundleSchema = z.object({
+  id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  title: z.string().min(1),
+  description: z.string(),
+  version: z.string().min(1),
+  updatedAt: z.string(),
+  promptIds: z.array(z.string().min(1)).min(1),
+  workflow: z.string().optional(),
+  whenToUse: z.array(z.string()).optional(),
+  author: z.string(),
+  featured: z.boolean().optional(),
+  icon: z.enum(["sparkles", "rocket", "code", "file-text", "brain", "zap", "package", "star"]).optional(),
+});
+
+// Validate the entire catalog before publishing its prompts and collections together.
 const CatalogSchema = z.object({
   schemaVersion: z.literal(1),
   version: z.string().min(1),
   generatedAt: z.iso.datetime({ offset: true }),
   prompts: z.array(PromptSchema),
-  meta: z.object({ promptCount: z.number().int().nonnegative() }),
+  bundles: z.array(BundleSchema).optional(),
+  workflows: z.array(workflowDefinitionSchema).optional(),
+  meta: z.object({
+    promptCount: z.number().int().nonnegative(),
+    bundleCount: z.number().int().nonnegative().optional(),
+    workflowCount: z.number().int().nonnegative().optional(),
+  }),
 });
 
 export const REGISTRY_TIMEOUT_MS = 8_000;
@@ -18,19 +39,35 @@ export const MAX_REGISTRY_BYTES = 16 * 1024 * 1024;
 export interface RegistryCatalog {
   version: string;
   prompts: Prompt[];
+  bundles: Bundle[];
+  workflows: Workflow[];
   source: "api" | "offline";
 }
 
 function validateCatalog(value: unknown): Omit<RegistryCatalog, "source"> {
   const catalog = CatalogSchema.parse(value);
-  if (catalog.meta.promptCount !== catalog.prompts.length) {
-    throw new Error("Incomplete prompt registry");
+  for (const [name, entries, count] of [
+    ["prompt", catalog.prompts, catalog.meta.promptCount],
+    ["bundle", catalog.bundles, catalog.meta.bundleCount],
+    ["workflow", catalog.workflows, catalog.meta.workflowCount],
+  ] as const) {
+    if (count !== undefined && count !== entries?.length) {
+      throw new Error(`Incomplete ${name} registry`);
+    }
+    if (entries && new Set(entries.map((entry) => entry.id)).size !== entries.length) {
+      throw new Error(`Duplicate ${name} IDs in registry`);
+    }
   }
-  const ids = new Set(catalog.prompts.map((prompt) => prompt.id));
-  if (ids.size !== catalog.prompts.length) {
-    throw new Error("Duplicate prompt IDs in registry");
-  }
-  return { version: catalog.version, prompts: catalog.prompts };
+
+  const promptIds = new Set(catalog.prompts.map((prompt) => prompt.id));
+  // Older snapshots omitted collections. Only reuse compatible embedded definitions
+  // for omitted fields; explicit empty arrays withdraw every published collection.
+  return {
+    version: catalog.version,
+    prompts: catalog.prompts,
+    bundles: catalog.bundles ?? embeddedBundles.filter((bundle) => bundle.promptIds.every((id) => promptIds.has(id))),
+    workflows: catalog.workflows ?? embeddedWorkflows.filter((workflow) => workflow.steps.every((step) => promptIds.has(step.promptId))),
+  };
 }
 
 async function readJson(response: Response, signal: AbortSignal): Promise<unknown> {
@@ -119,7 +156,7 @@ export async function fetchRegistry(signal?: AbortSignal): Promise<RegistryCatal
   } catch {
     // An unmount/caller cancellation must not launch another request.
     signal?.throwIfAborted();
-    const catalog = await fetchCatalog("/registry.json", signal);
-    return { version: catalog.version, prompts: catalog.prompts, source: "offline" };
+    const { offlineFallback: _offlineFallback, ...catalog } = await fetchCatalog("/registry.json", signal);
+    return { ...catalog, source: "offline" };
   }
 }

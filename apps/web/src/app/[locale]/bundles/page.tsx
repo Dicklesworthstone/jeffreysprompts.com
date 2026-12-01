@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
-import { bundles } from "@jeffreysprompts/core/prompts/bundles";
-import { BundleCard } from "@/components/BundleCard";
+import { BundleGrid } from "@/components/BundleCard";
 
 export const metadata: Metadata = {
   title: "Prompt Bundles | Jeffrey's Prompts",
@@ -21,12 +20,6 @@ export const metadata: Metadata = {
 };
 
 export default function BundlesPage() {
-  // Sort bundles: featured first, then by title
-  const sortedBundles = [...bundles].sort((a, b) => {
-    if (a.featured && !b.featured) return -1;
-    if (!a.featured && b.featured) return 1;
-    return a.title.localeCompare(b.title);
-  });
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-violet-50/50 to-white dark:from-neutral-950 dark:to-neutral-900">
@@ -45,19 +38,7 @@ export default function BundlesPage() {
 
       {/* Bundle Grid */}
       <div className="container mx-auto px-4 py-12">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {sortedBundles.map((bundle, index) => (
-            <BundleCard key={bundle.id} bundle={bundle} index={index} />
-          ))}
-        </div>
-
-        {sortedBundles.length === 0 && (
-          <div className="text-center py-12">
-            <p className="text-neutral-500 dark:text-neutral-400">
-              No bundles available yet.
-            </p>
-          </div>
-        )}
+        <BundleGrid />
       </div>
     </div>
   );
