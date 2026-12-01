@@ -15,14 +15,21 @@ const NETWORK_TIMEOUT_MS = 5000;
 let cachedSnapshotPromise;
 let refreshPromise;
 
-async function fetchWithTimeout(request, options = {}) {
+async function withNetworkTimeout(operation) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), NETWORK_TIMEOUT_MS);
   try {
-    return await fetch(request, { ...options, signal: controller.signal });
+    return await operation(controller.signal);
+  } catch (error) {
+    controller.abort();
+    throw error;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+function fetchWithTimeout(request, options = {}) {
+  return withNetworkTimeout((signal) => fetch(request, { ...options, signal }));
 }
 
 function canCache(response) {
@@ -125,11 +132,16 @@ function refreshRegistry() {
   if (refreshPromise) return refreshPromise;
   refreshPromise = (async () => {
     try {
-      const responses = await Promise.all([REGISTRY_URL, REGISTRY_MANIFEST_URL].map((url) =>
-        fetchWithTimeout(url, { cache: "no-store", credentials: "omit" })
-      ));
-      const snapshot = await validateSnapshot(responses[0], responses[1]);
-      if (!snapshot) return null;
+      // Both bodies must finish under the same deadline. Releasing it when the
+      // headers arrive leaves every later refresh waiting on a stalled stream.
+      const snapshot = await withNetworkTimeout(async (signal) => {
+        const [registry, manifest] = await Promise.all([REGISTRY_URL, REGISTRY_MANIFEST_URL].map((url) =>
+          fetch(url, { signal, cache: "no-store", credentials: "omit" })
+        ));
+        const result = await validateSnapshot(registry, manifest);
+        if (!result) throw new Error("Unusable registry snapshot");
+        return result;
+      });
       const cacheName = `${REGISTRY_CACHE_PREFIX}${encodeURIComponent(snapshot.version)}-${snapshot.checksum}`;
       try {
         const cache = await caches.open(cacheName);

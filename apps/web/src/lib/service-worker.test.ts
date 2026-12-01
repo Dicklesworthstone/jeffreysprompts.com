@@ -4,7 +4,7 @@ import { createHash, webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { URL as FileURL } from "node:url";
 import { runInNewContext } from "node:vm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const origin = "https://jeffreysprompts.com";
 const source = readFileSync(new FileURL("../../public/service-worker.js", import.meta.url), "utf8");
@@ -57,7 +57,7 @@ type WorkerEvent = {
 
 function startWorker(storage = new MemoryCacheStorage()) {
   const listeners = new Map<string, (event: WorkerEvent) => void>();
-  const network = new Map<string, Response | (() => Promise<Response>)>();
+  const network = new Map<string, Response | ((options?: RequestInit) => Promise<Response>)>();
   const calls: string[] = [];
   let claimed = false;
   let skippedWaiting = false;
@@ -69,12 +69,12 @@ function startWorker(storage = new MemoryCacheStorage()) {
       skipWaiting: async () => { skippedWaiting = true; },
     },
     caches: storage,
-    fetch: async (request: string | Request) => {
+    fetch: async (request: string | Request, options?: RequestInit) => {
       const url = keyFor(request);
       calls.push(url);
       const response = network.get(url);
       if (!response) throw new TypeError("Network is offline");
-      return typeof response === "function" ? response() : response.clone();
+      return typeof response === "function" ? response(options) : response.clone();
     },
     crypto: webcrypto,
     Request, Response, Headers, URL, TextEncoder, Uint8Array, AbortController,
@@ -96,7 +96,7 @@ function startWorker(storage = new MemoryCacheStorage()) {
     storage, calls, dispatch,
     get claimed() { return claimed; },
     get skippedWaiting() { return skippedWaiting; },
-    online(path: string, response: Response | (() => Promise<Response>)) { network.set(keyFor(path), response); },
+    online(path: string, response: Response | ((options?: RequestInit) => Promise<Response>)) { network.set(keyFor(path), response); },
     offline() { network.clear(); },
     fetch(path: string, navigate = false, headers?: HeadersInit) {
       const request = new Request(keyFor(path), { headers });
@@ -199,6 +199,41 @@ describe("public service worker", () => {
       const event = worker.fetch("/api/prompts");
       expect((await event.response!).status).toBe(status);
       await event.done;
+    }
+  });
+
+  it("bounds a stalled registry body and accepts the next healthy refresh", async () => {
+    const storage = new MemoryCacheStorage();
+    const old = registryFixture("1.0.0");
+    const next = registryFixture("2.0.0");
+    await seedSnapshot(storage, "jfp-registry-1.0.0", old);
+    let signal: AbortSignal | null | undefined;
+    vi.useFakeTimers();
+    try {
+      const stalled = startWorker(storage);
+      stalled.online("/registry.manifest.json", jsonResponse(next.manifest));
+      stalled.online("/registry.json", async (options) => {
+        signal = options?.signal;
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("{"));
+            signal?.addEventListener("abort", () => controller.error(new Error("aborted")), { once: true });
+          },
+        }));
+      });
+      const event = stalled.fetch("/registry.json");
+      expect(await (await event.response!).json()).toEqual(old.registry);
+      await vi.advanceTimersByTimeAsync(5001);
+      expect(signal?.aborted).toBe(true);
+      await event.done;
+
+      stalled.online("/registry.json", jsonResponse(next.registry));
+      await stalled.fetch("/registry.json").done;
+      const refreshed = stalled.fetch("/registry.json");
+      expect(await (await refreshed.response!).json()).toEqual(next.registry);
+      await refreshed.done;
+    } finally {
+      vi.useRealTimers();
     }
   });
 
