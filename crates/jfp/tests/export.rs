@@ -417,3 +417,61 @@ fn browser_json_round_trips_unresolved_and_repeated_steps_across_all_outputs() {
         assert!(!root.join("rejected").exists());
     }
 }
+
+#[test]
+fn authored_prompt_exports_agree_across_stdout_json_files_and_bundles() {
+    let dir = tempdir().unwrap();
+    let local = dir.path().join("jfp/.config/jfp/local");
+    fs::create_dir_all(&local).unwrap();
+    let ticks = "`".repeat(101);
+    let body = format!("{ticks}rust\nReview {{{{STYLE}}}} and preserve this entire body.\n{ticks}");
+    let prompt = json!({
+        "id":"authored-export", "title":"Authored export", "description":"Review: \"all\" changes\nPreserve # details",
+        "category":"testing", "tags":["local"], "author":"Author", "version":"1.2.0", "created":"2026-01-01",
+        "twitter":"@author", "content":body,
+        "whenToUse":["Before a release"], "tips":["Read every finding"], "examples":["Review a diff"],
+        "variables":[{"name":"STYLE","label":"Review style","type":"select","required":true,
+            "default":"brief","options":["brief","detailed"]}]
+    });
+    fs::write(local.join("authored.json"), prompt.to_string()).unwrap();
+    let mut markdown = String::new();
+    for format in ["md", "skill"] {
+        let raw = export(dir.path(), &["authored-export", "--format", format, "--stdout"]);
+        assert!(raw.status.success(), "{raw:?}");
+        let content = String::from_utf8(raw.stdout.clone()).unwrap();
+        assert!(content.contains(&body));
+        assert!(content.contains("Review style (select, required)"));
+        assert!(content.contains("Choices: brief, detailed"));
+        assert!(content.contains("## When to Use\n\n- Before a release"));
+        assert!(content.contains("## Tips\n\n- Read every finding"));
+        assert!(content.contains("## Examples\n\n- Review a diff"));
+        let wrapped = successful(export(dir.path(),
+            &["authored-export", "--format", format, "--stdout", "--json"]));
+        assert_eq!(wrapped["exported"][0]["content"], content);
+        let output_dir = format!("out-{format}");
+        let written = successful(export(dir.path(),
+            &["authored-export", "--format", format, "--output-dir", &output_dir, "--json"]));
+        let written_path = written["exported"][0]["file"].as_str().unwrap();
+        assert_eq!(fs::read(dir.path().join(written_path)).unwrap(), raw.stdout);
+        if format == "skill" {
+            let (yaml, _) = content.strip_prefix("---\n").unwrap().split_once("\n---\n").unwrap();
+            let header: Value = serde_yaml_ng::from_str(yaml).unwrap();
+            assert_eq!(header["name"], "authored-export");
+            assert_eq!(header["description"], prompt["description"]);
+            assert_eq!(header["version"], "1.2.0");
+            assert_eq!(header["author"], "Author");
+            assert_eq!(header["tags"], json!(["local"]));
+            assert_eq!(header["x_jfp_generated"], true);
+        } else {
+            let safe_fence = "`".repeat(102);
+            assert!(content.contains(&format!("{safe_fence}\n{body}\n{safe_fence}")));
+            assert!(content.contains("**Author:** Author (@author)"));
+            markdown = content;
+        }
+    }
+    let bundle = successful(export(dir.path(),
+        &["authored-export", "--bundle", "review-kit", "--stdout", "--json"]));
+    assert!(bundle["exported"][0]["content"].as_str().unwrap().contains(&markdown));
+    assert!(!dir.path().join(".claude").exists());
+    assert!(!dir.path().join("jfp/.config/claude").exists());
+}

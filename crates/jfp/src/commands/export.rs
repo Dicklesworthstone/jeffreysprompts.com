@@ -326,11 +326,21 @@ pub fn run(
         );
     }
 
-    let documents = prompts.into_iter().map(|prompt| {
-        let content = format_prompt(prompt, format);
-        (prompt.id.clone(), content)
-    });
-    publish(documents, format, output_dir, stdout, use_json)
+    // Finish rendering every selected document before creating output files.
+    let documents: anyhow::Result<Vec<_>> = prompts.into_iter().map(|prompt| {
+        let content = if format == "skill" {
+            format_skill(prompt)?
+        } else {
+            format_markdown(prompt)
+        };
+        Ok((prompt.id.clone(), content))
+    }).collect();
+    match documents {
+        Ok(documents) => publish(documents.into_iter(), format, output_dir, stdout, use_json),
+        Err(error) => fail(use_json, serde_json::json!({
+            "error": "serialization_error", "message": error.to_string(),
+        })),
+    }
 }
 
 fn publish(
@@ -498,77 +508,122 @@ pub(super) fn format_bundle(name: &str, bundle: Option<&CatalogBundle>, prompts:
         let anchor = prompt.id.replace('&', "&amp;").replace('"', "&quot;")
             .replace('<', "&lt;").replace('>', "&gt;");
         output.push_str(&format!("\n---\n\n<a id=\"{anchor}\"></a>\n\n"));
-        output.push_str(&format_prompt(prompt, "md"));
+        output.push_str(&format_markdown(prompt));
     }
     output
 }
 
-/// Format a prompt for export
-fn format_prompt(prompt: &Prompt, format: &str) -> String {
-    let mut output = String::new();
-
-    match format {
-        "skill" => {
-            // Skill format (SKILL.md style)
-            output.push_str(&format!("# {}\n\n", prompt.title));
-
-            if let Some(desc) = &prompt.description {
-                output.push_str(&format!("> {}\n\n", desc));
+/// Keep authored instructions available in standalone exports and MCP bundles.
+fn append_prompt_guidance(output: &mut String, prompt: &Prompt) {
+    if !prompt.variables.is_empty() {
+        output.push_str("\n## Variables\n\n");
+        for variable in &prompt.variables {
+            let required = if variable.required { "required" } else { "optional" };
+            output.push_str(&format!("- `{{{{{}}}}}`: {} ({}, {required})\n",
+                variable.name, variable.label.as_deref().unwrap_or(&variable.name),
+                format!("{:?}", variable.var_type).to_lowercase()));
+            if let Some(description) = &variable.description {
+                output.push_str(&format!("  {description}\n"));
             }
-
-            output.push_str("## Metadata\n\n");
-            output.push_str(&format!("- **ID**: {}\n", prompt.id));
-            if let Some(cat) = &prompt.category {
-                output.push_str(&format!("- **Category**: {}\n", cat));
+            if let Some(default) = &variable.default {
+                output.push_str(&format!("  Default: {default}\n"));
             }
-            if !prompt.tags.is_empty() {
-                output.push_str(&format!("- **Tags**: {}\n", prompt.tags.join(", ")));
+            if !variable.options.is_empty() {
+                output.push_str(&format!("  Choices: {}\n", variable.options.join(", ")));
             }
-            output.push('\n');
-
-            if !prompt.variables.is_empty() {
-                output.push_str("## Variables\n\n");
-                for var in &prompt.variables {
-                    output.push_str(&format!("- `{{{{{}}}}}`", var.name));
-                    if let Some(desc) = &var.description {
-                        output.push_str(&format!(": {}", desc));
-                    }
-                    if let Some(def) = &var.default {
-                        output.push_str(&format!(" (default: {})", def));
-                    }
-                    output.push('\n');
-                }
-                output.push('\n');
-            }
-
-            output.push_str("## Prompt\n\n");
-            output.push_str("```\n");
-            output.push_str(&prompt.content);
-            output.push_str("\n```\n");
-        }
-        _ => {
-            // Standard markdown
-            output.push_str(&format!("# {}\n\n", prompt.title));
-
-            if let Some(desc) = &prompt.description {
-                output.push_str(&format!("{}\n\n", desc));
-            }
-
-            if let Some(cat) = &prompt.category {
-                output.push_str(&format!("**Category**: {}\n\n", cat));
-            }
-
-            if !prompt.tags.is_empty() {
-                output.push_str(&format!("**Tags**: {}\n\n", prompt.tags.join(", ")));
-            }
-
-            output.push_str("---\n\n");
-            output.push_str(&prompt.content);
-            output.push('\n');
         }
     }
+    for (heading, items) in [
+        ("When to Use", &prompt.metadata.when_to_use),
+        ("Tips", &prompt.metadata.tips),
+        ("Examples", &prompt.metadata.examples),
+    ] {
+        if !items.is_empty() {
+            output.push_str(&format!("\n## {heading}\n\n"));
+            for item in items {
+                output.push_str(&format!("- {item}\n"));
+            }
+        }
+    }
+}
 
+fn prompt_source_url(prompt: &Prompt) -> String {
+    if prompt.is_local {
+        // Scratchpad prompts are private and have no published detail page.
+        "https://jeffreysprompts.com".into()
+    } else {
+        format!("https://jeffreysprompts.com/prompts/{}", anchor_fragment(&prompt.id))
+    }
+}
+
+fn append_prompt_source(output: &mut String, prompt: &Prompt) {
+    output.push_str(&format!("\n---\n\n*From [JeffreysPrompts.com]({})*\n", prompt_source_url(prompt)));
+}
+
+/// Render a complete standalone prompt, also used for every bundle member.
+fn format_markdown(prompt: &Prompt) -> String {
+    let mut output = format!("# {}\n\n", prompt.title);
+    if let Some(description) = &prompt.description {
+        output.push_str(&format!("> {description}\n\n"));
+    }
+    if let Some(category) = &prompt.category {
+        output.push_str(&format!("**Category:** {category}\n"));
+    }
+    if !prompt.tags.is_empty() {
+        output.push_str(&format!("**Tags:** {}\n", prompt.tags.join(", ")));
+    }
+    if let Some(author) = &prompt.author {
+        output.push_str(&format!("**Author:** {author}"));
+        if let Some(twitter) = &prompt.metadata.twitter {
+            output.push_str(&format!(" ({twitter})"));
+        }
+        output.push('\n');
+    }
+    if let Some(version) = &prompt.version {
+        output.push_str(&format!("**Version:** {version}\n"));
+    }
+    let longest = prompt.content.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(3.max(longest + 1));
+    output.push_str(&format!("\n## Prompt\n\n{fence}\n{}\n{fence}\n", prompt.content));
+    append_prompt_guidance(&mut output, prompt);
+    append_prompt_source(&mut output, prompt);
     output
+}
+
+#[derive(Serialize)]
+struct SkillMetadata<'a> {
+    name: &'a str,
+    description: &'a str,
+    version: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<&'a str>,
+    tags: &'a [String],
+    source: String,
+    x_jfp_generated: bool,
+}
+
+/// Export the already-supported skill document without installing or managing it.
+fn format_skill(prompt: &Prompt) -> anyhow::Result<String> {
+    let metadata = SkillMetadata {
+        name: &prompt.id,
+        description: prompt.description.as_deref().filter(|text| !text.trim().is_empty())
+            .unwrap_or(&prompt.title),
+        version: prompt.version.as_deref().unwrap_or("1.0.0"),
+        author: prompt.author.as_deref(),
+        category: prompt.category.as_deref(),
+        tags: &prompt.tags,
+        source: prompt_source_url(prompt),
+        x_jfp_generated: true,
+    };
+    // A YAML serializer preserves quoted, multiline and numeric-looking values.
+    let frontmatter = serde_yaml_ng::to_string(&metadata)?;
+    let mut output = format!("---\n{frontmatter}---\n\n# {}\n\n{}\n",
+        prompt.title, prompt.content);
+    append_prompt_guidance(&mut output, prompt);
+    append_prompt_source(&mut output, prompt);
+    Ok(output)
 }
 
 #[cfg(test)]
@@ -578,7 +633,82 @@ mod tests {
 
     use tempfile::tempdir;
 
-    use super::{build_safe_export_filename, validate_export_target_path};
+    use super::{build_safe_export_filename, format_bundle, format_markdown, format_skill, validate_export_target_path};
+    use crate::types::Prompt;
+
+    #[test]
+    fn skill_frontmatter_roundtrips_special_values_and_retains_raw_instructions() {
+        let mut prompt = Prompt::new("safe-name", "Quoted prompt", "```rust\nlet value = true;\n```\nReview {{NAME}}.");
+        prompt.version = Some("1.2.3".into());
+        prompt.author = Some("A: \"quoted\" author".into());
+        prompt.category = Some("testing".into());
+        prompt.tags = vec!["true".into(), "tag: value".into(), "quoted\"tag".into()];
+        prompt.metadata = serde_json::from_value(serde_json::json!({
+            "whenToUse":["Before a release"], "tips":["Read every finding"], "examples":["Review the latest diff"]
+        })).unwrap();
+        prompt.variables = serde_json::from_value(serde_json::json!([
+            {"name":"NAME","label":"Project name","type":"text","required":true,"default":"Atlas"}
+        ])).unwrap();
+        for description in ["true", "123", "Review: # notes", "First line\n---\nname: injected\n\"Unicode 🦀\""] {
+            prompt.description = Some(description.into());
+            let document = format_skill(&prompt).unwrap();
+            let (yaml, body) = document.strip_prefix("---\n").unwrap().split_once("\n---\n").unwrap();
+            let metadata: serde_json::Value = serde_yaml_ng::from_str(yaml).unwrap();
+            assert_eq!(metadata["name"], prompt.id);
+            assert_eq!(metadata["description"], description);
+            assert_eq!(metadata["version"], "1.2.3");
+            assert_eq!(metadata["author"], prompt.author.as_deref().unwrap());
+            assert_eq!(metadata["category"], "testing");
+            assert_eq!(metadata["tags"], serde_json::json!(prompt.tags));
+            assert_eq!(metadata["x_jfp_generated"], true);
+            assert_eq!(metadata["source"], "https://jeffreysprompts.com/prompts/safe-name");
+            assert!(body.contains(&prompt.content));
+            assert!(body.contains("Project name (text, required)"));
+            assert!(body.contains("Default: Atlas"));
+            assert!(body.contains("## When to Use\n\n- Before a release"));
+            assert!(body.contains("## Tips\n\n- Read every finding"));
+            assert!(body.contains("## Examples\n\n- Review the latest diff"));
+            assert!(!body.contains("## Metadata"));
+        }
+    }
+
+    #[test]
+    fn markdown_and_bundle_exports_keep_authored_guidance_and_nested_fences() {
+        let ticks = "`".repeat(120);
+        let mut prompt = Prompt::new("review", "Review", format!("{ticks}\nRaw prompt\n{ticks}"));
+        prompt.description = Some("Review every change".into());
+        prompt.author = Some("Author".into());
+        prompt.version = Some("2.0.0".into());
+        prompt.metadata = serde_json::from_value(serde_json::json!({
+            "twitter":"@author", "whenToUse":["Before release"], "tips":["Check evidence"], "examples":["Review this diff"]
+        })).unwrap();
+        let markdown = format_markdown(&prompt);
+        let safe_fence = "`".repeat(121);
+        assert!(markdown.contains(&format!("{safe_fence}\n{}\n{safe_fence}\n", prompt.content)));
+        assert!(markdown.contains("**Author:** Author (@author)"));
+        assert!(markdown.contains("**Version:** 2.0.0"));
+        for guidance in ["## When to Use\n\n- Before release", "## Tips\n\n- Check evidence", "## Examples\n\n- Review this diff"] {
+            assert!(markdown.contains(guidance));
+        }
+        assert!(markdown.ends_with("https://jeffreysprompts.com/prompts/review)*\n"));
+        let bundle = format_bundle("review-kit", None, &[&prompt]);
+        assert!(bundle.contains(&markdown));
+        assert_eq!(bundle.matches("Raw prompt").count(), 1);
+    }
+
+    #[test]
+    fn legacy_and_local_skills_have_required_metadata_without_inventing_a_public_page() {
+        let mut prompt = Prompt::new("private-prompt", "Private prompt", "My private instructions");
+        prompt.is_local = true;
+        let skill = format_skill(&prompt).unwrap();
+        let (yaml, _) = skill.strip_prefix("---\n").unwrap().split_once("\n---\n").unwrap();
+        let metadata: serde_json::Value = serde_yaml_ng::from_str(yaml).unwrap();
+        assert_eq!(metadata["description"], "Private prompt");
+        assert_eq!(metadata["version"], "1.0.0");
+        assert_eq!(metadata["source"], "https://jeffreysprompts.com");
+        assert!(!skill.contains("/prompts/private-prompt"));
+        assert!(!format_markdown(&prompt).contains("/prompts/private-prompt"));
+    }
 
     #[test]
     fn build_safe_export_filename_accepts_slug_like_ids() {
