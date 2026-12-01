@@ -359,6 +359,8 @@ impl Database {
         Ok(conn.query_row(
             "SELECT version, CASE WHEN version = snapshot_version AND source = ?1 AND ?1 != ''
                  AND EXISTS (SELECT 1 FROM registry_meta WHERE key = 'registry_bundle_ids')
+                 AND EXISTS (SELECT 1 FROM registry_meta WHERE key = 'registry_bundle_definitions')
+                 AND (SELECT value FROM registry_meta WHERE key = 'registry_bundle_version') = version
                  AND (SELECT value FROM registry_meta WHERE key = 'registry_workflow_version') = version
                  THEN etag END
              FROM (SELECT
@@ -389,7 +391,7 @@ impl Database {
             }
             RegistryResponse::Snapshot { prompts, bundles, workflows, etag } => {
                 Self::replace_registry_rows(&tx, &prompts)?;
-                Self::replace_registry_bundles(&tx, &prompts, &bundles)?;
+                Self::replace_registry_bundles(&tx, &prompts, &bundles, synced_at)?;
                 Self::store_workflows(&tx, &prompts, &workflows, synced_at)?;
                 Self::set_meta_in(&tx, "data_version", synced_at)?;
                 Self::set_meta_in(&tx, "registry_http_version", synced_at)?;
@@ -415,7 +417,6 @@ impl Database {
 
     /// Reconcile public rows while preserving saved and local prompt overrides.
     fn replace_registry_rows(tx: &Connection, prompts: &[Prompt]) -> Result<()> {
-        ensure!(!prompts.is_empty(), "Registry snapshot contains no prompts");
         let incoming_ids = validate_snapshot_ids(prompts)?;
         ensure!(
             prompts.iter().all(|prompt| !prompt.is_local && prompt.saved_at.is_none()),
@@ -454,7 +455,7 @@ impl Database {
 
     // Keep the publisher's order, and replace only groups owned by the previous
     // public snapshot. Foreign keys enforce the same membership in SQLite.
-    fn replace_registry_bundles(conn: &Connection, prompts: &[Prompt], bundles: &[CatalogBundle]) -> Result<()> {
+    fn replace_registry_bundles(conn: &Connection, prompts: &[Prompt], bundles: &[CatalogBundle], version: &str) -> Result<()> {
         let prompt_ids: HashSet<&str> = prompts.iter().map(|p| p.id.as_str()).collect();
         Self::clear_registry_bundles(conn)?;
         let mut ids = Vec::with_capacity(bundles.len());
@@ -470,14 +471,20 @@ impl Database {
             }
             ids.push(&bundle.id);
         }
-        Self::set_meta_in(conn, "registry_bundle_ids", &serde_json::to_string(&ids)?)
+        Self::set_meta_in(conn, "registry_bundle_ids", &serde_json::to_string(&ids)?)?;
+        // Retain authored instructions and full ordered membership independently
+        // of relational rows, which can change when a prompt is removed.
+        Self::set_meta_in(conn, "registry_bundle_definitions", &serde_json::to_string(bundles)?)?;
+        Self::set_meta_in(conn, "registry_bundle_version", version)
     }
 
     fn clear_registry_bundles(conn: &Connection) -> Result<()> {
         conn.execute("DELETE FROM bundles WHERE id IN (
             SELECT j.value FROM registry_meta m, json_each(m.value) j WHERE m.key = 'registry_bundle_ids'
         )", [])?;
-        conn.execute("DELETE FROM registry_meta WHERE key = 'registry_bundle_ids'", [])?;
+        conn.execute("DELETE FROM registry_meta WHERE key IN (
+            'registry_bundle_ids', 'registry_bundle_definitions', 'registry_bundle_version'
+        )", [])?;
         Ok(())
     }
 
@@ -543,6 +550,18 @@ impl Database {
     }
 
     fn catalog_bundle_definitions(&self) -> Result<Vec<CatalogBundle>> {
+        // A previous binary may refresh normalized rows while leaving newer
+        // metadata behind. Only read instructions from the matching snapshot.
+        let snapshot: Option<String> = self.conn.query_row(
+            "SELECT definitions.value FROM registry_meta definitions
+             JOIN registry_meta version ON version.key = 'registry_bundle_version'
+             JOIN registry_meta http ON http.key = 'registry_http_version'
+             WHERE definitions.key = 'registry_bundle_definitions' AND version.value = http.value",
+            [], |row| row.get(0),
+        ).optional()?;
+        if let Some(snapshot) = snapshot {
+            return Ok(serde_json::from_str(&snapshot)?);
+        }
         let ids: Option<String> = self.conn.query_row("SELECT value FROM registry_meta WHERE key = 'registry_bundle_ids'",
             [], |row| row.get(0)).optional()?;
         let bundles = if let Some(ids) = ids {
@@ -555,7 +574,10 @@ impl Database {
             while let Some(row) = rows.next()? {
                 let id: String = row.get(0)?;
                 if bundles.last().is_none_or(|b| b.id != id) {
-                    bundles.push(CatalogBundle { id, title: row.get(1)?, description: row.get(2)?, prompt_ids: vec![] });
+                    bundles.push(CatalogBundle {
+                        id, title: row.get(1)?, description: row.get(2)?, prompt_ids: vec![],
+                        workflow: None, when_to_use: Vec::new(),
+                    });
                 }
                 if let Some(member) = row.get::<_, Option<String>>(3)? {
                     bundles.last_mut().expect("bundle for current row").prompt_ids.push(member);
@@ -563,7 +585,16 @@ impl Database {
             }
             bundles
         } else {
-            crate::registry::bundled_bundles().to_vec()
+            // Recover old seeded catalogs only when all embedded prompts remain
+            // and no remote snapshot has claimed this store.
+            let bundled_ids: Vec<_> = crate::registry::bundled_prompts().into_iter().map(|p| p.id).collect();
+            let embedded: bool = self.conn.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM registry_meta WHERE key IN ('last_sync', 'registry_http_version'))
+                 AND NOT EXISTS(SELECT 1 FROM json_each(?1) j
+                     WHERE NOT EXISTS(SELECT 1 FROM prompts p WHERE p.id = j.value))",
+                [serde_json::to_string(&bundled_ids)?], |row| row.get(0),
+            )?;
+            if embedded { crate::registry::bundled_bundles().to_vec() } else { Vec::new() }
         };
         Ok(bundles)
     }
@@ -627,12 +658,13 @@ impl Database {
     }
 
     /// Used by MCP to publish definitions and prompt bodies from the same read transaction.
-    pub fn snapshot_catalog(&self) -> Result<(Vec<Prompt>, Vec<Workflow>)> {
+    pub fn snapshot_catalog(&self) -> Result<(Vec<Prompt>, Vec<CatalogBundle>, Vec<Workflow>)> {
         let tx = self.conn.unchecked_transaction()?;
+        let bundles = self.catalog_bundle_definitions()?;
         let workflows = self.read_workflows(&tx)?;
         let prompts = self.list_prompts()?;
         tx.commit()?;
-        Ok((prompts, workflows))
+        Ok((prompts, bundles, workflows))
     }
 
     pub fn workflow_summaries(&self) -> Result<(Vec<Workflow>, HashMap<String, String>)> {
@@ -694,6 +726,7 @@ impl Database {
         Self::set_meta_in(&tx, "catalog_initialized", "1")?;
         // Restoring a snapshot (even one with the same version) invalidates its HTTP identity.
         Self::clear_registry_bundles(&tx)?;
+        Self::set_meta_in(&tx, "registry_bundle_ids", "[]")?;
         // JSONL backups contain prompts only. Do not attach the previous
         // publisher's workflows or the embedded workflow to this new catalog.
         Self::set_meta_in(&tx, "registry_workflows", "[]")?;
@@ -1156,7 +1189,7 @@ mod tests {
         let url = crate::registry::DEFAULT_REGISTRY_URL;
         let mut db = Database::in_memory()?;
         db.ensure_catalog()?;
-        assert_eq!(db.snapshot_catalog()?.1, crate::registry::bundled_workflows());
+        assert_eq!(db.snapshot_catalog()?.2, crate::registry::bundled_workflows());
         db.conn.execute("DELETE FROM registry_meta WHERE key = 'registry_workflows'", [])?;
         assert_eq!(db.workflow_summaries()?.0, crate::registry::bundled_workflows());
         let workflow: Workflow = serde_json::from_value(serde_json::json!({
@@ -1209,6 +1242,7 @@ mod tests {
         let make_group = |id: &str, members: &[&str]| CatalogBundle {
             id: id.into(), title: id.to_uppercase(), description: None,
             prompt_ids: members.iter().map(|id| id.to_string()).collect(),
+            workflow: None, when_to_use: Vec::new(),
         };
         let snapshot = |title: &str, bundles| RegistryResponse::Snapshot {
             prompts: vec![Prompt::new("one", title, "first body"), Prompt::new("two", "Second", "second body")],
@@ -1622,7 +1656,6 @@ mod tests {
         let mut invalid_source = valid.clone();
         invalid_source.is_local = true;
         let cases = [
-            vec![],
             vec![valid.clone(), valid.clone()],
             vec![blank],
             vec![invalid_source],
@@ -1694,6 +1727,84 @@ mod tests {
         )?;
         db.conn.pragma_update(None, "foreign_keys", "ON")?;
         assert!(!db.integrity_check()?);
+        Ok(())
+    }
+
+    #[test]
+    fn bundle_instructions_are_versioned_and_keep_required_membership() -> Result<()> {
+        let mut db = Database::in_memory()?;
+        let url = crate::registry::DEFAULT_REGISTRY_URL;
+        let bundle = CatalogBundle {
+            id: "release".into(), title: "Release".into(), description: Some("Two checks".into()),
+            prompt_ids: vec!["first".into(), "second".into()],
+            workflow: Some("Run the checks in order.".into()),
+            when_to_use: vec!["Before release".into()],
+        };
+        let expected = db.registry_state(url)?;
+        db.apply_registry_response(url, &expected, crate::types::RegistryResponse::Snapshot {
+            prompts: vec![Prompt::new("first", "First", "First body"), Prompt::new("second", "Second", "Second body")],
+            bundles: vec![bundle.clone()], workflows: Vec::new(), etag: Some("etag-one".into()),
+        }, "version-one")?;
+        assert_eq!(db.catalog_bundles()?.0, vec![bundle.clone()]);
+        assert_eq!(db.registry_state(url)?.etag.as_deref(), Some("etag-one"));
+
+        // Legacy readers can still use normalized rows, but a full refresh is
+        // required before a cache lacking authored instructions can revalidate.
+        db.conn.execute("DELETE FROM registry_meta WHERE key='registry_bundle_version'", [])?;
+        assert!(db.registry_state(url)?.etag.is_none());
+        assert!(db.catalog_bundles()?.0[0].workflow.is_none());
+        db.set_meta("registry_bundle_version", "version-one")?;
+        db.set_meta("registry_http_version", "older-binary-refresh")?;
+        assert!(db.catalog_bundles()?.0[0].workflow.is_none());
+        db.set_meta("registry_http_version", "version-one")?;
+        assert_eq!(db.catalog_bundles()?.0, vec![bundle.clone()]);
+        db.conn.execute("DELETE FROM registry_meta WHERE key='registry_bundle_definitions'", [])?;
+        assert!(db.registry_state(url)?.etag.is_none());
+        db.set_meta("registry_bundle_definitions", &serde_json::to_string(&vec![bundle.clone()])?)?;
+
+        // Cascading row removal must not silently turn a two-prompt bundle
+        // into a complete one-prompt document.
+        db.conn.execute("DELETE FROM prompts WHERE id='first'", [])?;
+        let (prompts, bundles, _) = db.snapshot_catalog()?;
+        assert!(!prompts.iter().any(|prompt| prompt.id == "first"));
+        assert_eq!(bundles, vec![bundle]);
+
+        db.replace_prompts(&[Prompt::new("restored", "Restored", "Personal backup")], "restored")?;
+        assert!(!db.catalog_bundles()?.0.iter().any(|bundle| bundle.id == "release"));
+        Ok(())
+    }
+
+    #[test]
+    fn authoritative_empty_registry_withdraws_public_rows_and_preserves_personal_prompts() -> Result<()> {
+        let mut db = Database::in_memory()?;
+        db.ensure_catalog()?;
+        let mut local = Prompt::new("private-local", "Local", "privateword");
+        local.is_local = true;
+        let mut saved = Prompt::new("private-saved", "Saved", "savedword");
+        saved.saved_at = Some("2026-01-01".into());
+        db.bulk_upsert_prompts(&[local.clone(), saved.clone()])?;
+        let url = crate::registry::DEFAULT_REGISTRY_URL;
+        let expected = db.registry_state(url)?;
+        let count = db.apply_registry_response(url, &expected, crate::types::RegistryResponse::Snapshot {
+            prompts: Vec::new(), bundles: Vec::new(), workflows: Vec::new(),
+            etag: Some("empty-catalog".into()),
+        }, "withdrawn")?;
+        assert_eq!(count, 2);
+        assert_eq!(db.get_prompt("private-local")?, Some(local));
+        assert_eq!(db.get_prompt("private-saved")?, Some(saved));
+        assert!(db.get_prompt("idea-wizard")?.is_none());
+        assert!(db.catalog_bundles()?.0.is_empty());
+        assert!(db.workflow_summaries()?.0.is_empty());
+        assert!(db.search("brainstorm", 10)?.is_empty());
+        assert_eq!(db.search("privateword", 10)?.len(), 1);
+        db.ensure_catalog()?;
+        assert_eq!(db.list_prompts()?.len(), 2);
+        let installed = db.registry_state(url)?;
+        assert_eq!(installed.etag.as_deref(), Some("empty-catalog"));
+        db.apply_registry_response(url, &installed, crate::types::RegistryResponse::NotModified, "revalidated")?;
+        assert_eq!(db.get_meta("data_version")?, "withdrawn");
+        assert_eq!(db.list_prompts()?.len(), 2);
+        assert!(db.snapshot_catalog()?.1.is_empty());
         Ok(())
     }
 

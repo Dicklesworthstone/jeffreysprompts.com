@@ -462,7 +462,7 @@ fn anchor_fragment(id: &str) -> String {
     fragment
 }
 
-fn format_bundle(name: &str, bundle: Option<&CatalogBundle>, prompts: &[&Prompt]) -> String {
+pub(super) fn format_bundle(name: &str, bundle: Option<&CatalogBundle>, prompts: &[&Prompt]) -> String {
     let title = bundle.map_or(name, |bundle| bundle.title.as_str());
     let mut output = format!(
         "# {title}\n\nA collection of {} prompts from JeffreysPrompts.com\n\n",
@@ -471,6 +471,22 @@ fn format_bundle(name: &str, bundle: Option<&CatalogBundle>, prompts: &[&Prompt]
     if let Some(description) = bundle.and_then(|bundle| bundle.description.as_deref()) {
         output.push_str(description);
         output.push_str("\n\n");
+    }
+    if let Some(bundle) = bundle {
+        if let Some(workflow) = &bundle.workflow {
+            output.push_str("## Workflow\n\n");
+            output.push_str(workflow);
+            output.push_str("\n\n");
+        }
+        if !bundle.when_to_use.is_empty() {
+            output.push_str("## When to Use This Bundle\n\n");
+            for use_case in &bundle.when_to_use {
+                output.push_str("- ");
+                output.push_str(use_case);
+                output.push('\n');
+            }
+            output.push('\n');
+        }
     }
     output.push_str("## Table of Contents\n\n");
     for prompt in prompts {

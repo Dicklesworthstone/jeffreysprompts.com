@@ -24,10 +24,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
+use crate::commands::export::format_bundle;
 use crate::commands::render::{DEFAULT_MAX_CONTEXT, compile_text};
 use crate::commands::workflows::markdown;
 use crate::storage::{Database, db_path};
-use crate::types::{Prompt, Workflow};
+use crate::types::{CatalogBundle, Prompt, Workflow};
 
 const PAGE_SIZE: usize = 100;
 const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
@@ -35,6 +36,7 @@ const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 struct Catalog {
     path: PathBuf,
     prompts: Vec<Prompt>,
+    bundles: Vec<CatalogBundle>,
     workflows: Vec<Workflow>,
     revision: String,
     search: Database,
@@ -43,12 +45,12 @@ struct Catalog {
 impl Catalog {
     fn load() -> Result<Self> {
         let db = Database::open_installed_catalog()?;
-        let (prompts, workflows) = Self::read_snapshot(&db, false)?;
-        Self::from_snapshot(db_path(), prompts, workflows)
+        let (prompts, bundles, workflows) = Self::read_snapshot(&db, false)?;
+        Self::from_snapshot(db_path(), prompts, bundles, workflows)
     }
 
-    fn read_snapshot(db: &Database, strict: bool) -> Result<(Vec<Prompt>, Vec<Workflow>)> {
-        let (mut prompts, mut workflows) = db.snapshot_catalog()?;
+    fn read_snapshot(db: &Database, strict: bool) -> Result<(Vec<Prompt>, Vec<CatalogBundle>, Vec<Workflow>)> {
+        let (mut prompts, mut bundles, mut workflows) = db.snapshot_catalog()?;
         // MCP already maintains its own in-memory search index. Merge the
         // current scratchpad directly into this snapshot on startup and reload.
         let locals = crate::registry::local::read_catalog(strict)?;
@@ -62,7 +64,13 @@ impl Catalog {
         } else {
             prompts.sort_by(|left, right| left.id.cmp(&right.id));
         }
-        // Only advertise workflows that can be read in full in this snapshot.
+        // Advertise only resources whose complete contents exist in this snapshot.
+        bundles.retain(|bundle| {
+            !bundle.prompt_ids.is_empty() && bundle.prompt_ids.iter().all(|id| {
+                prompts.binary_search_by(|prompt| prompt.id.cmp(id)).is_ok()
+            })
+        });
+        bundles.sort_by(|left, right| left.id.cmp(&right.id));
         workflows.retain(|workflow| {
             workflow.steps.iter().all(|step| {
                 prompts
@@ -71,29 +79,31 @@ impl Catalog {
             })
         });
         workflows.sort_by(|left, right| left.id.cmp(&right.id));
-        Ok((prompts, workflows))
+        Ok((prompts, bundles, workflows))
     }
 
     fn from_snapshot(
         path: PathBuf,
         prompts: Vec<Prompt>,
+        bundles: Vec<CatalogBundle>,
         workflows: Vec<Workflow>,
     ) -> Result<Self> {
-        let revision = Self::revision(&prompts, &workflows)?;
+        let revision = Self::revision(&prompts, &bundles, &workflows)?;
         let mut search = Database::in_memory()?;
         search.bulk_upsert_prompts(&prompts)?;
         Ok(Self {
             path,
             prompts,
+            bundles,
             workflows,
             revision,
             search,
         })
     }
 
-    fn revision(prompts: &[Prompt], workflows: &[Workflow]) -> Result<String> {
+    fn revision(prompts: &[Prompt], bundles: &[CatalogBundle], workflows: &[Workflow]) -> Result<String> {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        serde_json::to_vec(&(prompts, workflows))?.hash(&mut hasher);
+        serde_json::to_vec(&(prompts, bundles, workflows))?.hash(&mut hasher);
         Ok(format!("{:016x}", hasher.finish()))
     }
 
@@ -105,13 +115,14 @@ impl Catalog {
             "The installed prompt database is unavailable"
         );
         let db = Database::open_at(&self.path)?;
-        let (prompts, workflows) = Self::read_snapshot(&db, true)?;
+        let (prompts, bundles, workflows) = Self::read_snapshot(&db, true)?;
         if prompts != self.prompts {
             // Publish data and its search index together, including an explicit
             // empty import. Failed reads/rebuilds leave this snapshot untouched.
-            *self = Self::from_snapshot(self.path.clone(), prompts, workflows)?;
-        } else if workflows != self.workflows {
-            self.revision = Self::revision(&prompts, &workflows)?;
+            *self = Self::from_snapshot(self.path.clone(), prompts, bundles, workflows)?;
+        } else if bundles != self.bundles || workflows != self.workflows {
+            self.revision = Self::revision(&prompts, &bundles, &workflows)?;
+            self.bundles = bundles;
             self.workflows = workflows;
         }
         Ok(())
@@ -479,8 +490,9 @@ impl ServerHandler for PromptServer {
     ) -> Result<ListResourcesResult, ErrorData> {
         self.with_catalog(move |catalog| {
             let prompt_count = catalog.prompts.len();
+            let workflow_end = prompt_count + catalog.workflows.len();
             let (start, end, next) =
-                catalog.page(request, prompt_count + catalog.workflows.len())?;
+                catalog.page(request, workflow_end + catalog.bundles.len())?;
             let mut resources = Vec::with_capacity(end - start);
             for prompt in &catalog.prompts[start.min(prompt_count)..end.min(prompt_count)] {
                 let mut resource = Resource::new(resource_uri("prompt", &prompt.id), &prompt.title)
@@ -490,12 +502,21 @@ impl ServerHandler for PromptServer {
                 resources.push(resource);
             }
             for workflow in &catalog.workflows
-                [start.saturating_sub(prompt_count)..end.saturating_sub(prompt_count)]
+                [start.saturating_sub(prompt_count).min(catalog.workflows.len())
+                    ..end.saturating_sub(prompt_count).min(catalog.workflows.len())]
             {
                 let mut resource =
                     Resource::new(resource_uri("workflow", &workflow.id), &workflow.title)
                         .with_mime_type("text/markdown");
                 resource.description = Some(workflow.description.clone());
+                resources.push(resource);
+            }
+            for bundle in &catalog.bundles
+                [start.saturating_sub(workflow_end)..end.saturating_sub(workflow_end)]
+            {
+                let mut resource = Resource::new(resource_uri("bundle", &bundle.id), &bundle.title)
+                    .with_mime_type("text/markdown");
+                resource.description = bundle.description.clone();
                 resources.push(resource);
             }
             let mut result = ListResourcesResult::with_all_items(resources);
@@ -510,12 +531,13 @@ impl ServerHandler for PromptServer {
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        let is_workflow = match request.uri.split_once("://") {
-            Some(("prompt", _)) => false,
-            Some(("workflow", _)) => true,
+        let kind: &'static str = match request.uri.split_once("://") {
+            Some(("prompt", _)) => "prompt",
+            Some(("workflow", _)) => "workflow",
+            Some(("bundle", _)) => "bundle",
             _ => {
                 return Err(ErrorData::invalid_params(
-                    "Expected a prompt:// or workflow:// resource URI",
+                    "Expected a prompt://, workflow://, or bundle:// resource URI",
                     None,
                 ));
             }
@@ -528,7 +550,7 @@ impl ServerHandler for PromptServer {
                     Some(json!({ "uri": request.uri })),
                 )
             };
-            let content = if is_workflow {
+            let content = if kind == "workflow" {
                 let workflow = catalog
                     .workflows
                     .iter()
@@ -536,6 +558,14 @@ impl ServerHandler for PromptServer {
                     .ok_or_else(missing)?;
                 let document = markdown(workflow, |id| catalog.prompt(id))
                     .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+                ResourceContents::text(document, request.uri).with_mime_type("text/markdown")
+            } else if kind == "bundle" {
+                let bundle = catalog.bundles.iter()
+                    .find(|bundle| resource_uri("bundle", &bundle.id) == request.uri)
+                    .ok_or_else(missing)?;
+                let prompts = bundle.prompt_ids.iter().map(|id| catalog.prompt(id))
+                    .collect::<Option<Vec<_>>>().ok_or_else(missing)?;
+                let document = format_bundle(&bundle.id, Some(bundle), &prompts);
                 ResourceContents::text(document, request.uri).with_mime_type("text/markdown")
             } else {
                 let prompt = catalog

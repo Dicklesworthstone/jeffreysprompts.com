@@ -4,13 +4,17 @@ use serde::{Deserialize, Serialize};
 
 use super::Prompt;
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogBundle {
     pub id: String,
     pub title: String,
     pub description: Option<String>,
     #[serde(rename = "promptIds")]
     pub prompt_ids: Vec<String>,
+    #[serde(default)]
+    pub workflow: Option<String>,
+    #[serde(rename = "whenToUse", default)]
+    pub when_to_use: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,4 +147,14 @@ mod tests {
             assert!(payload.into_snapshot(Some("new".to_owned())).is_err(), "{field}");
         }
     }
+    #[test]
+    fn missing_or_malformed_prompt_lists_are_not_empty_snapshots() {
+        for input in [
+            json!({}), json!({"meta":{"promptCount":0}}),
+            json!({"prompts":null}), json!({"prompts":{}}), json!({"prompts":[{}]}),
+        ] {
+            assert!(serde_json::from_value::<RegistryPayload>(input).is_err());
+        }
+    }
+
 }

@@ -568,7 +568,7 @@ fn discovery_paginates_and_rejects_stale_or_invalid_cursors() {
 }
 
 #[test]
-fn resource_cursor_crosses_prompt_workflow_boundary_and_detects_workflow_edits() {
+fn resource_cursor_crosses_prompt_workflow_bundle_boundaries_and_detects_edits() {
     let root = tempdir().unwrap();
     let prompts: Vec<_> = (0..99)
         .map(|i| {
@@ -586,7 +586,13 @@ fn resource_cursor_crosses_prompt_workflow_boundary_and_detects_workflow_edits()
             })
         })
         .collect();
-    let mut registry = json!({ "prompts": prompts, "workflows": workflows });
+    let mut registry = json!({
+        "prompts": prompts, "workflows": workflows,
+        "bundles": [
+            {"id":"zeta","title":"Zeta","promptIds":["item-0"],"workflow":"First pass"},
+            {"id":"zulu","title":"Zulu","promptIds":["item-1"]}
+        ]
+    });
     refresh(root.path(), registry.clone());
     let mut session = Session::start(root.path());
     let prompts = session.result("prompts/list", json!({}));
@@ -596,10 +602,17 @@ fn resource_cursor_crosses_prompt_workflow_boundary_and_detects_workflow_edits()
     assert_eq!(first["resources"][99]["uri"], "workflow://alpha");
     let cursor = &first["nextCursor"];
     let second = session.result("resources/list", json!({ "cursor": cursor }));
-    assert_eq!(second["resources"].as_array().unwrap().len(), 1);
+    assert_eq!(second["resources"].as_array().unwrap().len(), 3);
     assert_eq!(second["resources"][0]["uri"], "workflow://beta");
+    assert_eq!(second["resources"][1]["uri"], "bundle://zeta");
+    assert_eq!(second["resources"][2]["uri"], "bundle://zulu");
     assert!(second.get("nextCursor").is_none());
     registry["workflows"][0]["description"] = json!("Changed");
+    refresh(root.path(), registry.clone());
+    let stale = session.request("resources/list", json!({ "cursor": cursor }));
+    assert_eq!(stale["error"]["code"], -32602);
+    let cursor = session.result("resources/list", json!({}))["nextCursor"].clone();
+    registry["bundles"][0]["workflow"] = json!("Changed bundle instructions");
     refresh(root.path(), registry);
     let stale = session.request("resources/list", json!({ "cursor": cursor }));
     assert_eq!(stale["error"]["code"], -32602);
@@ -705,5 +718,92 @@ fn editable_workflow_files_update_mcp_resources_without_restarting() {
     let listed = session.result("resources/list", json!({}));
     assert!(!listed["resources"].as_array().unwrap().iter()
         .any(|resource| resource["uri"] == "workflow://local-review"));
+    session.close();
+}
+
+#[test]
+fn curated_bundle_resources_match_export_and_track_instructions_and_missing_members() {
+    let root = fixture();
+    let mut session = Session::start(root.path());
+    let mut registry = json!({
+        "prompts":[
+            {"id":"template","title":"Published review","content":"The saved review takes precedence."},
+            {"id":"other","title":"Second check","content":"Published second check for the release."}
+        ],
+        "bundles":[{
+            "id":"release","title":"Release review","description":"Two ordered checks",
+            "promptIds":["other","template"],
+            "workflow":"Start with the second check, then review the findings.",
+            "whenToUse":["Before a public release"]
+        }]
+    });
+    refresh(root.path(), registry.clone());
+    let resources = session.result("resources/list", json!({}));
+    assert!(resources["resources"].as_array().unwrap().iter()
+        .any(|resource| resource["uri"] == "bundle://release" && resource["mimeType"] == "text/markdown"));
+    let read = session.result("resources/read", json!({"uri":"bundle://release"}));
+    let text = read["contents"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Start with the second check, then review the findings."));
+    assert!(text.contains("Before a public release"));
+    assert!(text.find("Published second check for the release.").unwrap()
+        < text.find("Review {{NAME}}").unwrap());
+    let export = command(root.path(), &["export", "--bundle", "release", "--stdout"]).output().unwrap();
+    assert!(export.status.success());
+    assert_eq!(String::from_utf8(export.stdout).unwrap(), text);
+
+    let local = root.path().join("home/.config/jfp/local");
+    fs::create_dir_all(&local).unwrap();
+    let file = local.join("other.md");
+    fs::write(&file, "Private second check overrides the published prompt body.").unwrap();
+    registry["bundles"][0]["promptIds"] = json!(["template","other"]);
+    registry["bundles"][0]["workflow"] = json!("Review the draft before the private second check.");
+    refresh(root.path(), registry.clone());
+    let read = session.result("resources/read", json!({"uri":"bundle://release"}));
+    let text = read["contents"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Review the draft before the private second check."));
+    assert!(text.find("Review {{NAME}}").unwrap()
+        < text.find("Private second check overrides the published prompt body.").unwrap());
+
+    // Keep the publisher's complete definition when a member row is removed.
+    fs::remove_file(&file).unwrap();
+    let db = rusqlite::Connection::open(root.path().join("home/.cache/jfp/jfp.db")).unwrap();
+    db.pragma_update(None, "foreign_keys", "ON").unwrap();
+    db.execute("DELETE FROM prompts WHERE id='other'", []).unwrap();
+    let resources = session.result("resources/list", json!({}));
+    assert!(!resources["resources"].as_array().unwrap().iter()
+        .any(|resource| resource["uri"] == "bundle://release"));
+    assert_eq!(session.request("resources/read", json!({"uri":"bundle://release"}))["error"]["code"], -32002);
+    let incomplete = command(root.path(), &["export", "--bundle", "release", "--stdout", "--json"]).output().unwrap();
+    assert!(!incomplete.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&incomplete.stdout).unwrap()["error"], "incomplete_bundle");
+    fs::write(&file, "Restored local second check makes the complete bundle available.").unwrap();
+    let read = session.result("resources/read", json!({"uri":"bundle://release"}));
+    assert!(read["contents"][0]["text"].as_str().unwrap()
+        .contains("Restored local second check makes the complete bundle available."));
+
+    let bundle = registry["bundles"].clone();
+    registry["bundles"] = json!([]);
+    refresh(root.path(), registry.clone());
+    assert_eq!(session.request("resources/read", json!({"uri":"bundle://release"}))["error"]["code"], -32002);
+    registry["bundles"] = bundle;
+    refresh(root.path(), registry);
+    let read = session.result("resources/read", json!({"uri":"bundle://release"}));
+    assert!(read["contents"][0]["text"].as_str().unwrap().contains("Before a public release"));
+    session.close();
+}
+
+#[test]
+fn prompt_only_restores_do_not_advertise_embedded_bundle_resources() {
+    let root = tempdir().unwrap();
+    let prompts: Vec<_> = ["idea-wizard", "readme-reviser", "robot-mode-maker"].iter()
+        .map(|id| json!({"id":id,"title":"Restored","content":"Restored personal instructions"}))
+        .collect();
+    import(root.path(), &prompts);
+    let mut session = Session::start(root.path());
+    let resources = session.result("resources/list", json!({}));
+    assert_eq!(resources["resources"].as_array().unwrap().len(), 3);
+    assert!(resources["resources"].as_array().unwrap().iter()
+        .all(|resource| resource["uri"].as_str().unwrap().starts_with("prompt://")));
+    assert_eq!(session.request("resources/read", json!({"uri":"bundle://getting-started"}))["error"]["code"], -32002);
     session.close();
 }

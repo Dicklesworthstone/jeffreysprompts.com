@@ -94,23 +94,27 @@ mod tests {
     use std::thread;
 
     #[test]
-    fn refresh_revalidates_the_installed_snapshot_and_keeps_it_on_failure() -> Result<()> {
+    fn refresh_revalidates_full_and_empty_snapshots_and_keeps_them_on_failure() -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let url = format!("http://{}/registry", listener.local_addr()?);
         let server = thread::spawn(move || {
             let mut requests = Vec::new();
-            for (status, body) in [
-                ("200 OK", r#"{"prompts":[{"id":"new","title":"New","content":"newword"}],"bundles":[{"id":"release","title":"Release","promptIds":["new"]}]}"#),
-                ("304 Not Modified", ""),
-                ("200 OK", r#"{"prompts":[{"id":"partial","title":"Partial","content":"incomplete"}],"meta":{"totalPromptCount":2}}"#),
-                ("200 OK", r#"{"prompts":[]}"#),
-                ("503 Service Unavailable", ""),
+            for (status, body, etag) in [
+                ("200 OK", r#"{"prompts":[{"id":"new","title":"New","content":"newword"}],"bundles":[{"id":"release","title":"Release","promptIds":["new"]}]}"#, "\"v1\""),
+                ("304 Not Modified", "", "\"v1\""),
+                ("200 OK", r#"{"prompts":[{"id":"partial","title":"Partial","content":"incomplete"}],"meta":{"totalPromptCount":2}}"#, "\"partial\""),
+                ("200 OK", r#"{"prompts":[],"bundles":[],"workflows":[],"meta":{"promptCount":0,"bundleCount":0,"workflowCount":0}}"#, "\"empty\""),
+                ("304 Not Modified", "", "\"empty\""),
+                ("503 Service Unavailable", "", "\"ignored\""),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 let lines = BufReader::new(&stream).lines().map_while(std::result::Result::ok)
                     .take_while(|line| !line.is_empty()).collect::<Vec<_>>();
-                requests.push(lines.iter().any(|line| line.eq_ignore_ascii_case("if-none-match: \"v1\"")));
-                write!(stream, "HTTP/1.1 {status}\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                requests.push(lines.iter().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("if-none-match").then(|| value.trim().to_owned())
+                }));
+                write!(stream, "HTTP/1.1 {status}\r\nETag: {etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
             requests
         });
@@ -126,16 +130,28 @@ mod tests {
         let version = db.get_meta("data_version")?;
         assert_eq!(refresh(&mut db, &settings)?.source, "cache");
         assert_eq!(db.get_meta("data_version")?, version);
-        let last_sync = db.get_meta("last_sync")?;
         let incomplete = refresh(&mut db, &settings).err().expect("reject incomplete snapshot");
         assert!(incomplete.to_string().contains("totalPromptCount"));
         assert!(db.get_prompt("partial")?.is_none());
         assert_eq!(db.get_meta("data_version")?, version);
-        assert!(refresh(&mut db, &settings).is_err());
+
+        let empty = refresh(&mut db, &settings)?;
+        assert_eq!(empty.source, "remote");
+        assert_eq!(empty.prompt_count, 0);
+        assert!(db.list_prompts()?.is_empty());
+        assert!(db.catalog_bundles()?.0.is_empty());
+        assert!(db.workflow_summaries()?.0.is_empty());
+        let empty_version = db.get_meta("data_version")?;
+        assert_eq!(refresh(&mut db, &settings)?.source, "cache");
+        assert_eq!(db.get_meta("data_version")?, empty_version);
+        let last_sync = db.get_meta("last_sync")?;
         assert!(refresh(&mut db, &settings).is_err());
         assert_eq!(db.get_meta("last_sync")?, last_sync);
-        assert_eq!(db.search("newword", 10)?.len(), 1);
-        assert_eq!(server.join().unwrap(), [false, true, true, true, true]);
+        assert!(db.search("newword", 10)?.is_empty());
+        assert_eq!(server.join().unwrap(), [
+            None, Some("\"v1\"".into()), Some("\"v1\"".into()), Some("\"v1\"".into()),
+            Some("\"empty\"".into()), Some("\"empty\"".into()),
+        ]);
         Ok(())
     }
 

@@ -198,16 +198,17 @@ fn invalid_bundle_selections_fail_before_creating_output_directories() {
 }
 
 #[test]
-fn incomplete_embedded_bundles_never_emit_partial_content() {
+fn prompt_only_restores_do_not_recreate_embedded_bundles() {
     let dir = tempdir().unwrap();
-    let backup = json!({"id":"idea-wizard", "title":"Local Idea", "content":"Only one restored member"});
-    fs::write(dir.path().join("partial.jsonl"), backup.to_string()).unwrap();
-    successful(run(dir.path(), &["import-jsonl", "partial.jsonl", "--json"]));
+    let backup = ["idea-wizard", "readme-reviser", "robot-mode-maker"].iter()
+        .map(|id| json!({"id":id, "title":"Restored", "content":"Restored prompt instructions"}).to_string())
+        .collect::<Vec<_>>().join("\n");
+    fs::write(dir.path().join("prompts.jsonl"), backup).unwrap();
+    successful(run(dir.path(), &["import-jsonl", "prompts.jsonl", "--json"]));
     let output = export(dir.path(), &["--bundle", "getting-started", "--stdout", "--json"]);
     assert!(!output.status.success());
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["error"], "incomplete_bundle");
-    assert_eq!(value["missing"], json!(["readme-reviser", "robot-mode-maker"]));
+    assert_eq!(value["error"], "not_found");
     assert!(value.get("exported").is_none());
 }
 
