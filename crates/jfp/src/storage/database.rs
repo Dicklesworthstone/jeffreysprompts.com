@@ -30,6 +30,14 @@ pub struct CatalogItem {
     pub title: String,
 }
 
+pub struct DependencyCatalog {
+    pub titles: HashMap<String, String>,
+    pub bundles: Vec<CatalogBundle>,
+    pub workflows: Vec<Workflow>,
+    pub categories: Vec<(String, String)>,
+    pub tags: Vec<(String, String)>,
+}
+
 pub struct PromptImpact {
     pub prompt: CatalogItem,
     pub bundles: Vec<CatalogItem>,
@@ -479,6 +487,31 @@ impl Database {
             .map(|w| CatalogItem { id: w.id, title: w.title }).collect();
         tx.commit()?;
         Ok(Some(PromptImpact { prompt, bundles, workflows }))
+    }
+
+    /// Graph exports read only identities and relationships from one SQLite snapshot.
+    pub fn dependency_catalog(&self, include_meta: bool) -> Result<DependencyCatalog> {
+        let tx = self.conn.unchecked_transaction()?;
+        let pairs = |sql: &str| -> Result<Vec<(String, String)>> {
+            let mut stmt = tx.prepare(sql)?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
+        let (categories, tags) = if include_meta {
+            (pairs("SELECT id, category FROM prompts WHERE category != ''")?,
+             pairs("SELECT prompt_id, tag FROM prompt_tags WHERE tag != ''")?)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let snapshot = DependencyCatalog {
+            titles: self.prompt_titles()?,
+            bundles: self.catalog_bundle_definitions()?,
+            workflows: Self::read_workflows(&tx)?,
+            categories,
+            tags,
+        };
+        tx.commit()?;
+        Ok(snapshot)
     }
 
     fn catalog_bundle_definitions(&self) -> Result<Vec<CatalogBundle>> {
