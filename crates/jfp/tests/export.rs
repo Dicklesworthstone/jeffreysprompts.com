@@ -1,18 +1,34 @@
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::tempdir;
 
-fn export(root: &Path, args: &[&str]) -> Output {
+fn run(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_jfp"))
         .env("JFP_HOME", root.join("jfp"))
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("JFP_REGISTRY_URL")
+        .env_remove("JFP_CACHE_TTL")
         .current_dir(root)
-        .arg("export")
         .args(args)
         .output()
-        .expect("run jfp export")
+        .expect("run jfp")
+}
+
+fn export(root: &Path, args: &[&str]) -> Output {
+    run(root, &[&["export"], args].concat())
+}
+
+fn successful(output: Output) -> Value {
+    assert!(output.status.success(), "stdout={}; stderr={}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    serde_json::from_slice(&output.stdout).unwrap()
 }
 
 #[test]
@@ -112,6 +128,169 @@ fn dangling_symlink_target_is_preserved() {
 }
 
 #[test]
+fn curated_bundle_exports_one_complete_document_in_published_order() {
+    let dir = tempdir().unwrap();
+    let raw = export(dir.path(), &["--bundle", "getting-started", "--stdout"]);
+    assert!(raw.status.success());
+    let raw = String::from_utf8(raw.stdout).unwrap();
+    assert!(raw.starts_with("# Getting Started\n"));
+    assert!(raw.contains("A collection of 3 prompts"));
+    assert!(raw.contains("Essential prompts for any project"));
+    assert!(raw.contains("## Table of Contents\n"));
+    assert!(raw.contains("[The Idea Wizard](#idea-wizard)"));
+    let first = raw.find("<a id=\"idea-wizard\"></a>").unwrap();
+    let second = raw.find("<a id=\"readme-reviser\"></a>").unwrap();
+    let third = raw.find("<a id=\"robot-mode-maker\"></a>").unwrap();
+    assert!(first < second && second < third);
+    assert!(raw[first..second].contains("First generate a list of 30 ideas"));
+
+    let output = successful(export(dir.path(), &["--bundle", "getting-started", "--stdout", "--json"]));
+    assert_eq!(output["count"], 1);
+    assert_eq!(output["exported"][0]["id"], "getting-started");
+    assert_eq!(output["exported"][0]["content"], raw);
+    assert!(!dir.path().join("getting-started.md").exists());
+}
+
+#[test]
+fn named_bundles_deduplicate_selection_and_write_one_markdown_file() {
+    let dir = tempdir().unwrap();
+    let args = ["readme-reviser", "idea-wizard", "readme-reviser", "--bundle", "kickoff"];
+    let output = successful(export(dir.path(), &args));
+    assert_eq!(output["count"], 1);
+    assert_eq!(output["exported"][0]["id"], "kickoff");
+    let document = fs::read_to_string(dir.path().join("kickoff.md")).unwrap();
+    assert!(document.starts_with("# kickoff\n"));
+    assert!(document.contains("A collection of 2 prompts"));
+    assert_eq!(document.matches("<a id=\"readme-reviser\"></a>").count(), 1);
+    assert!(document.find("<a id=\"readme-reviser\"").unwrap()
+        < document.find("<a id=\"idea-wizard\"").unwrap());
+    assert!(!dir.path().join("readme-reviser.md").exists());
+
+    let output = successful(export(dir.path(), &[
+        "readme-reviser", "idea-wizard", "--bundle", "kickoff", "--stdout", "--json",
+    ]));
+    assert_eq!(output["exported"][0]["content"], document);
+    let output = successful(export(dir.path(), &["--all", "--bundle", "entire-catalog", "--json"]));
+    assert_eq!(output["count"], 1);
+    let document = fs::read_to_string(dir.path().join("entire-catalog.md")).unwrap();
+    assert!(document.contains("<a id=\"idea-wizard\"></a>"));
+    assert!(document.contains("<a id=\"stub-eliminator\"></a>"));
+}
+
+#[test]
+fn invalid_bundle_selections_fail_before_creating_output_directories() {
+    let dir = tempdir().unwrap();
+    for (args, expected) in [
+        (vec![], "missing_ids"),
+        (vec!["--bundle", "missing-bundle"], "not_found"),
+        (vec!["idea-wizard", "not-a-prompt", "--bundle", "kickoff"], "not_found"),
+        (vec!["idea-wizard", "--bundle", "../escape"], "invalid_bundle_name"),
+        (vec!["idea-wizard", "--bundle", ""], "invalid_bundle_name"),
+        (vec!["--bundle", "getting-started", "--format", "skill"], "invalid_format"),
+    ] {
+        let args = [args.as_slice(), &["--output-dir", "out", "--json"]].concat();
+        let output = export(dir.path(), &args);
+        assert!(!output.status.success(), "{args:?}");
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["error"], expected, "{args:?}");
+        assert!(!dir.path().join("out").exists());
+    }
+}
+
+#[test]
+fn incomplete_embedded_bundles_never_emit_partial_content() {
+    let dir = tempdir().unwrap();
+    let backup = json!({"id":"idea-wizard", "title":"Local Idea", "content":"Only one restored member"});
+    fs::write(dir.path().join("partial.jsonl"), backup.to_string()).unwrap();
+    successful(run(dir.path(), &["import-jsonl", "partial.jsonl", "--json"]));
+    let output = export(dir.path(), &["--bundle", "getting-started", "--stdout", "--json"]);
+    assert!(!output.status.success());
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"], "incomplete_bundle");
+    assert_eq!(value["missing"], json!(["readme-reviser", "robot-mode-maker"]));
+    assert!(value.get("exported").is_none());
+}
+
+#[test]
+fn refreshed_bundle_exports_current_members_and_protected_local_overrides() {
+    let dir = tempdir().unwrap();
+    let backup = json!({
+        "id":"first", "title":"Local First", "content":"Preserved local instructions", "is_local":true,
+    });
+    fs::write(dir.path().join("local.jsonl"), backup.to_string()).unwrap();
+    successful(run(dir.path(), &["import-jsonl", "local.jsonl", "--json"]));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}/catalog", listener.local_addr().unwrap());
+    let worker = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "refresh never requested the catalog");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("accept request: {error}"),
+            }
+        };
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let headers = BufReader::new(&stream).lines().map_while(Result::ok)
+            .take_while(|line| !line.is_empty()).collect::<Vec<_>>();
+        assert!(headers[0].starts_with("GET /catalog HTTP/1.1"));
+        let body = json!({
+            "prompts":[
+                {"id":"first", "title":"Remote First", "content":"Do not replace the local override"},
+                {"id":"second", "title":"Second [review]", "content":"Newest published instructions"},
+            ],
+            "bundles":[
+                {"id":"release", "title":"Release checklist", "description":"From the refreshed registry", "promptIds":["second","first"]},
+                {"id":"empty", "title":"Empty", "promptIds":[]},
+            ],
+        }).to_string();
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    successful(run(dir.path(), &["config", "set", "registry.url", &endpoint, "--json"]));
+    let refreshed = run(dir.path(), &["refresh", "--json"]);
+    worker.join().unwrap();
+    successful(refreshed);
+
+    let output = successful(export(dir.path(), &["--bundle", "release", "--stdout", "--json"]));
+    let document = output["exported"][0]["content"].as_str().unwrap();
+    assert!(document.starts_with("# Release checklist\n"));
+    assert!(document.contains("From the refreshed registry"));
+    assert!(document.contains("[Second \\[review\\]](#second)"));
+    assert!(document.find("Newest published instructions").unwrap()
+        < document.find("Preserved local instructions").unwrap());
+    assert!(!document.contains("Do not replace the local override"));
+
+    let output = export(dir.path(), &["--bundle", "empty", "--output-dir", "out", "--json"]);
+    assert!(!output.status.success());
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["error"], "incomplete_bundle");
+    assert_eq!(value["missing"], json!([]));
+    assert!(!dir.path().join("out").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_export_preserves_a_symlinked_destination() {
+    let dir = tempdir().unwrap();
+    let outside = dir.path().join("outside.md");
+    fs::write(&outside, "Unrelated content").unwrap();
+    let link = dir.path().join("getting-started.md");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let output = export(dir.path(), &["--bundle", "getting-started", "--json"]);
+    assert!(!output.status.success());
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["count"], 0);
+    assert_eq!(value["failed"][0]["id"], "getting-started");
+    assert!(link.is_symlink());
+    assert_eq!(fs::read_to_string(outside).unwrap(), "Unrelated content");
+}
+
+#[test]
 fn workflow_export_preserves_step_order_and_agrees_across_outputs() {
     let dir = tempdir().unwrap();
     let base = ["--workflow", "new-feature"];
@@ -150,6 +329,7 @@ fn rejected_workflow_selections_leave_the_destination_untouched() {
     for args in [
         vec!["--workflow", "missing"],
         vec!["--workflow", "new-feature", "--all"],
+        vec!["--workflow", "new-feature", "--bundle", "getting-started"],
         vec!["idea-wizard", "--workflow", "new-feature"],
         vec!["--workflow", "new-feature", "--format", "skill"],
     ] {

@@ -435,10 +435,27 @@ impl Database {
 
     pub fn catalog_bundles(&self) -> Result<(Vec<CatalogBundle>, HashMap<String, String>)> {
         let tx = self.conn.unchecked_transaction()?;
-        let ids: Option<String> = tx.query_row("SELECT value FROM registry_meta WHERE key = 'registry_bundle_ids'",
+        let bundles = self.catalog_bundle_definitions()?;
+        let titles = self.prompt_titles()?;
+        tx.commit()?;
+        Ok((bundles, titles))
+    }
+
+    /// Export membership, prompt bodies and variables from one SQLite snapshot,
+    /// so a concurrent refresh cannot combine different catalog revisions.
+    pub fn catalog_snapshot(&self) -> Result<(Vec<Prompt>, Vec<CatalogBundle>)> {
+        let tx = self.conn.unchecked_transaction()?;
+        let bundles = self.catalog_bundle_definitions()?;
+        let prompts = self.list_prompts()?;
+        tx.commit()?;
+        Ok((prompts, bundles))
+    }
+
+    fn catalog_bundle_definitions(&self) -> Result<Vec<CatalogBundle>> {
+        let ids: Option<String> = self.conn.query_row("SELECT value FROM registry_meta WHERE key = 'registry_bundle_ids'",
             [], |row| row.get(0)).optional()?;
         let bundles = if let Some(ids) = ids {
-            let mut stmt = tx.prepare("SELECT b.id, b.title, b.description, p.prompt_id
+            let mut stmt = self.conn.prepare("SELECT b.id, b.title, b.description, p.prompt_id
                 FROM json_each(?1) j JOIN bundles b ON b.id = j.value
                 LEFT JOIN bundle_prompts p ON p.bundle_id = b.id
                 ORDER BY j.key, p.position")?;
@@ -457,9 +474,7 @@ impl Database {
         } else {
             crate::registry::bundled_bundles().to_vec()
         };
-        let titles = self.prompt_titles()?;
-        tx.commit()?;
-        Ok((bundles, titles))
+        Ok(bundles)
     }
 
     // Workflows are replaced as one ordered collection by the publisher. Store

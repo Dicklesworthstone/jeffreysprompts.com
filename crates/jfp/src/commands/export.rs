@@ -5,6 +5,7 @@
 //! - Write to files or stdout
 //! - Export single, multiple, or all prompts
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path};
@@ -14,7 +15,7 @@ use serde::Serialize;
 
 use crate::commands::workflows::markdown;
 use crate::storage::Database;
-use crate::types::Prompt;
+use crate::types::{CatalogBundle, Prompt};
 
 #[derive(Serialize)]
 struct ExportOutput {
@@ -152,6 +153,7 @@ pub fn run(
     ids: Vec<String>,
     all: bool,
     workflow_id: Option<String>,
+    bundle_name: Option<String>,
     format: &str,
     output_dir: Option<String>,
     stdout: bool,
@@ -165,6 +167,27 @@ pub fn run(
                 "message": format!("Invalid format '{format}'. Use 'md' or 'skill'"),
             }),
         );
+    }
+
+    if let Some(name) = &bundle_name {
+        if !valid_bundle_name(name) {
+            return fail(use_json, serde_json::json!({
+                "error": "invalid_bundle_name", "id": name,
+                "message": "Use a bundle name with lowercase letters, numbers and hyphens, starting and ending with a letter or number",
+            }));
+        }
+        if format != "md" {
+            return fail(use_json, serde_json::json!({
+                "error": "invalid_format", "format": format,
+                "message": "Bundles are exported as Markdown. Use --format md",
+            }));
+        }
+    }
+    let all = all || (ids.len() == 1 && ids[0] == "all");
+    if ids.is_empty() && !all && bundle_name.is_none() && workflow_id.is_none() {
+        return fail(use_json, serde_json::json!({
+            "error": "missing_ids", "message": "No prompts specified. Use <id>, --all, --bundle <id>, or --workflow <id>",
+        }));
     }
 
     let db_error = |error: anyhow::Error| {
@@ -219,26 +242,52 @@ pub fn run(
         );
     }
 
-    // Resolve the entire selection before emitting output or changing files.
-    let prompts = if all || ids.is_empty() || (ids.len() == 1 && ids[0] == "all") {
-        match db.list_prompts_filtered(None, None, false) {
-            Ok(prompts) => prompts,
-            Err(error) => return db_error(error),
+    // Resolve the entire selection from a consistent snapshot before emitting
+    // output or creating an output directory. Never silently truncate a bundle.
+    let (available, bundles) = match db.catalog_snapshot() {
+        Ok(snapshot) => snapshot,
+        Err(error) => return db_error(error),
+    };
+    let by_id: HashMap<&str, &Prompt> = available.iter().map(|prompt| (prompt.id.as_str(), prompt)).collect();
+    let curated = if ids.is_empty() && !all {
+        let name = bundle_name.as_deref().expect("selection was validated");
+        match bundles.iter().find(|bundle| bundle.id == name) {
+            Some(bundle) => Some(bundle),
+            None => return fail(use_json, serde_json::json!({
+                "error": "not_found", "id": name, "message": format!("Bundle '{name}' not found"),
+            })),
         }
     } else {
+        None
+    };
+    let prompts = if let Some(bundle) = curated {
+        let missing: Vec<&str> = bundle.prompt_ids.iter().map(String::as_str)
+            .filter(|id| !by_id.contains_key(id)).collect();
+        if bundle.prompt_ids.is_empty() || !missing.is_empty() {
+            return fail(use_json, serde_json::json!({
+                "error": "incomplete_bundle", "id": bundle.id, "missing": missing,
+                "message": if bundle.prompt_ids.is_empty() {
+                    format!("Bundle '{}' has no members", bundle.id)
+                } else {
+                    format!("Bundle '{}' contains unavailable prompts: {}", bundle.id, missing.join(", "))
+                },
+            }));
+        }
+        bundle.prompt_ids.iter().map(|id| by_id[id.as_str()]).collect::<Vec<_>>()
+    } else if all {
+        available.iter().collect()
+    } else {
         let mut selected = Vec::with_capacity(ids.len());
-        for id in ids {
-            match db.get_prompt(&id) {
-                Ok(Some(prompt)) => selected.push(prompt),
-                Ok(None) => {
-                    return fail(
-                        use_json,
-                        serde_json::json!({
-                            "error": "not_found", "id": id, "message": format!("Prompt '{id}' not found"),
-                        }),
-                    );
-                }
-                Err(error) => return db_error(error),
+        let mut seen = HashSet::new();
+        for id in &ids {
+            if bundle_name.is_some() && !seen.insert(id) {
+                continue;
+            }
+            match by_id.get(id.as_str()) {
+                Some(prompt) => selected.push(*prompt),
+                None => return fail(use_json, serde_json::json!({
+                    "error": "not_found", "id": id, "message": format!("Prompt '{id}' not found"),
+                })),
             }
         }
         selected
@@ -250,9 +299,20 @@ pub fn run(
         );
     }
 
+    if let Some(name) = bundle_name {
+        let content = format_bundle(&name, curated, &prompts);
+        return publish(
+            std::iter::once((name, content)),
+            format,
+            output_dir,
+            stdout,
+            use_json,
+        );
+    }
+
     let documents = prompts.into_iter().map(|prompt| {
-        let content = format_prompt(&prompt, format);
-        (prompt.id, content)
+        let content = format_prompt(prompt, format);
+        (prompt.id.clone(), content)
     });
     publish(documents, format, output_dir, stdout, use_json)
 }
@@ -349,6 +409,52 @@ fn publish(
     } else {
         ExitCode::FAILURE
     }
+}
+
+fn valid_bundle_name(name: &str) -> bool {
+    let alphanumeric = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    name.bytes().next().is_some_and(alphanumeric)
+        && name.bytes().last().is_some_and(alphanumeric)
+        && name.bytes().all(|byte| alphanumeric(byte) || byte == b'-')
+}
+
+/// Imported prompts may have IDs that are valid database keys but need escaping
+/// in an HTML anchor or a Markdown link destination.
+fn anchor_fragment(id: &str) -> String {
+    let mut fragment = String::new();
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            fragment.push(char::from(byte));
+        } else {
+            fragment.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    fragment
+}
+
+fn format_bundle(name: &str, bundle: Option<&CatalogBundle>, prompts: &[&Prompt]) -> String {
+    let title = bundle.map_or(name, |bundle| bundle.title.as_str());
+    let mut output = format!(
+        "# {title}\n\nA collection of {} prompts from JeffreysPrompts.com\n\n",
+        prompts.len(),
+    );
+    if let Some(description) = bundle.and_then(|bundle| bundle.description.as_deref()) {
+        output.push_str(description);
+        output.push_str("\n\n");
+    }
+    output.push_str("## Table of Contents\n\n");
+    for prompt in prompts {
+        let title = prompt.title.replace('\\', "\\\\").replace('[', "\\[")
+            .replace(']', "\\]").replace(['\n', '\r'], " ");
+        output.push_str(&format!("- [{title}](#{})\n", anchor_fragment(&prompt.id)));
+    }
+    for prompt in prompts {
+        let anchor = prompt.id.replace('&', "&amp;").replace('"', "&quot;")
+            .replace('<', "&lt;").replace('>', "&gt;");
+        output.push_str(&format!("\n---\n\n<a id=\"{anchor}\"></a>\n\n"));
+        output.push_str(&format_prompt(prompt, "md"));
+    }
+    output
 }
 
 /// Format a prompt for export

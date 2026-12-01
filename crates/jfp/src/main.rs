@@ -127,8 +127,12 @@ enum Commands {
         #[arg(long, conflicts_with = "ids")]
         all: bool,
 
+        /// Export a curated bundle, or combine selected prompts into one named Markdown file
+        #[arg(long, value_name = "NAME")]
+        bundle: Option<String>,
+
         /// Export an ordered workflow as a single Markdown document
-        #[arg(long, conflicts_with_all = ["ids", "all"])]
+        #[arg(long, conflicts_with_all = ["ids", "all", "bundle"])]
         workflow: Option<String>,
 
         /// Output format (md, skill)
@@ -435,10 +439,10 @@ fn main() -> ExitCode {
         Commands::Copy { id, fill, variables } => {
             commands::copy::run(&id, fill, variables, use_json)
         }
-        Commands::Export { ids, all, workflow, format, output_dir, stdout } => {
+        Commands::Export { ids, all, workflow, bundle, format, output_dir, stdout } => {
             // A redirected --stdout is a document stream unless JSON was explicitly requested.
             let json_output = cli.json || (use_json && !stdout);
-            commands::export::run(ids, all, workflow, &format, output_dir, stdout, json_output)
+            commands::export::run(ids, all, workflow, bundle, &format, output_dir, stdout, json_output)
         }
         Commands::ExportJsonl { path } => {
             commands::recovery::run(
