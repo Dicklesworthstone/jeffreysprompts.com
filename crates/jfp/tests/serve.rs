@@ -631,3 +631,27 @@ fn first_run_is_offline_and_configuration_and_eof_exit_cleanly() {
     session.close();
     Session::spawn(root.path()).close();
 }
+
+#[test]
+fn scratchpad_edits_and_removals_rebuild_the_live_search_index() {
+    let root = fixture();
+    let mut session = Session::start(root.path());
+    let local = root.path().join("home/.config/jfp/local");
+    fs::create_dir_all(&local).unwrap();
+    let file = local.join("template.md");
+    fs::write(&file, "My scratchpad variant has a crystalword marker.").unwrap();
+    let found = session.tool("search_prompts", json!({"query":"crystalword"}));
+    assert_eq!(found["structuredContent"]["results"][0]["id"], "template");
+    let response = session.result("resources/read", json!({"uri":"prompt://template"}));
+    assert!(response["contents"][0]["text"].as_str().unwrap().contains("crystalword"));
+    fs::write(&file, "---\ntitle: Incomplete edit").unwrap();
+    let failed = session.request("resources/read", json!({"uri":"prompt://template"}));
+    assert_eq!(failed["error"]["code"], -32603);
+    fs::write(&file, "An edited draft with a different markerword.").unwrap();
+    let found = session.tool("search_prompts", json!({"query":"crystalword"}));
+    assert_eq!(found["structuredContent"]["total"], 0);
+    fs::remove_file(file).unwrap();
+    let response = session.result("resources/read", json!({"uri":"prompt://template"}));
+    assert!(response["contents"][0]["text"].as_str().unwrap().contains("Review {{NAME}}"));
+    session.close();
+}

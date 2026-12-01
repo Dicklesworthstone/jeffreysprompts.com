@@ -42,14 +42,25 @@ struct Catalog {
 
 impl Catalog {
     fn load() -> Result<Self> {
-        let db = Database::open_catalog()?;
-        let (prompts, workflows) = Self::read_snapshot(&db)?;
+        let db = Database::open_installed_catalog()?;
+        let (prompts, workflows) = Self::read_snapshot(&db, false)?;
         Self::from_snapshot(db_path(), prompts, workflows)
     }
 
-    fn read_snapshot(db: &Database) -> Result<(Vec<Prompt>, Vec<Workflow>)> {
+    fn read_snapshot(db: &Database, strict: bool) -> Result<(Vec<Prompt>, Vec<Workflow>)> {
         let (mut prompts, mut workflows) = db.snapshot_catalog()?;
-        prompts.sort_by(|left, right| left.id.cmp(&right.id));
+        // MCP already maintains its own in-memory search index. Merge the
+        // current scratchpad directly into this snapshot on startup and reload.
+        let locals = crate::registry::local::read_prompts(strict)?;
+        if !locals.is_empty() {
+            let mut merged = BTreeMap::new();
+            for prompt in prompts.into_iter().chain(locals) {
+                merged.insert(prompt.id.clone(), prompt);
+            }
+            prompts = merged.into_values().collect();
+        } else {
+            prompts.sort_by(|left, right| left.id.cmp(&right.id));
+        }
         // Only advertise workflows that can be read in full in this snapshot.
         workflows.retain(|workflow| {
             workflow.steps.iter().all(|step| {
@@ -93,7 +104,7 @@ impl Catalog {
             "The installed prompt database is unavailable"
         );
         let db = Database::open_at(&self.path)?;
-        let (prompts, workflows) = Self::read_snapshot(&db)?;
+        let (prompts, workflows) = Self::read_snapshot(&db, true)?;
         if prompts != self.prompts {
             // Publish data and its search index together, including an explicit
             // empty import. Failed reads/rebuilds leave this snapshot untouched.

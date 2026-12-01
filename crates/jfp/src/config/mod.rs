@@ -16,6 +16,8 @@ const CONFIG_KEYS: &[&str] = &[
     "registry.remote",
     "registry.timeoutMs",
     "registry.cacheTtl",
+    "localPrompts.enabled",
+    "localPrompts.dir",
     "output.color",
     "output.json",
 ];
@@ -25,6 +27,8 @@ const CONFIG_KEYS: &[&str] = &[
 pub struct Config {
     pub registry: RegistryConfig,
     pub output: OutputConfig,
+    #[serde(rename = "localPrompts")]
+    pub local_prompts: LocalPromptsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,8 +66,25 @@ impl Default for OutputConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalPromptsConfig {
+    pub enabled: bool,
+    pub dir: PathBuf,
+}
+
+impl Default for LocalPromptsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            dir: config_dir().unwrap_or_else(|| PathBuf::from(".")).join("local"),
+        }
+    }
+}
+
 impl Config {
     fn validate(&self) -> Result<()> {
+        ensure!(!self.local_prompts.dir.as_os_str().is_empty(), "localPrompts.dir must be a nonempty path");
         for url in [&self.registry.url, &self.registry.remote] {
             let endpoint = reqwest::Url::parse(url)
                 .context("registry.url/remote must be an absolute HTTP(S) URL")?;
@@ -187,10 +208,10 @@ pub fn known_key(key: &str) -> bool {
 
 pub fn parse_value(key: &str, value: &str) -> Result<toml::Value> {
     let value = match key {
-        "registry.url" | "registry.remote" => toml::Value::String(value.to_owned()),
+        "registry.url" | "registry.remote" | "localPrompts.dir" => toml::Value::String(value.to_owned()),
         "registry.timeoutMs" | "registry.cacheTtl" => toml::Value::Integer(value.parse()
             .with_context(|| format!("{key} must be an integer"))?),
-        "output.json" | "output.color" => match value.to_ascii_lowercase().as_str() {
+        "output.json" | "output.color" | "localPrompts.enabled" => match value.to_ascii_lowercase().as_str() {
             "true" => toml::Value::Boolean(true),
             "false" => toml::Value::Boolean(false),
             _ => bail!("{key} must be true or false"),

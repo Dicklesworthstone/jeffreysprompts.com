@@ -4,6 +4,7 @@
 //! Implements SWR (stale-while-revalidate) caching pattern.
 
 mod loader;
+pub mod local;
 mod embedded;
 
 pub use loader::*;

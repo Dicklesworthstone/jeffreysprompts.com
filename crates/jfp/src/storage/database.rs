@@ -66,6 +66,27 @@ impl Database {
     /// Open the catalog used by discovery, rendering and export commands.
     /// Recovery and refresh open the underlying store without seeding it.
     pub fn open_catalog() -> Result<Self> {
+        let installed = Self::open_installed_catalog()?;
+        let locals = crate::registry::local::read_prompts(false)?;
+        if locals.is_empty() {
+            return Ok(installed);
+        }
+        // Overlay only this reader's snapshot. Refresh, restore and JSONL
+        // backup keep using the installed rows, including any saved overrides.
+        let mut view = Self { conn: Connection::open_in_memory()? };
+        let page_size: u32 = installed.conn.pragma_query_value(None, "page_size", |row| row.get(0))?;
+        view.conn.pragma_update(None, "page_size", page_size)?;
+        view.conn.pragma_update(None, "foreign_keys", "ON")?;
+        {
+            use rusqlite::backup::{Backup, StepResult};
+            let backup = Backup::new(&installed.conn, &mut view.conn)?;
+            ensure!(matches!(backup.step(-1)?, StepResult::Done), "Installed catalog is busy; retry");
+        }
+        view.bulk_upsert_prompts(&locals)?;
+        Ok(view)
+    }
+
+    pub fn open_installed_catalog() -> Result<Self> {
         let mut db = Self::open()?;
         db.ensure_catalog()?;
         Ok(db)

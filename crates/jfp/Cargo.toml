@@ -25,6 +25,7 @@ reqwest.workspace = true
 # Serialization
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml_ng = "0.10"
 rmcp.workspace = true
 
 # Terminal output
@@ -35,7 +36,7 @@ anyhow.workspace = true
 thiserror.workspace = true
 
 # SQLite
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["backup"] }
 
 # Time
 chrono.workspace = true
