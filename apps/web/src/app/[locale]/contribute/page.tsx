@@ -2,7 +2,8 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { categories } from "@jeffreysprompts/core/prompts/registry";
+import { PromptCategorySchema, PromptSchema } from "@jeffreysprompts/core/prompts";
+import { useRegistry } from "@/contexts/registry-context";
 import type { PromptCategory } from "@jeffreysprompts/core/prompts/types";
 import { Github, ExternalLink, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -14,7 +15,19 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 
-const SAFE_ID_PATTERN = /^[a-z0-9-]+$/;
+const REPOSITORY = "https://github.com/Dicklesworthstone/jeffreysprompts.com";
+// Leave room for GitHub's redirects and intermediary request-target limits.
+const MAX_PREFILLED_URL_LENGTH = 7000;
+
+const fieldHints: Record<string, string> = {
+  id: "Use a lowercase ID starting with a letter, with single hyphens between words.",
+  title: "Enter a title of 1–100 characters.",
+  description: "Enter a description of 1–200 characters.",
+  tags: "Enter at least one tag using lowercase letters, digits or hyphens.",
+  author: "Enter the author's name.",
+  twitter: "Enter a handle starting with @, or leave it empty.",
+  content: "Write at least 20 characters of prompt content.",
+};
 
 function slugify(value: string): string {
   return value
@@ -39,28 +52,8 @@ function parseLineList(value: string): string[] {
     .filter(Boolean);
 }
 
-function quote(value: string): string {
-  return JSON.stringify(value);
-}
-
-function formatArray(items: string[], indent: string = "  "): string {
-  if (items.length === 0) {
-    return "[]";
-  }
-  if (items.length === 1) {
-    return `[${quote(items[0])}]`;
-  }
-  const innerIndent = `${indent}  `;
-  return `[` +
-    `\n${items.map((item) => `${innerIndent}${quote(item)}`).join(",\n")}` +
-    `\n${indent}]`;
-}
-
-function escapeTemplateLiteral(value: string): string {
-  return value.replace(/`/g, "\\`").replace(/\$\{/g, "\\${");
-}
-
 export default function ContributePage() {
+  const { promptsMap } = useRegistry();
   const [title, setTitle] = useState("");
   const [id, setId] = useState("");
   const [idTouched, setIdTouched] = useState(false);
@@ -82,79 +75,60 @@ export default function ContributePage() {
   const whenToUse = useMemo(() => parseLineList(whenToUseInput), [whenToUseInput]);
   const tips = useMemo(() => parseLineList(tipsInput), [tipsInput]);
 
-  const effectiveId = idTouched
-    ? (id || suggestedId || "your-prompt-id")
-    : (suggestedId || "your-prompt-id");
-  const effectiveCategory = category;
-  const safeContent = content.trim()
-    ? escapeTemplateLiteral(content.trim())
-    : "Write your prompt content here.";
-
-  const tsEntry = useMemo(() => {
-    const lines: string[] = [
-      "{",
-      `  id: ${quote(effectiveId)},`,
-      `  title: ${quote(title || "Your Prompt Title")},`,
-      `  description: ${quote(description || "One-line description of the prompt")},`,
-      `  category: ${quote(effectiveCategory)},`,
-      `  tags: ${formatArray(tags)},`,
-      `  author: ${quote(author || "Community")},`,
-    ];
-
-    if (twitter.trim()) {
-      lines.push(`  twitter: ${quote(twitter.trim())},`);
+  const draft = {
+    id: displayId,
+    title: title.trim(),
+    description: description.trim(),
+    category,
+    tags: [...new Set(tags)],
+    author: author.trim(),
+    ...(twitter.trim() && { twitter: twitter.trim() }),
+    version: "1.0.0",
+    created: createdDate,
+    content,
+    whenToUse,
+    tips,
+  };
+  const validation = PromptSchema.safeParse(draft);
+  const errors = new Map<string, string>();
+  if (!validation.success) {
+    for (const issue of validation.error.issues) {
+      const field = String(issue.path[0]);
+      errors.set(field, fieldHints[field] ?? issue.message);
     }
+  }
+  if (!content.trim()) errors.set("content", fieldHints.content);
+  if (promptsMap.has(draft.id)) errors.set("id", "This ID is already in the catalog. Choose a unique ID.");
 
-    lines.push(
-      `  version: ${quote("1.0.0")},`,
-      `  created: ${quote(createdDate)},`,
-      `  content: \`${safeContent}\`,`,
-      `  whenToUse: ${formatArray(whenToUse)},`,
-      `  tips: ${formatArray(tips)},`,
-      "}"
-    );
+  // JSON objects are valid TypeScript entries too. Serialize once so the
+  // preview, clipboard, GitHub handoff and local CLI file agree on the exact prompt text.
+  const tsEntry = JSON.stringify(draft, null, 2);
+  const issueBody = [
+    "## Prompt submission", "", "Registry entry", "",
+    "```ts", tsEntry, "```", "", "## Notes", "",
+    "- Why this prompt is useful:", "- Example usage:", "- Attribution:",
+  ].join("\n");
+  const params = new URLSearchParams({ title: "Prompt submission: " + draft.title, body: issueBody });
+  const needsPaste =
+    REPOSITORY.length + "/compare?expand=1&".length + params.toString().length > MAX_PREFILLED_URL_LENGTH;
+  if (needsPaste) params.delete("body");
+  const issueUrl = REPOSITORY + "/issues/new?" + params;
+  const prUrl = REPOSITORY + "/compare?expand=1&" + params;
 
-    return lines.join("\n");
-  }, [author, createdDate, description, effectiveCategory, effectiveId, safeContent, tags, title, twitter, whenToUse, tips]);
-
-  const issueTitle = title
-    ? `Prompt submission: ${title}`
-    : "Prompt submission";
-
-  const issueBody = useMemo(() => {
-    return [
-      "## Prompt Submission",
-      "",
-      "Paste the prompt entry below into the registry:",
-      "",
-      "```ts",
-      tsEntry,
-      "```",
-      "",
-      "## Notes",
-      "- Why this prompt is useful:",
-      "- Example usage:",
-      "- Any attribution or links:",
-    ].join("\n");
-  }, [tsEntry]);
-
-  const issueUrl = useMemo(() => {
-    const params = new URLSearchParams({
-      title: issueTitle,
-      body: issueBody,
-    });
-    return `https://github.com/Dicklesworthstone/jeffreysprompts.com/issues/new?${params.toString()}`;
-  }, [issueBody, issueTitle]);
-
-  const prUrl = useMemo(() => {
-    const params = new URLSearchParams({
-      title: issueTitle,
-      body: issueBody,
-    });
-    return `https://github.com/Dicklesworthstone/jeffreysprompts.com/compare?expand=1&${params.toString()}`;
-  }, [issueBody, issueTitle]);
-
-  const idIsValid = !idTouched || SAFE_ID_PATTERN.test(displayId);
+  function downloadPrompt() {
+    if (errors.size) return;
+    const url = URL.createObjectURL(new Blob([tsEntry + "\n"], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = draft.id + ".json";
+    document.body.appendChild(link);
+    try {
+      link.click();
+    } finally {
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-emerald-50/40 via-white to-white dark:from-neutral-950 dark:via-neutral-950 dark:to-neutral-900">
@@ -203,6 +177,7 @@ export default function ContributePage() {
                   <Label htmlFor="prompt-title">Title</Label>
                   <Input
                     id="prompt-title"
+                    maxLength={100}
                     value={title}
                     onChange={(event) => setTitle(event.target.value)}
                     placeholder="The Idea Wizard"
@@ -219,11 +194,6 @@ export default function ContributePage() {
                     }}
                     placeholder="idea-wizard"
                   />
-                  {!idIsValid && (
-                    <p className="text-xs text-rose-600">
-                      IDs should only use lowercase letters, numbers, and hyphens.
-                    </p>
-                  )}
                 </div>
               </div>
 
@@ -231,6 +201,7 @@ export default function ContributePage() {
                 <Label htmlFor="prompt-description">Description</Label>
                 <Textarea
                   id="prompt-description"
+                  maxLength={200}
                   value={description}
                   onChange={(event) => setDescription(event.target.value)}
                   placeholder="Generate and evaluate improvement ideas for any project"
@@ -249,7 +220,7 @@ export default function ContributePage() {
                       <SelectValue placeholder="Select a category" />
                     </SelectTrigger>
                     <SelectContent>
-                      {categories.map((cat) => (
+                      {PromptCategorySchema.options.map((cat) => (
                         <SelectItem key={cat} value={cat}>
                           {cat}
                         </SelectItem>
@@ -329,28 +300,25 @@ export default function ContributePage() {
               <CardHeader>
                 <div className="flex items-center justify-between gap-4">
                   <CardTitle>TypeScript preview</CardTitle>
-                  <CopyButton
-                    text={tsEntry}
-                    variant="inline"
-                    label="Copy entry"
-                    showPreview={false}
-                    successMessage="TypeScript entry copied"
-                  />
+                  {errors.size === 0 && (
+                    <CopyButton
+                      text={tsEntry}
+                      variant="inline"
+                      label="Copy entry"
+                      showPreview={false}
+                      successMessage="TypeScript entry copied"
+                    />
+                  )}
                 </div>
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2 text-sm">
-                  <Badge variant="secondary">{effectiveCategory}</Badge>
-                  {tags.length > 0 && tags.map((tag) => (
+                  <Badge variant="secondary">{category}</Badge>
+                  {draft.tags.map((tag) => (
                     <Badge key={tag} variant="outline" className="text-xs">
                       {tag}
                     </Badge>
                   ))}
-                  {!idIsValid && (
-                    <Badge variant="destructive" className="text-xs">
-                      Invalid ID
-                    </Badge>
-                  )}
                 </div>
                 <pre className="whitespace-pre-wrap rounded-lg bg-muted/60 p-4 text-xs font-mono text-neutral-700 dark:text-neutral-200">
                   {tsEntry}
@@ -362,34 +330,53 @@ export default function ContributePage() {
               <CardHeader>
                 <div className="flex items-center justify-between gap-4">
                   <CardTitle>Submit your prompt</CardTitle>
-                  <CopyButton
-                    text={issueBody}
-                    variant="inline"
-                    label="Copy issue body"
-                    showPreview={false}
-                    successMessage="Issue body copied"
-                  />
+                  {errors.size === 0 && (
+                    <CopyButton
+                      text={issueBody}
+                      variant="inline"
+                      label="Copy issue body"
+                      showPreview={false}
+                      successMessage="Issue body copied"
+                    />
+                  )}
                 </div>
               </CardHeader>
               <CardContent className="space-y-4">
-                <p className="text-sm text-muted-foreground">
-                  Choose the path you prefer. GitHub issues are fastest; PRs are great if you want to
-                  add the prompt yourself.
-                </p>
-                <div className="flex flex-col gap-3">
-                  <Button asChild className="justify-between">
-                    <a href={issueUrl} target="_blank" rel="noopener noreferrer">
-                      Open GitHub issue
-                      <ExternalLink className="h-4 w-4" />
-                    </a>
-                  </Button>
-                  <Button asChild variant="outline" className="justify-between">
-                    <a href={prUrl} target="_blank" rel="noopener noreferrer">
-                      Open pull request draft
-                      <ExternalLink className="h-4 w-4" />
-                    </a>
-                  </Button>
-                </div>
+                {errors.size > 0 ? (
+                  <>
+                    <p className="text-sm font-medium">Complete these fields to export or submit your prompt.</p>
+                    <ul className="list-disc space-y-1 pl-5 text-sm">
+                      {Array.from(errors, ([field, message]) => (
+                        <li key={field}><a className="underline" href={`#prompt-${field}`}>{message}</a></li>
+                      ))}
+                    </ul>
+                  </>
+                ) : (
+                  <div className="flex flex-col gap-3">
+                    <Button variant="outline" onClick={downloadPrompt}>Download prompt JSON</Button>
+                    <p className="text-sm text-muted-foreground">
+                      Save the file in your CLI’s local prompt directory. Find it with <code>jfp config get localPrompts.dir</code>,
+                      then run <code>jfp show {draft.id}</code>.
+                    </p>
+                    {needsPaste && (
+                      <p className="text-sm font-medium">
+                        This entry is too long to prefill a GitHub link. Copy the issue body above and paste it into your GitHub draft, or link to the downloaded JSON in your fork.
+                      </p>
+                    )}
+                    <Button asChild className="justify-between">
+                      <a href={issueUrl} target="_blank" rel="noopener noreferrer">
+                        Open GitHub issue
+                        <ExternalLink className="h-4 w-4" />
+                      </a>
+                    </Button>
+                    <Button asChild variant="outline" className="justify-between">
+                      <a href={prUrl} target="_blank" rel="noopener noreferrer">
+                        Compare branches for a pull request
+                        <ExternalLink className="h-4 w-4" />
+                      </a>
+                    </Button>
+                  </div>
+                )}
               </CardContent>
             </Card>
 
