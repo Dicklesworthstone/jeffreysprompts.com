@@ -2,11 +2,11 @@
 
 import { useCallback, useMemo } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
-import { prompts, getPrompt } from "@jeffreysprompts/core/prompts/registry";
 import { searchPrompts } from "@jeffreysprompts/core/search/engine";
 import { PromptCardPure } from "./PromptCard";
 import { useBasket } from "@/hooks/use-basket";
 import { useAllRatings } from "@/hooks/useAllRatings";
+import { useRegistry } from "@/contexts/registry-context";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 
 interface RelatedPromptsProps {
@@ -14,42 +14,11 @@ interface RelatedPromptsProps {
   limit?: number;
 }
 
-interface ScoredPrompt {
-  id: string;
-  score: number;
-}
-
-function scoreRelatedPrompts(promptId: string, limit: number): ScoredPrompt[] {
-  const current = getPrompt(promptId);
-  if (!current) return [];
-
-  const query = `${current.title} ${current.description}`.trim();
-  const bm25Results = searchPrompts(query, { limit: prompts.length, expandSynonyms: false });
-  const bm25ScoreById = new Map(bm25Results.map((result) => [result.prompt.id, result.score]));
-  const validScores = bm25Results.map((result) => result.score).filter((s) => Number.isFinite(s));
-  const maxBm25 = validScores.length > 0 ? Math.max(1, ...validScores) : 1;
-
-  const currentTagSet = new Set(current.tags);
-
-  const scored = prompts
-    .filter((prompt) => prompt.id !== promptId)
-    .map((prompt) => {
-      const tagOverlap = prompt.tags.filter((tag) => currentTagSet.has(tag)).length;
-      const bm25Score = (bm25ScoreById.get(prompt.id) ?? 0) / maxBm25;
-      const score = tagOverlap * 0.6 + bm25Score * 0.4;
-      return { id: prompt.id, score };
-    })
-    .filter((item) => item.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit);
-
-  return scored;
-}
-
 export function RelatedPrompts({ promptId, limit = 4 }: RelatedPromptsProps) {
   const prefersReducedMotion = useReducedMotion();
   const { items, addItem } = useBasket();
   const { summaries: ratingSummaries } = useAllRatings();
+  const { prompts, promptsMap, scorerIndex } = useRegistry();
   const basketSet = useMemo(() => new Set(items), [items]);
 
   const handleAddToBasket = useCallback(
@@ -60,11 +29,33 @@ export function RelatedPrompts({ promptId, limit = 4 }: RelatedPromptsProps) {
   );
   
   const related = useMemo(() => {
-    const scored = scoreRelatedPrompts(promptId, limit);
-    return scored
-      .map((item) => getPrompt(item.id))
-      .filter((prompt): prompt is Prompt => Boolean(prompt));
-  }, [promptId, limit]);
+    const current = promptsMap.get(promptId);
+    if (!current) return [];
+
+    const query = `${current.title} ${current.description}`.trim();
+    const results = searchPrompts(query, {
+      limit: prompts.length,
+      expandSynonyms: false,
+      promptsMap,
+      scorerIndex,
+    });
+    const scoreById = new Map(results.map((result) => [result.prompt.id, result.score]));
+    const validScores = results.map((result) => result.score).filter(Number.isFinite);
+    const maxScore = validScores.length ? Math.max(1, ...validScores) : 1;
+    const currentTags = new Set(current.tags);
+
+    return prompts
+      .filter((prompt) => prompt.id !== promptId)
+      .map((prompt) => ({
+        prompt,
+        score: prompt.tags.filter((tag) => currentTags.has(tag)).length * 0.6
+          + ((scoreById.get(prompt.id) ?? 0) / maxScore) * 0.4,
+      }))
+      .filter((item) => item.score > 0)
+      .sort((left, right) => right.score - left.score)
+      .slice(0, limit)
+      .map((item) => item.prompt);
+  }, [promptId, limit, prompts, promptsMap, scorerIndex]);
 
   if (related.length === 0) return null;
 

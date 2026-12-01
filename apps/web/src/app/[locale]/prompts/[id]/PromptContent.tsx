@@ -38,6 +38,7 @@ import { useToast } from "@/components/ui/toast";
 import { ReportDialog } from "@/components/reporting/ReportDialog";
 import { ShareDialog, type ShareLink } from "@/components/sharing/ShareDialog";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
+import { useRegistry } from "@/contexts/registry-context";
 import { RelatedPrompts } from "@/components/RelatedPrompts";
 import { ChangelogAccordion } from "@/components/ChangelogAccordion";
 import { ReviewList } from "@/components/reviews";
@@ -58,7 +59,8 @@ import { localizeHref } from "@/i18n/config";
 import type { Prompt, PromptVariable } from "@jeffreysprompts/core/prompts/types";
 
 interface PromptContentProps {
-  prompt: Prompt;
+  prompt?: Prompt;
+  promptId?: string;
 }
 
 type VariableValues = Record<string, string>;
@@ -77,7 +79,31 @@ interface ExistingShareResponse {
   }>;
 }
 
-export function PromptContent({ prompt }: PromptContentProps) {
+export function PromptContent({ prompt: initialPrompt, promptId = initialPrompt?.id ?? "" }: PromptContentProps) {
+  const { promptsMap, source, initialized } = useRegistry();
+  const locale = useLocale();
+  const prompt = source === "embedded"
+    ? initialPrompt ?? promptsMap.get(promptId)
+    : promptsMap.get(promptId);
+
+  if (!prompt) {
+    return (
+      <div className="mx-auto max-w-4xl space-y-4 px-4 py-16">
+        <p role="status" className="text-muted-foreground">
+          {initialized ? "This prompt is unavailable in the current catalog." : "Loading prompt…"}
+        </p>
+        <Link href={localizeHref(locale, "/")} className="inline-flex items-center gap-2 underline underline-offset-4">
+          <ArrowLeft className="h-4 w-4" />
+          Browse prompts
+        </Link>
+      </div>
+    );
+  }
+
+  return <PromptDetails key={prompt.id} prompt={prompt} />;
+}
+
+function PromptDetails({ prompt }: { prompt: Prompt }) {
   const locale = useLocale();
   const { success, error } = useToast();
   const [copied, setCopied] = useState(false);

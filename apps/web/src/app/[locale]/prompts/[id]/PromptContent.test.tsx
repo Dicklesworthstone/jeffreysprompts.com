@@ -1,7 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
+import { getPrompt, prompts } from "@jeffreysprompts/core/prompts/registry";
+import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { PromptContent } from "./PromptContent";
+import PromptPage, { generateMetadata } from "./page";
+
+let catalog: {
+  source: "embedded" | "api" | "offline";
+  initialized: boolean;
+  promptsMap: Map<string, Prompt>;
+};
+vi.mock("@/contexts/registry-context", () => ({ useRegistry: () => catalog }));
 
 const copy = vi.fn().mockResolvedValue({ success: true });
 const showError = vi.fn();
@@ -24,6 +33,7 @@ describe("PromptContent compiled exports", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
+    catalog = { source: "embedded", initialized: true, promptsMap: new Map(prompts.map((prompt) => [prompt.id, prompt])) };
     // Export the real registry through the shared compiler with no network.
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Network unavailable"));
   });
@@ -88,7 +98,14 @@ describe("PromptContent compiled exports", () => {
     };
     const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:live-prompt");
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
-    render(<PromptContent prompt={prompt} />);
+    catalog = { source: "embedded", initialized: false, promptsMap: new Map() };
+    const params = Promise.resolve({ id: prompt.id });
+    const { rerender } = render(await PromptPage({ params }));
+    expect(screen.getByRole("status")).toHaveTextContent("Loading prompt");
+    expect(screen.queryByRole("button", { name: "Download" })).not.toBeInTheDocument();
+
+    catalog = { source: "api", initialized: true, promptsMap: new Map([[prompt.id, prompt]]) };
+    rerender(await PromptPage({ params }));
     fireEvent.change(screen.getByLabelText(/Project/), { target: { value: "My app" } });
     fireEvent.click(screen.getByRole("button", { name: "Download" }));
     await waitFor(() => expect(createUrl).toHaveBeenCalledOnce());
@@ -100,6 +117,64 @@ describe("PromptContent compiled exports", () => {
     await waitFor(() => expect(copy).toHaveBeenCalledOnce());
     expect(copy.mock.calls[0][0]).toContain(skill);
     expect(showError).not.toHaveBeenCalled();
+  });
+
+  it("keeps edits while updating the published body and removes actions for withdrawn prompts", async () => {
+    const initial = {
+      ...getPrompt("idea-wizard")!,
+      content: "Original instructions for {{PROJECT}}.",
+      variables: [{ name: "PROJECT", label: "Project", type: "text" as const, required: true }],
+    };
+    const current = { ...initial, title: "Current review", content: "Updated instructions for {{PROJECT}}." };
+    const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:current-prompt");
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const { rerender } = render(<PromptContent prompt={initial} />);
+    fireEvent.change(screen.getByLabelText(/Project/), { target: { value: "My project" } });
+
+    catalog = { source: "api", initialized: true, promptsMap: new Map([[current.id, current]]) };
+    rerender(<PromptContent prompt={initial} />);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Current review");
+    expect(screen.getByLabelText(/Project/)).toHaveValue("My project");
+    expect(screen.queryByText(/Original instructions/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(copy).toHaveBeenCalledWith("Updated instructions for My project."));
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(createUrl).toHaveBeenCalledOnce());
+    expect(await (createUrl.mock.calls[0][0] as Blob).text()).toContain("Updated instructions for My project.");
+
+    catalog = { source: "api", initialized: true, promptsMap: new Map() };
+    rerender(<PromptContent prompt={initial} />);
+    expect(screen.getByRole("status")).toHaveTextContent("unavailable in the current catalog");
+    for (const name of ["Copy", "Download", "Install"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByText(/Updated instructions/)).not.toBeInTheDocument();
+
+    catalog = { source: "offline", initialized: true, promptsMap: new Map([[current.id, current]]) };
+    rerender(<PromptContent prompt={initial} />);
+    expect(screen.getByLabelText(/Project/)).toHaveValue("My project");
+    expect(screen.getByText("Updated instructions for My project.")).toBeInTheDocument();
+  });
+
+  it("reports an unknown prompt only after catalog initialization and preserves embedded metadata", async () => {
+    const id = "not-in-any-catalog";
+    catalog = { source: "embedded", initialized: false, promptsMap: new Map() };
+    const { rerender } = render(await PromptPage({ params: Promise.resolve({ id }) }));
+    expect(screen.getByRole("status")).toHaveTextContent("Loading prompt");
+    catalog = { source: "api", initialized: true, promptsMap: new Map() };
+    rerender(await PromptPage({ params: Promise.resolve({ id }) }));
+    expect(screen.getByRole("status")).toHaveTextContent("unavailable");
+    expect(screen.getByRole("link", { name: "Browse prompts" })).toHaveAttribute("href", "/");
+
+    expect(await generateMetadata({ params: Promise.resolve({ id }) })).toMatchObject({
+      robots: { index: false, follow: true },
+    });
+    const prompt = getPrompt("idea-wizard")!;
+    expect(await generateMetadata({ params: Promise.resolve({ id: prompt.id }) })).toMatchObject({
+      title: `${prompt.title} | JeffreysPrompts`,
+      description: prompt.description.slice(0, 160),
+      openGraph: { title: prompt.title, url: `https://jeffreysprompts.com/prompts/${prompt.id}` },
+    });
   });
 
   it("waits for imported files and preserves their content in copy, download and install", async () => {

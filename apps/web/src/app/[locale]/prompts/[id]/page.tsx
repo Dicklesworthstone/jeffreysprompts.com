@@ -9,7 +9,6 @@
  */
 
 import { Metadata } from "next";
-import { notFound } from "next/navigation";
 import { prompts, getPrompt } from "@jeffreysprompts/core/prompts";
 import { PromptContent } from "./PromptContent";
 
@@ -29,7 +28,8 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 
   if (!prompt) {
     return {
-      title: "Prompt Not Found | JeffreysPrompts",
+      title: "Prompt | JeffreysPrompts",
+      robots: { index: false, follow: true },
     };
   }
 
@@ -61,13 +61,9 @@ export default async function PromptPage({ params }: PageProps) {
   const { id } = await params;
   const prompt = getPrompt(id);
 
-  if (!prompt) {
-    notFound();
-  }
-
   return (
     <main className="min-h-screen bg-background">
-      <PromptContent prompt={prompt} />
+      <PromptContent prompt={prompt} promptId={id} />
     </main>
   );
 }

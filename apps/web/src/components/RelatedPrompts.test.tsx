@@ -6,7 +6,34 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
+import { buildScorerIndex } from "@jeffreysprompts/core/search";
+import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { RelatedPrompts } from "./RelatedPrompts";
+
+const data: Prompt[] = [
+  {
+    id: "prompt-a", title: "Alpha Prompt", description: "Alpha description",
+    category: "workflow", tags: ["ai", "code"], content: "Review the alpha project",
+    author: "Test", version: "1.0.0", created: "2026-01-01",
+  },
+  {
+    id: "prompt-b", title: "Beta Prompt", description: "Beta description",
+    category: "debugging", tags: ["ai", "debug"], content: "Debug a project",
+    author: "Test", version: "1.0.0", created: "2026-01-01",
+  },
+  {
+    id: "prompt-c", title: "Gamma Prompt", description: "Gamma description",
+    category: "communication", tags: ["writing"], content: "Write a document",
+    author: "Test", version: "1.0.0", created: "2026-01-01",
+  },
+];
+
+function snapshot(prompts: Prompt[]) {
+  return { prompts, promptsMap: new Map(prompts.map((prompt) => [prompt.id, prompt])), scorerIndex: buildScorerIndex(prompts) };
+}
+
+let catalog: ReturnType<typeof snapshot>;
+vi.mock("@/contexts/registry-context", () => ({ useRegistry: () => catalog }));
 
 // ---------------------------------------------------------------------------
 // Mocks
@@ -30,56 +57,6 @@ vi.mock("framer-motion", () => ({
     <>{children}</>
   ),
   useReducedMotion: () => false,
-}));
-
-vi.mock("@jeffreysprompts/core/prompts/registry", () => {
-  const data = [
-    {
-      id: "prompt-a",
-      title: "Alpha Prompt",
-      description: "Alpha description",
-      category: "coding",
-      tags: ["ai", "code"],
-      content: "test",
-      createdAt: "2026-01-01",
-      updatedAt: "2026-01-01",
-    },
-    {
-      id: "prompt-b",
-      title: "Beta Prompt",
-      description: "Beta description",
-      category: "coding",
-      tags: ["ai", "debug"],
-      content: "test",
-      createdAt: "2026-01-01",
-      updatedAt: "2026-01-01",
-    },
-    {
-      id: "prompt-c",
-      title: "Gamma Prompt",
-      description: "Gamma description",
-      category: "writing",
-      tags: ["writing"],
-      content: "test",
-      createdAt: "2026-01-01",
-      updatedAt: "2026-01-01",
-    },
-  ];
-  return {
-    prompts: data,
-    getPrompt: (id: string) => data.find((p) => p.id === id) ?? null,
-  };
-});
-
-vi.mock("@jeffreysprompts/core/search/engine", () => ({
-  searchPrompts: (_query: string, _opts: unknown) => {
-    const data = [
-      { prompt: { id: "prompt-a", tags: ["ai", "code"] }, score: 5 },
-      { prompt: { id: "prompt-b", tags: ["ai", "debug"] }, score: 5 },
-      { prompt: { id: "prompt-c", tags: ["writing"] }, score: 1 },
-    ];
-    return data;
-  },
 }));
 
 vi.mock("./PromptCard", () => ({
@@ -108,6 +85,7 @@ vi.mock("@/hooks/useAllRatings", () => ({
 describe("RelatedPrompts", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    catalog = snapshot(data);
   });
 
   it("renders heading", () => {
@@ -141,5 +119,33 @@ describe("RelatedPrompts", () => {
     render(<RelatedPrompts promptId="prompt-a" limit={1} />);
     const cards = screen.getAllByTestId(/^card-/);
     expect(cards).toHaveLength(1);
+  });
+
+  it("recomputes recommendations from the current catalog without withdrawn prompts", () => {
+    const { rerender } = render(<RelatedPrompts promptId="prompt-a" />);
+    expect(screen.getByTestId("card-prompt-b")).toHaveTextContent("Beta Prompt");
+
+    const published = { ...data[1], id: "new-live-prompt", title: "New alpha review" };
+    catalog = snapshot([data[0], published]);
+    rerender(<RelatedPrompts promptId="prompt-a" />);
+    expect(screen.getByTestId("card-new-live-prompt")).toHaveTextContent("New alpha review");
+    expect(screen.queryByTestId("card-prompt-b")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("card-prompt-c")).not.toBeInTheDocument();
+
+    catalog = snapshot([data[0], { ...published, title: "Updated live review" }]);
+    rerender(<RelatedPrompts promptId="prompt-a" />);
+    expect(screen.getByTestId("card-new-live-prompt")).toHaveTextContent("Updated live review");
+  });
+
+  it("uses refreshed prompt text and scorer data when tags do not overlap", () => {
+    const current = { ...data[0], id: "new-search-prompt", title: "Crystalword", description: "", tags: [] };
+    const related = { ...data[1], id: "new-related-prompt", title: "Crystalword review", description: "", tags: [] };
+    catalog = snapshot([current, related]);
+    const { rerender } = render(<RelatedPrompts promptId={current.id} />);
+    expect(screen.getByTestId("card-new-related-prompt")).toBeInTheDocument();
+
+    catalog = snapshot([related]);
+    rerender(<RelatedPrompts promptId={current.id} />);
+    expect(screen.queryByRole("heading", { name: "Related Prompts" })).not.toBeInTheDocument();
   });
 });
