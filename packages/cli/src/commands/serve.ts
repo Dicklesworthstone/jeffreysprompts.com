@@ -158,6 +158,10 @@ export async function createPromptServer(options: {
   let started = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let nextRemoteAttempt = 0;
+  function feedIdentity(settings: ReturnType<typeof loadConfig>["registry"]): string {
+    return JSON.stringify([settings.remote, settings.verifyIntegrity ? settings.manifestUrl : null]);
+  }
+  let activeFeed = feedIdentity(loadConfig(env).registry);
   let lastReloadError: string | undefined;
   const lifetime = new AbortController();
 
@@ -170,11 +174,11 @@ export async function createPromptServer(options: {
     }
   };
 
-  async function publish(next: LoadedRegistry): Promise<void> {
+  async function publish(next: LoadedRegistry, feedChanged = false): Promise<void> {
     if (closed) return;
     // A temporarily missing/invalid cache must not replace a live remote
     // catalog with the older embedded snapshot.
-    if (registry.source !== "bundled" && next.source === "bundled") return;
+    if (!feedChanged && registry.source !== "bundled" && next.source === "bundled") return;
     const fingerprint = JSON.stringify(next.prompts);
     const promptsChanged = fingerprint !== catalog.fingerprint;
     if (!promptsChanged && JSON.stringify(next.workflows) === workflows.fingerprint) {
@@ -200,7 +204,11 @@ export async function createPromptServer(options: {
 
   async function reload(): Promise<void> {
     try {
-      await publish(await loadRegistry(env, { offline: true, strict: true }));
+      const feed = feedIdentity(loadConfig(env, { strict: true }).registry);
+      const feedChanged = activeFeed !== feed;
+      if (feedChanged) nextRemoteAttempt = 0;
+      await publish(await loadRegistry(env, { offline: true, strict: true }), feedChanged);
+      activeFeed = feed;
     } catch (error) {
       keepCurrentCatalog(error);
     }

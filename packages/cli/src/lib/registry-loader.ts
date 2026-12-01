@@ -20,6 +20,8 @@ export interface RegistryMeta {
   etag: string | null;
   fetchedAt: string;
   promptCount: number;
+  feed?: string;
+  cacheChecksum?: string;
   integrity?: { checksum: string; source: string };
 }
 
@@ -112,8 +114,9 @@ function composePromptSources(
   return mergePrompts(withOffline, localPrompts);
 }
 
-function getConditionalEtag(cachedPrompts: Prompt[], cachedMeta: RegistryMeta | null): string | null {
-  return cachedPrompts.length > 0 ? (cachedMeta?.etag ?? null) : null;
+function getConditionalEtag(hasCache: boolean, meta: RegistryMeta | null): string | null {
+  // A legacy offline snapshot is still readable, but its ETag has no known origin.
+  return hasCache && (meta?.feed || meta?.integrity) ? meta.etag : null;
 }
 
 function isCacheFresh(meta: RegistryMeta | null, cacheTtlSeconds: number): boolean {
@@ -232,16 +235,28 @@ function integritySource(settings: RegistrySettings): string {
   return checksum([settings.remote, settings.manifestUrl]);
 }
 
-function readRegistryCache(settings: RegistrySettings) {
+export function readRegistryCache(settings: RegistrySettings) {
   const cachedPayload = readJsonFile<RegistryPayloadLike>(settings.cachePath);
   const cachedMeta = readJsonFile<RegistryMeta>(settings.metaPath);
-  if (settings.verifyIntegrity && (!cachedPayload || !cachedMeta?.integrity
-    || cachedMeta.integrity.source !== integritySource(settings)
-    || cachedMeta.integrity.checksum !== checksum(cachedPayload))) {
+  const foreignFeed = cachedMeta?.feed !== undefined
+    ? cachedMeta.feed !== checksum(settings.remote)
+    : !!cachedMeta?.integrity && cachedMeta.integrity.source !== integritySource(settings);
+  // Cache data and metadata are individually replaced. Discard a mismatched
+  // pair if concurrent writers or an interruption separated the two writes.
+  const expectedChecksum = cachedMeta?.integrity?.checksum ?? cachedMeta?.cacheChecksum;
+  if (foreignFeed || (expectedChecksum && (!cachedPayload || expectedChecksum !== checksum(cachedPayload)))
+    || (settings.verifyIntegrity && (!cachedMeta?.integrity || cachedMeta.integrity.source !== integritySource(settings)))) {
     // An older, modified or partially replaced cache must be downloaded and verified first.
-    return { cachedPayload: null, cachedMeta: null };
+    return { cachedPayload: null, cachedMeta: null, foreignFeed };
   }
-  return { cachedPayload, cachedMeta };
+  return { cachedPayload, cachedMeta, foreignFeed };
+}
+
+function storeRegistry(settings: RegistrySettings, payload: RegistryPayloadLike, meta: RegistryMeta): void {
+  meta.feed = checksum(settings.remote);
+  if (!meta.integrity) meta.cacheChecksum = checksum(payload);
+  writeJsonFile(settings.cachePath, payload);
+  writeJsonFile(settings.metaPath, meta);
 }
 
 async function fetchRegistry(
@@ -315,10 +330,10 @@ export async function loadRegistry(
   options: RegistryLoadOptions = {}
 ): Promise<LoadedRegistry> {
   const config = loadConfig(env, { strict: options.strict });
-  const { cachedPayload, cachedMeta } = readRegistryCache(config.registry);
+  const { cachedPayload, cachedMeta, foreignFeed } = readRegistryCache(config.registry);
   const cachedPromptValidation = validatePromptArray(cachedPayload?.prompts);
   const cachedPrompts = cachedPromptValidation.prompts;
-  if (options.strict && existsSync(config.registry.cachePath) && (
+  if (options.strict && !foreignFeed && existsSync(config.registry.cachePath) && (
     !cachedPayload || !cachedPromptValidation.isArray || cachedPromptValidation.invalidCount > 0
     || new Set(cachedPrompts.map((prompt) => prompt.id)).size !== cachedPrompts.length
     || !hasMatchingPromptCounts(cachedPayload, cachedPrompts.length)
@@ -335,7 +350,7 @@ export async function loadRegistry(
   const offlinePrompts = options.includeAccountCache === false ? [] : await loadOfflinePrompts(env, options.includeDeviceHistory);
   const packPrompts = options.includeAccountCache === false ? [] : readCachedPackPrompts(env);
 
-  if (cachedPrompts.length || (options.strict && cachedPromptValidation.isArray)) {
+  if (acceptsPromptArray(cachedPromptValidation)) {
     if (!options.offline && !isCacheFresh(cachedMeta, config.registry.cacheTtl) && config.registry.autoRefresh) {
       void refreshRegistry(env).catch(() => undefined);
     }
@@ -358,10 +373,7 @@ export async function loadRegistry(
     };
   }
 
-  const remote = await fetchRegistry(
-    config.registry,
-    getConditionalEtag(cachedPrompts, cachedMeta)
-  );
+  const remote = await fetchRegistry(config.registry);
 
   const remotePromptValidation = validatePromptArray(remote.payload?.prompts);
   const remotePrompts = remotePromptValidation.prompts;
@@ -372,8 +384,7 @@ export async function loadRegistry(
       bundles: Array.isArray(remote.payload.bundles) ? remote.payload.bundles : [],
       workflows: Array.isArray(remote.payload.workflows) ? remote.payload.workflows : [],
     };
-    writeJsonFile(config.registry.cachePath, remote.meta.integrity ? remote.payload : sanitizedPayload);
-    writeJsonFile(config.registry.metaPath, remote.meta);
+    storeRegistry(config.registry, remote.meta.integrity ? remote.payload : sanitizedPayload, remote.meta);
     
     return {
       prompts: composePromptSources(remotePrompts, packPrompts, offlinePrompts, localPrompts),
@@ -404,6 +415,7 @@ export async function refreshRegistry(
   const { cachedPayload, cachedMeta } = readRegistryCache(config.registry);
   const cachedPromptValidation = validatePromptArray(cachedPayload?.prompts);
   const cachedPrompts = cachedPromptValidation.prompts;
+  const hasCache = acceptsPromptArray(cachedPromptValidation, options.strict);
   const cachedBundles = Array.isArray(cachedPayload?.bundles) ? cachedPayload.bundles : [];
   const cachedWorkflows = Array.isArray(cachedPayload?.workflows) ? cachedPayload.workflows : [];
   
@@ -414,9 +426,10 @@ export async function refreshRegistry(
   const offlinePrompts = await loadOfflinePrompts(env);
   const packPrompts = readCachedPackPrompts(env);
 
+  const etag = getConditionalEtag(hasCache, cachedMeta);
   const remote = await fetchRegistry(
     config.registry,
-    getConditionalEtag(cachedPrompts, cachedMeta),
+    etag,
     options.signal
   );
 
@@ -425,7 +438,7 @@ export async function refreshRegistry(
     throw options.signal.reason ?? new Error("Registry refresh cancelled");
   }
 
-  if (remote.notModified && cachedPrompts?.length) {
+  if (remote.notModified && etag) {
     const refreshedMeta: RegistryMeta | null = cachedMeta
       ? { ...cachedMeta, fetchedAt: new Date().toISOString() }
       : null;
@@ -457,8 +470,7 @@ export async function refreshRegistry(
       bundles: Array.isArray(remote.payload.bundles) ? remote.payload.bundles : [],
       workflows: Array.isArray(remote.payload.workflows) ? remote.payload.workflows : [],
     };
-    writeJsonFile(config.registry.cachePath, remote.meta.integrity ? remote.payload : sanitizedPayload);
-    writeJsonFile(config.registry.metaPath, remote.meta);
+    storeRegistry(config.registry, remote.meta.integrity ? remote.payload : sanitizedPayload, remote.meta);
     
     return {
       prompts: composePromptSources(remotePrompts, packPrompts, offlinePrompts, localPrompts),
@@ -469,7 +481,7 @@ export async function refreshRegistry(
     };
   }
 
-  if (cachedPrompts?.length) {
+  if (hasCache) {
     return {
       prompts: composePromptSources(cachedPrompts, packPrompts, offlinePrompts, localPrompts),
       bundles: cachedBundles,

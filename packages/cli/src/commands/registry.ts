@@ -6,7 +6,7 @@ import boxen from "boxen";
 import { join } from "path";
 import { loadConfig, getConfigDir } from "../lib/config";
 import { getAccessToken, isExpired, loadCredentials } from "../lib/credentials";
-import { refreshRegistry, type RegistryMeta } from "../lib/registry-loader";
+import { refreshRegistry, readRegistryCache } from "../lib/registry-loader";
 import { shouldOutputJson } from "../lib/utils";
 
 interface StatusOptions {
@@ -45,16 +45,6 @@ function isBudgetAlertRecord(value: unknown): value is BudgetAlertRecord {
   if (typeof record.model !== "string") return false;
   if (typeof record.createdAt !== "string") return false;
   return true;
-}
-
-function readMetaFile(metaPath: string): RegistryMeta | null {
-  if (!existsSync(metaPath)) return null;
-  try {
-    const raw = readFileSync(metaPath, "utf-8");
-    return JSON.parse(raw) as RegistryMeta;
-  } catch {
-    return null;
-  }
 }
 
 function formatAge(isoDate: string | undefined | null): string {
@@ -167,7 +157,7 @@ async function getAuthStatus(): Promise<AuthStatus> {
  */
 export async function statusCommand(options: StatusOptions) {
   const config = loadConfig();
-  const meta = readMetaFile(config.registry.metaPath);
+  const { cachedMeta: meta, cachedPayload } = readRegistryCache(config.registry);
   const authStatus = await getAuthStatus();
   const budgetAlerts = readBudgetAlertSummary();
 
@@ -184,7 +174,7 @@ export async function statusCommand(options: StatusOptions) {
   }
 
   // Calculate freshness
-  const isFresh = meta?.fetchedAt
+  const isFresh = cachedPayload && meta?.fetchedAt
     ? Date.now() - new Date(meta.fetchedAt).getTime() < config.registry.cacheTtl * 1000
     : false;
 

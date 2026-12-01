@@ -318,6 +318,29 @@ describe("live MCP catalog", () => {
     }
   });
 
+  it("moves a running server to a newly configured feed despite a fresh cache and identical ETags", async () => {
+    const requests: string[] = [];
+    const feed = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch(req) {
+        const id = new URL(req.url).pathname.slice(1);
+        requests.push(id);
+        if (req.headers.has("if-none-match")) return new Response(null, { status: 304 });
+        return Response.json({ prompts: [{ ...prompt, id }], version: id }, { headers: { ETag: "release" } });
+      },
+    });
+    try {
+      const settings = { autoRefresh: true, cacheTtl: 3600 };
+      const { client, setRegistry } = await start({ ...settings, remote: new URL("/first", feed.url).href });
+      await waitFor(async () => (await client.listPrompts()).prompts[0]?.name === "first");
+      setRegistry({ ...settings, remote: new URL("/second", feed.url).href });
+      await waitFor(async () => (await client.listPrompts()).prompts[0]?.name === "second");
+      expect(requests).toEqual(["first", "second"]);
+    } finally {
+      await feed.stop(true);
+    }
+  });
+
   it("cancels an in-flight refresh on disconnect and never writes its late response", async () => {
     let requests = 0;
     let finish: ((response: Response) => void) | undefined;
