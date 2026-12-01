@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getStatusSummary, getQuickStatus } from "@/lib/status";
+import { StatusStoreUnavailableError } from "@/lib/status/incident-repository";
 
 export async function GET(request: Request) {
   try {
@@ -24,8 +25,8 @@ export async function GET(request: Request) {
   } catch (error) {
     console.error("Status check failed:", error);
     return NextResponse.json(
-      { error: "internal_error", message: "Failed to fetch status" },
-      { status: 500 }
+      { error: "status_unavailable", message: "Current service status is temporarily unavailable." },
+      { status: error instanceof StatusStoreUnavailableError ? 503 : 500, headers: { "Cache-Control": "no-store" } }
     );
   }
 }

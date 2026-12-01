@@ -85,6 +85,7 @@ export interface StatusSummary {
   message: string;
   components: ComponentStatus[];
   activeIncidents: Incident[];
+  activeMaintenance: ScheduledMaintenance[];
   upcomingMaintenance: ScheduledMaintenance[];
   updatedAt: string;
 }

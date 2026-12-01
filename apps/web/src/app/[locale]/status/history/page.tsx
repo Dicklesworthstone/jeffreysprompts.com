@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { localizeHref } from "@/i18n/config";
-import { getResolvedIncidents, getIncidentStats } from "@/lib/status";
+import { getResolvedIncidents, getIncidentStats, StatusStoreUnavailableError } from "@/lib/status";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 
@@ -10,7 +10,7 @@ export const metadata: Metadata = {
   description: "View the history of past incidents and outages on JeffreysPrompts.",
 };
 
-export const revalidate = 60;
+export const dynamic = "force-dynamic";
 
 const IMPACT_COLORS: Record<string, string> = {
   none: "bg-neutral-500",
@@ -55,10 +55,22 @@ interface StatusHistoryPageProps {
 
 export default async function StatusHistoryPage({ params }: StatusHistoryPageProps) {
   const { locale } = await params;
-  const [incidents, stats] = await Promise.all([
-    Promise.resolve(getResolvedIncidents(50)),
-    Promise.resolve(getIncidentStats()),
-  ]);
+  const result = await Promise.all([getResolvedIncidents(50), getIncidentStats()]).catch(error => {
+    if (error instanceof StatusStoreUnavailableError) return null;
+    throw error;
+  });
+  if (!result) {
+    return (
+      <main className="mx-auto max-w-4xl px-4 py-12">
+        <h1 className="text-3xl font-bold">Incident History</h1>
+        <p role="status" className="mt-8 rounded-lg border p-6">
+          Incident history is temporarily unavailable. Please try again shortly.
+        </p>
+        <Link href={localizeHref(locale, "/status")} className="mt-6 inline-block underline">Back to current status</Link>
+      </main>
+    );
+  }
+  const [incidents, stats] = result;
 
   return (
     <main className="min-h-screen bg-neutral-50 dark:bg-neutral-950">

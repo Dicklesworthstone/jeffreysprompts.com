@@ -1,7 +1,8 @@
 /**
  * Incident Store
  *
- * In-memory store for incidents and scheduled maintenance.
+ * Local-development storage for incidents and scheduled maintenance.
+ * Production callers use incident-repository.ts and shared Redis storage.
  */
 
 import type {
@@ -107,7 +108,10 @@ export function listIncidents(options?: {
 }
 
 export function getActiveIncidents(): Incident[] {
-  return listIncidents().filter((incident) => incident.status !== "resolved");
+  const store = getStore();
+  return store.incidentOrder
+    .map((id) => store.incidents.get(id))
+    .filter((incident): incident is Incident => Boolean(incident && incident.status !== "resolved"));
 }
 
 export function getResolvedIncidents(limit = 20): Incident[] {
@@ -134,9 +138,7 @@ export function addIncidentUpdate(input: {
   incident.updates.push(update);
   incident.status = input.status;
 
-  if (input.status === "resolved") {
-    incident.resolvedAt = now;
-  }
+  incident.resolvedAt = input.status === "resolved" ? now : null;
 
   store.incidents.set(input.incidentId, incident);
   touchIncident(store, input.incidentId);

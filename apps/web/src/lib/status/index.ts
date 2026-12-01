@@ -5,5 +5,5 @@
  */
 
 export * from "./types";
-export * from "./incident-store";
+export * from "./incident-repository";
 export * from "./status-service";

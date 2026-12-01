@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { localizeHref } from "@/i18n/config";
-import { getStatusSummary, getResolvedIncidents } from "@/lib/status";
+import { getStatusSummary, getResolvedIncidents, StatusStoreUnavailableError } from "@/lib/status";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 
@@ -10,7 +10,7 @@ export const metadata: Metadata = {
   description: "Check the current operational status of JeffreysPrompts services and view incident history.",
 };
 
-export const revalidate = 30;
+export const dynamic = "force-dynamic";
 
 const STATUS_COLORS: Record<string, string> = {
   operational: "bg-emerald-500",
@@ -70,10 +70,23 @@ interface StatusPageProps {
 
 export default async function StatusPage({ params }: StatusPageProps) {
   const { locale } = await params;
-  const [summary, recentIncidents] = await Promise.all([
-    getStatusSummary(),
-    Promise.resolve(getResolvedIncidents(5)),
-  ]);
+  const result = await Promise.all([getStatusSummary(), getResolvedIncidents(5)]).catch(error => {
+    if (error instanceof StatusStoreUnavailableError) return null;
+    throw error;
+  });
+  if (!result) {
+    return (
+      <main className="mx-auto max-w-4xl px-4 py-12">
+        <h1 className="text-3xl font-bold">System Status</h1>
+        <div role="status" className="mt-8 rounded-lg border border-amber-300 bg-amber-50 p-6 dark:bg-amber-950">
+          <h2 className="text-xl font-semibold">Status information temporarily unavailable</h2>
+          <p className="mt-2">We cannot verify current service status right now. Please try again shortly.</p>
+        </div>
+        <Link href={localizeHref(locale, "/")} className="mt-6 inline-block underline">Return to JeffreysPrompts</Link>
+      </main>
+    );
+  }
+  const [summary, recentIncidents] = result;
 
   return (
     <main className="min-h-screen bg-neutral-50 dark:bg-neutral-950">
@@ -138,7 +151,7 @@ export default async function StatusPage({ params }: StatusPageProps) {
                   </CardHeader>
                   <CardContent>
                     <div className="space-y-3">
-                      {incident.updates.slice(0, 3).map((update) => (
+                      {incident.updates.slice(-3).reverse().map((update) => (
                         <div key={update.id} className="border-l-2 border-neutral-300 dark:border-neutral-700 pl-3">
                           <div className="text-sm text-neutral-500 mb-1">
                             {new Date(update.createdAt).toLocaleString()} - {update.status}
@@ -163,14 +176,17 @@ export default async function StatusPage({ params }: StatusPageProps) {
           </section>
         )}
 
-        {summary.upcomingMaintenance.length > 0 && (
+        {(summary.activeMaintenance.length > 0 || summary.upcomingMaintenance.length > 0) && (
           <section className="mt-10">
-            <h2 className="text-xl font-semibold mb-4">Scheduled Maintenance</h2>
+            <h2 className="text-xl font-semibold mb-4">Maintenance</h2>
             <div className="space-y-4">
-              {summary.upcomingMaintenance.map((maintenance) => (
+              {[...summary.activeMaintenance, ...summary.upcomingMaintenance].map((maintenance) => (
                 <Card key={maintenance.id} className="border-blue-200 dark:border-blue-800">
                   <CardHeader className="pb-2">
                     <CardTitle className="text-lg">{maintenance.title}</CardTitle>
+                    <Badge variant="outline" className="w-fit">
+                      {maintenance.status === "in_progress" ? "In progress" : "Scheduled"}
+                    </Badge>
                     <div className="text-sm text-neutral-500">
                       {new Date(maintenance.scheduledStart).toLocaleString()} -{" "}
                       {new Date(maintenance.scheduledEnd).toLocaleString()}

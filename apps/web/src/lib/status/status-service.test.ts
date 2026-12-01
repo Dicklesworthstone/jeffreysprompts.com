@@ -3,7 +3,8 @@
  * @module lib/status/status-service.test
  */
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { StatusStoreUnavailableError } from "./incident-repository";
 
 // Mock the health checks module before importing status-service
 vi.mock("@/lib/health/checks", () => ({
@@ -65,6 +66,51 @@ describe("status-service", () => {
     clearStores();
     vi.clearAllMocks();
     mockHealthyChecks();
+  });
+
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it("does not let scheduled maintenance mask an unrelated outage", async () => {
+    createIncident({ title: "API outage", impact: "critical", message: "Down", affectedComponents: ["api"] });
+    createMaintenance({
+      title: "Web maintenance", description: "Scheduled", affectedComponents: ["web"],
+      scheduledStart: new Date(Date.now() - 3600000).toISOString(),
+      scheduledEnd: new Date(Date.now() + 3600000).toISOString(),
+    });
+    const summary = await getStatusSummary();
+    expect(summary.status).toBe("major_outage");
+    expect(summary.components.find(component => component.name === "api")?.status).toBe("major_outage");
+    expect(summary.components.find(component => component.name === "web")?.status).toBe("maintenance");
+    expect(summary.activeMaintenance).toHaveLength(1);
+    expect((await getQuickStatus()).status).toBe("major_outage");
+  });
+
+  it("reflects failed dependency checks even when they have no named status component", async () => {
+    (runStatusChecks as ReturnType<typeof vi.fn>).mockResolvedValue({
+      status: "degraded", checks: { remote: { ok: false } },
+    });
+    const summary = await getStatusSummary();
+    expect(summary.status).toBe("degraded");
+  });
+
+  it("keeps failed health checks visible during maintenance", async () => {
+    mockDegradedChecks();
+    createMaintenance({
+      title: "API maintenance", description: "Scheduled", affectedComponents: ["api"],
+      scheduledStart: new Date(Date.now() - 3600000).toISOString(),
+      scheduledEnd: new Date(Date.now() + 3600000).toISOString(),
+    });
+    expect((await getStatusSummary()).status).toBe("degraded");
+    expect((await getQuickStatus()).status).toBe("degraded");
+    expect((await getComponentStatus("api"))?.status).toBe("degraded");
+  });
+
+  it("propagates unavailable incident storage instead of inferring an all-clear", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("UPSTASH_REDIS_REST_URL", undefined);
+    vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", undefined);
+    await expect(getStatusSummary()).rejects.toBeInstanceOf(StatusStoreUnavailableError);
+    await expect(getQuickStatus()).rejects.toBeInstanceOf(StatusStoreUnavailableError);
   });
 
   // -----------------------------------------------------------------------
