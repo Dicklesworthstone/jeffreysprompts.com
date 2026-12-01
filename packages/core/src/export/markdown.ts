@@ -5,6 +5,7 @@ import type { Bundle } from "../prompts/bundles";
 import type { Prompt } from "../prompts/types";
 import { getWorkflowSourceUrl, type Workflow, type WorkflowStep } from "../prompts/workflows";
 import { getPrompt } from "../prompts/registry";
+import { generateWorkflowStepReference } from "./workflow-reference";
 
 /**
  * Get a code fence that doesn't conflict with content.
@@ -138,8 +139,7 @@ export function generateWorkflowMarkdown(
     const stepTitle = prompt?.title ?? step.promptId;
 
     sections.push(`### Step ${index + 1}: ${stepTitle}`, "");
-    sections.push(`**Prompt ID:** \`${step.promptId}\``);
-    sections.push(`**Handoff note:** ${step.note}`);
+    sections.push(...generateWorkflowStepReference(step, prompt));
 
     if (!prompt) {
       sections.push("", "_Prompt not found in registry._", "");

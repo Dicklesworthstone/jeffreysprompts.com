@@ -37,7 +37,7 @@ const scenario = JSON.parse(process.env.JFP_WORKFLOW_SCENARIO);
 const questions = [];
 function answer(options) {
   questions.push({ message: options.message, choices: options.choices, default: options.default });
-  const label = options.message.replace(/ \(file path\):$|:$/g, "");
+  const label = options.message.replace(/ \\(file path\\):$|:$/g, "");
   const answer = scenario.answers[label];
   if (answer?.cancel) {
     const error = new Error("User force closed the prompt");

@@ -7,6 +7,7 @@
 import type { Prompt } from "../prompts/types";
 import { getWorkflowSourceUrl, type Workflow, type WorkflowStep } from "../prompts/workflows";
 import { getPrompt } from "../prompts/registry";
+import { generateWorkflowStepReference } from "./workflow-reference";
 import { escapeYamlValue, escapeYamlArrayItem } from "./yaml";
 
 function getCodeFence(content: string): string {
@@ -88,8 +89,7 @@ export function generateWorkflowSkillMd(
   workflow.steps.forEach((step, index) => {
     const prompt = resolvePrompt(step.promptId, step, index);
     content.push(`### Step ${index + 1}: ${prompt?.title ?? step.promptId}`, "");
-    content.push(`**Prompt ID:** \`${step.promptId}\``);
-    content.push(`**Handoff note:** ${step.note}`, "");
+    content.push(...generateWorkflowStepReference(step, prompt), "");
     if (!prompt) {
       content.push("_Prompt not found in registry._", "");
       return;

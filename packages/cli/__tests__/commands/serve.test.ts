@@ -128,6 +128,68 @@ describe("MCP prompt compilation over stdio", () => {
   });
 
 
+  it("discovers workflow step IDs and inputs, then compiles the advertised resource", async () => {
+    const resource = (await client.listResources()).resources.find((item) => item.uri.startsWith("workflow://"));
+    expect(resource).toBeDefined();
+    const { contents } = await client.readResource({ uri: resource!.uri });
+    const markdown = (contents[0] as { text: string }).text;
+    const sections = markdown.split("### Step ").slice(1);
+    const stepIds = sections.map((section) => {
+      const match = section.match(/\*\*Step ID:\*\* `([^`\n]+)`/);
+      expect(match).not.toBeNull();
+      return JSON.parse(match![1]) as string;
+    });
+    expect(stepIds).toHaveLength(2);
+    expect(new Set(stepIds).size).toBe(2);
+    for (const [index, id] of stepIds.entries()) {
+      expect(sections[index]).toContain("`steps[" + JSON.stringify(id) + "].variables`");
+      expect(sections[index]).toContain("Review {{TARGET}} using {{STYLE}} style. {{FILE}}");
+    }
+
+    const field = (type: string) => {
+      const line = sections[0].split("\n").find((line) => line.startsWith("- `") && line.includes(` (${type},`));
+      expect(line).toBeDefined();
+      return { name: line!.match(/^- `([^`]+)`/)![1], line: line! };
+    };
+    const target = field("text");
+    const style = field("select");
+    const file = field("file");
+    expect(target.line).toContain("(text, required)");
+    const choices = [...style.line.split("; choices: ")[1].matchAll(/`("(?:[^"\\]|\\.)*")`/g)]
+      .map((match) => JSON.parse(match[1]) as string);
+    const defaultStyle = JSON.parse(style.line.match(/; default: `("(?:[^"\\]|\\.)*")`/)![1]) as string;
+    expect(choices).toContain(defaultStyle);
+    expect(choices).toHaveLength(2);
+    expect(markdown).toContain("browser and MCP callers supply literal file contents");
+    const workflowId = decodeURIComponent(resource!.uri.slice("workflow://".length));
+    const literalTarget = "$& {{" + style.name + "}}";
+    const literalFile = "/literal/file-content";
+    const context = "Earlier findings for {{" + target.name + "}}.";
+    const result = await client.callTool({ name: "render_workflow", arguments: {
+      id: workflowId,
+      variables: { [target.name]: literalTarget, [file.name]: literalFile },
+      steps: { [stepIds[1]]: { variables: { [target.name]: "Second pass", [style.name]: choices[1], [file.name]: "" }, context } },
+    } });
+    expect(result.isError).not.toBe(true);
+    const output = result.structuredContent as { rendered: string; steps: Array<{ id: string; prompt: Prompt }> };
+    expect(output.steps.map((step) => step.id)).toEqual(stepIds);
+    expect(output.steps[0].prompt.content).toBe(`Review ${literalTarget} using ${defaultStyle} style. ${literalFile}`);
+    expect(output.steps[1].prompt.content).toBe(`Review Second pass using ${choices[1]} style. \n\n---\n\n**Context:**\n${context}`);
+    expect(output.steps[1].prompt.content).not.toContain("No file supplied.");
+    expect((result.content as Array<{ text: string }>)[0].text).toBe(output.rendered);
+
+    const missing = errorPayload(await client.callTool({ name: "render_workflow", arguments: {
+      id: workflowId, variables: { [target.name]: "Shared target" },
+      steps: { [stepIds[1]]: { variables: { [target.name]: "" } } },
+    } }));
+    expect(missing.issues).toEqual([expect.objectContaining({ stepId: stepIds[1], code: "invalid_variables", missing: [target.name] })]);
+    const invalid = errorPayload(await client.callTool({ name: "render_workflow", arguments: {
+      id: workflowId, variables: { [target.name]: "Shared target" },
+      steps: { [stepIds[1]]: { variables: { [style.name]: "not-an-advertised-choice" } } },
+    } }));
+    expect(invalid.issues).toEqual([expect.objectContaining({ stepId: stepIds[1], code: "invalid_variables" })]);
+  });
+
   it("compiles repeated workflow prompts with independent values and literal step context", async () => {
     expect((await client.listTools()).tools.map((tool) => tool.name)).toContain("render_workflow");
     const result = await client.callTool({ name: "render_workflow", arguments: {
