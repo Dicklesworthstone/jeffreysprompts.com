@@ -366,8 +366,8 @@ describe("bundle export through the Bun CLI", () => {
     childEnv = { ...process.env, JFP_HOME: home, XDG_CONFIG_HOME: home };
   });
 
-  async function invoke(args: string[]) {
-    const child = Bun.spawn([process.execPath, cliPath, "export", ...args], {
+  async function invoke(args: string[], command = "export") {
+    const child = Bun.spawn([process.execPath, cliPath, command, ...args], {
       env: childEnv, cwd: testDir, stdout: "pipe", stderr: "pipe",
     });
     const [stdout, stderr, code] = await Promise.all([
@@ -383,6 +383,12 @@ describe("bundle export through the Bun CLI", () => {
     expect(stdout).toContain("Review the documentation first.");
     expect(stdout).toContain("Read this overridden text as the first step.");
     expect(stdout.indexOf("- [Local reviewer]")).toBeLessThan(stdout.indexOf("- [The Idea Wizard]"));
+  }, 15000);
+
+  it("reports missing members on bundle detail instead of returning partial success", async () => {
+    const { stdout, code } = await invoke(["incomplete", "--json"], "bundle");
+    expect(code).toBe(1);
+    expect(JSON.parse(stdout)).toMatchObject({ error: "incomplete_bundle", missing: ["unknown"] });
   }, 15000);
 
   it("writes one named document for an ordered explicit selection", async () => {

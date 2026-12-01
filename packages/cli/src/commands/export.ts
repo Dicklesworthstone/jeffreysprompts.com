@@ -11,6 +11,7 @@ import {
 } from "../lib/utils";
 import { loadRegistry } from "../lib/registry-loader";
 import { resolvePromptById } from "../lib/prompt-resolution";
+import { resolveBundleMembers, BundleResolutionError } from "./bundles";
 import { resolveWorkflow, WorkflowResolutionError } from "./workflows";
 
 interface ExportOptions {
@@ -87,18 +88,16 @@ export async function exportCommand(
   }
   
   const selectCurated = bundleName !== undefined && !options.all && ids.length === 0;
-  const bundle = selectCurated ? registry.bundles.find((item) => item.id === bundleName) : undefined;
+  const bundle = selectCurated ? registry.bundles.find((item) => item?.id === bundleName) : undefined;
   if (selectCurated) {
     if (!bundle) return fail("not_found", `Bundle not found: ${bundleName}`);
-    if (!Array.isArray(bundle.promptIds) || !bundle.promptIds.length) {
-      return fail("incomplete_bundle", `Bundle has no members: ${bundleName}`);
+    try {
+      const byId = new Map(registry.prompts.map((prompt) => [prompt.id, prompt]));
+      promptsToExport = resolveBundleMembers(bundle, byId);
+    } catch (error) {
+      if (error instanceof BundleResolutionError) return fail(error.code, error.message, { missing: error.missing });
+      throw error;
     }
-    const byId = new Map(registry.prompts.map((prompt) => [prompt.id, prompt]));
-    const missing = bundle.promptIds.filter((id) => !byId.has(id));
-    if (missing.length) {
-      return fail("incomplete_bundle", `Bundle contains unavailable prompts: ${missing.join(", ")}`, { missing });
-    }
-    promptsToExport = bundle.promptIds.map((id) => byId.get(id)!);
   } else if (!options.all && !selectedWorkflow) {
     if (ids.length === 0) {
       if (jsonOutput) {

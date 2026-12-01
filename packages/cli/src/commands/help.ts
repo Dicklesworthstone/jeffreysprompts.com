@@ -266,6 +266,7 @@ JeffreysPrompts CLI v${version}
   // Agent tips
   sections.push(chalk.bold.white("AGENT INTEGRATION\n"));
   sections.push(chalk.dim("  jfp is designed for AI agent use. Key features:"));
+  sections.push(chalk.dim("  • Read bundle://getting-started in an MCP client for the complete curated prompt collection"));
   sections.push(chalk.dim("  • Read workflow://new-feature in an MCP client for the ordered prompts and handoff notes"));
   sections.push(chalk.dim("  • Auto-JSON when stdout is not a TTY (piping)"));
   sections.push(chalk.dim("  • Consistent error payloads: { error: \"type\" }"));

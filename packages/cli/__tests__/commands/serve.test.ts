@@ -6,6 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { PromptListChangedNotificationSchema, ResourceListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { Bundle } from "@jeffreysprompts/core/prompts/bundles";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import { createPromptServer } from "../../src/commands/serve";
 import { PromptSchema, type Prompt } from "@jeffreysprompts/core/prompts";
@@ -32,7 +33,11 @@ describe("MCP prompt compilation over stdio", () => {
           { name: "FILE", label: "File contents", type: "file", default: "No file supplied." },
         ],
       }],
-      bundles: [], workflows: [{
+      bundles: [{
+        id: "review-pack", title: "Review pack", description: "Use the review templates",
+        author: "Test", version: "1.0.0", updatedAt: "2026-01-01", promptIds: ["mcp-template"],
+        workflow: "Capture findings before revising.", whenToUse: ["Before a release"],
+      }], workflows: [{
         id: "review-chain", title: "Review workflow", description: "Run two review passes",
         whenToUse: ["When a second review is needed"],
         steps: [
@@ -87,10 +92,24 @@ describe("MCP prompt compilation over stdio", () => {
 
   it("discovers the same registry through resources and filtered search", async () => {
     const resources = await client.listResources();
-    expect(resources.resources.map((resource) => resource.uri)).toEqual(["prompt://mcp-template", "workflow://review-chain"]);
+    expect(resources.resources.map((resource) => resource.uri)).toEqual(["prompt://mcp-template", "workflow://review-chain", "bundle://review-pack"]);
     const found = await client.callTool({ name: "search_prompts", arguments: { tags: ["mcp"] } });
     const payload = JSON.parse((found.content as Array<{ text: string }>)[0].text);
     expect(payload.results[0].id).toBe("mcp-template");
+  });
+
+  it("discovers and reads complete curated bundle documents over stdio", async () => {
+    const uri = "bundle://review-pack";
+    expect((await client.listResources()).resources.find((item) => item.uri === uri)).toMatchObject({
+      name: "Review pack", description: "Use the review templates", mimeType: "text/markdown",
+    });
+    const { contents } = await client.readResource({ uri });
+    const markdown = (contents[0] as { text: string }).text;
+    expect(markdown).toStartWith("# Review pack");
+    expect(markdown).toContain("Capture findings before revising.");
+    expect(markdown).toContain("Before a release");
+    expect(markdown).toContain("Review {{TARGET}} using {{STYLE}} style. {{FILE}}");
+    await expect(client.readResource({ uri: "bundle://unknown" })).rejects.toThrow("Bundle not found");
   });
 
   it("serves complete ordered workflow resources through stdio, including repeated steps", async () => {
@@ -176,8 +195,8 @@ describe("live MCP catalog", () => {
     const localDir = join(configDir, "local");
     mkdirSync(localDir, { recursive: true });
     const cachePath = join(configDir, "registry.json");
-    const writeCache = (prompts: Prompt[], workflows: Workflow[] = []) => writeFileSync(cachePath, JSON.stringify({
-      prompts: prompts.map((item) => PromptSchema.parse(item)), bundles: [], workflows, version: "live-test",
+    const writeCache = (prompts: Prompt[], workflows: Workflow[] = [], bundles: Bundle[] = []) => writeFileSync(cachePath, JSON.stringify({
+      prompts: prompts.map((item) => PromptSchema.parse(item)), bundles, workflows, version: "live-test",
     }));
     const setRegistry = (settings: Record<string, unknown>) => writeFileSync(join(configDir, "config.json"), JSON.stringify({
       registry: { autoRefresh: false, ...settings }, updates: { autoCheck: false },
@@ -255,6 +274,36 @@ describe("live MCP catalog", () => {
     expect((await client.listResources()).resources.map((r) => r.uri)).toEqual(["prompt://live-base"]);
     await expect(client.readResource({ uri })).rejects.toThrow("Workflow contains unavailable prompts: unavailable");
     expect(changed.prompts).toBe(0);
+  });
+
+  it("updates a bundle when its order or local members change and withdraws incomplete bundles", async () => {
+    const { client, changed, writeCache, localDir } = await start();
+    const second = { ...prompt, id: "second", title: "Second member", content: "The second member body" };
+    const bundle: Bundle = {
+      id: "ordered review", title: "Ordered review", description: "Two passes", author: "Test",
+      version: "1.0.0", updatedAt: "2026-01-01", promptIds: [second.id, prompt.id],
+    };
+    const uri = "bundle://ordered%20review";
+    const read = async () => (await client.readResource({ uri })).contents[0] as { text: string };
+    writeCache([prompt, second], [], [bundle]);
+    await waitFor(() => changed.resources === 1);
+    expect((await client.listResources()).resources.map((item) => item.uri)).toContain(uri);
+    let markdown = (await read()).text;
+    expect(markdown.indexOf(second.content)).toBeLessThan(markdown.indexOf(prompt.content));
+
+    writeCache([prompt, second], [], [{ ...bundle, promptIds: [prompt.id, second.id] }]);
+    await waitFor(() => changed.resources === 2);
+    markdown = (await read()).text;
+    expect(markdown.indexOf(prompt.content)).toBeLessThan(markdown.indexOf(second.content));
+    expect(changed.prompts).toBe(1);
+
+    writeCache([prompt], [], [bundle]);
+    await waitFor(() => changed.resources === 3);
+    expect((await client.listResources()).resources.map((item) => item.uri)).not.toContain(uri);
+    await expect(read()).rejects.toMatchObject({ data: { code: "incomplete_bundle", missing: ["second"] } });
+    writeFileSync(join(localDir, "restored.json"), JSON.stringify({ ...second, content: "Use the local revision" }));
+    await waitFor(() => changed.resources === 4);
+    expect((await read()).text).toContain("Use the local revision");
   });
 
   it("publishes complete cache replacements, including an empty catalog, without duplicate notifications", async () => {
