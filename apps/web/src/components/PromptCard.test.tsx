@@ -315,7 +315,7 @@ describe("PromptCard", () => {
       expect(onClick).toHaveBeenCalledWith(mockPrompt);
     });
 
-    it("has View button that triggers onClick", async () => {
+    it("opens the prompt using its View link", async () => {
       const onClick = vi.fn();
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       render(
@@ -324,10 +324,33 @@ describe("PromptCard", () => {
         </TestWrapper>
       );
 
-      const viewButtons = screen.getAllByRole("button", { name: /view/i });
-      await user.click(viewButtons[0]);
+      const view = screen.getByRole("link", { name: `View ${mockPrompt.title}` });
+      expect(view).toHaveAttribute("href", `/prompts/${mockPrompt.id}`);
+      await user.click(view);
 
       expect(onClick).toHaveBeenCalledWith(mockPrompt);
+    });
+
+    it("links to the prompt permalink when a recommendation has no modal callback", () => {
+      render(<TestWrapper><PromptCard prompt={mockPrompt} /></TestWrapper>);
+      expect(screen.getByRole("link", { name: `View ${mockPrompt.title}` }))
+        .toHaveAttribute("href", `/prompts/${mockPrompt.id}`);
+    });
+
+    it("keeps keyboard activation of Copy and Add to basket independent from View", async () => {
+      const onClick = vi.fn();
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      render(<TestWrapper><PromptCard prompt={mockPrompt} onClick={onClick} /></TestWrapper>);
+      screen.getByRole("button", { name: "Copy prompt" }).focus();
+      await user.keyboard("{Enter}");
+      expect(await navigator.clipboard.readText()).toBe(mockPrompt.content);
+      screen.getByRole("button", { name: "Add to basket" }).focus();
+      await user.keyboard(" ");
+      expect(screen.getByRole("button", { name: "Added to basket" })).toBeDisabled();
+      expect(onClick).not.toHaveBeenCalled();
+      screen.getByRole("link", { name: `View ${mockPrompt.title}` }).focus();
+      await user.keyboard("{Enter}");
+      expect(onClick).toHaveBeenCalledOnce();
     });
 
     it("copy button does not trigger card onClick", async () => {

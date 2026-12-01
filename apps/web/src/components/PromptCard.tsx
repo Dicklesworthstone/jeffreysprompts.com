@@ -12,7 +12,10 @@
  * - Ultra-optimized render cycle
  */
 
-import { useState, useCallback, useRef, useEffect, useMemo, memo, type MouseEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useState, useCallback, useRef, useEffect, useMemo, memo, type MouseEvent, type ReactNode } from "react";
+import Link from "next/link";
+import { useLocale } from "next-intl";
+import { localizeHref } from "@/i18n/config";
 import {
   motion,
   AnimatePresence,
@@ -128,6 +131,8 @@ export const PromptCardPure = memo(function PromptCardPure({
   const [copied, setCopied] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const prefersReducedMotion = useReducedMotion();
+  const locale = useLocale();
+  const viewLink = useRef<HTMLAnchorElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -199,19 +204,13 @@ export const PromptCardPure = memo(function PromptCardPure({
     [prompt, onCopy, success, error]
   );
 
-  const handleClick = useCallback(() => {
-    onClick?.(prompt);
-  }, [prompt, onClick]);
-
-  const handleKeyDown = useCallback(
-    (e: KeyboardEvent) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        onClick?.(prompt);
-      }
-    },
-    [prompt, onClick]
-  );
+  const handleView = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.stopPropagation();
+    if (onClick && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      onClick(prompt);
+    }
+  };
 
   const handleAddToBasket = useCallback(
     (e: MouseEvent) => {
@@ -258,10 +257,7 @@ export const PromptCardPure = memo(function PromptCardPure({
             "transition-all duration-300",
             isHovered ? "shadow-2xl shadow-neutral-200/50 dark:shadow-black/50 border-primary/20" : "shadow-md"
           )}
-          onClick={handleClick}
-          role="button"
-          tabIndex={0}
-          onKeyDown={handleKeyDown}
+          onClick={() => viewLink.current?.click()}
         >
           {/* Dynamic Glow Effect */}
           {enableTilt && (
@@ -419,7 +415,12 @@ export const PromptCardPure = memo(function PromptCardPure({
                     </AnimatePresence>
                   </Button>
 
-                  <div
+                  <Link
+                    ref={viewLink}
+                    href={localizeHref(locale, `/prompts/${encodeURIComponent(prompt.id)}`)}
+                    prefetch={false}
+                    aria-label={`View ${prompt.title}`}
+                    onClick={handleView}
                     className={cn(
                       "inline-flex items-center justify-center h-9 px-4 rounded-full text-xs font-bold transition-all duration-300",
                       "bg-neutral-900 text-white group-hover:bg-black dark:bg-white dark:text-neutral-900 dark:group-hover:bg-neutral-200",
@@ -428,7 +429,7 @@ export const PromptCardPure = memo(function PromptCardPure({
                   >
                     View
                     <ChevronRight className="w-3.5 h-3.5 ml-1" />
-                  </div>
+                  </Link>
                 </div>
               </div>
             </div>
