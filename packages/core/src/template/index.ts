@@ -14,6 +14,7 @@ export {
 
 // Variable helpers
 export {
+  getPromptVariables,
   getDynamicDefaults,
   formatVariableName,
   getVariablePlaceholder,

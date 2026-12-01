@@ -3,6 +3,7 @@ import {
   renderPrompt,
   validatePromptVariables,
   extractVariables,
+  getPromptVariables,
 } from "@jeffreysprompts/core/template";
 import chalk from "chalk";
 import { shouldOutputJson, writeJsonStdout, writeStdout } from "../lib/utils";
@@ -26,7 +27,9 @@ const DEFAULT_MAX_CONTEXT = 204800;
 
 export async function renderCommand(id: string, options: RenderOptions) {
   const resolved = await resolvePromptById(id);
-  const prompt = resolved.prompt;
+  const prompt = resolved.prompt
+    ? { ...resolved.prompt, variables: getPromptVariables(resolved.prompt) }
+    : undefined;
 
   if (!prompt) {
     if (shouldOutputJson(options)) {

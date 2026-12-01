@@ -252,6 +252,31 @@ describe("live MCP catalog", () => {
     await expect(client.getPrompt({ name: "local-template" })).rejects.toThrow("Unknown prompt");
   });
 
+
+  it("discovers scratchpad inputs and renders them consistently through prompts and tools", async () => {
+    const { client, localDir, changed } = await start();
+    const content = "Review {{TARGET}} with {{constructor}} / {{toString}} / {{__proto__}}; then {{TARGET}}.";
+    writeFileSync(join(localDir, "scratchpad.md"), content);
+    await waitFor(() => changed.prompts === 1);
+    const entry = (await client.listPrompts()).prompts.find((item) => item.name === "scratchpad");
+    expect(entry?.arguments?.map(({ name, required }) => ({ name, required }))).toEqual([
+      { name: "TARGET", required: false }, { name: "constructor", required: false },
+      { name: "toString", required: false },
+    ]);
+    expect((await client.getPrompt({ name: "scratchpad" })).messages[0].content)
+      .toEqual({ type: "text", text: content });
+    const values = Object.fromEntries([
+      ["TARGET", "$&=00042"], ["constructor", "ctor"], ["toString", "string"], ["__proto__", "ignored-by-sdk"],
+    ]);
+    const expected = "Review $&=00042 with ctor / string / {{__proto__}}; then $&=00042.";
+    expect((await client.getPrompt({ name: "scratchpad", arguments: values })).messages[0].content)
+      .toEqual({ type: "text", text: expected });
+    const rendered = await client.callTool({ name: "render_prompt", arguments: { id: "scratchpad", variables: values } });
+    expect(rendered.isError).not.toBe(true);
+    expect(rendered.structuredContent).toEqual({ id: "scratchpad", rendered: expected });
+    expect((await client.readResource({ uri: "prompt://scratchpad" })).contents[0]).toMatchObject({ text: content });
+  });
+
   it("updates workflow discovery and handoffs independently and withdraws incomplete chains", async () => {
     const { client, writeCache, changed } = await start();
     const step = { id: "first", promptId: prompt.id, note: "Collect evidence" };

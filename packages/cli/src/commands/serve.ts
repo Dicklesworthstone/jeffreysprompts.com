@@ -36,7 +36,7 @@ import { searchPrompts, buildScorerIndex } from "@jeffreysprompts/core/search";
 import { generateWorkflowMarkdown, generateBundleMarkdown } from "@jeffreysprompts/core/export/markdown";
 import { resolveBundleMembers, BundleResolutionError } from "./bundles";
 import { validateWorkflow, WorkflowResolutionError } from "./workflows";
-import { renderPrompt, validatePromptVariables } from "@jeffreysprompts/core/template";
+import { getPromptVariables, renderPrompt, validatePromptVariables } from "@jeffreysprompts/core/template";
 import { loadRegistry, refreshRegistry, type LoadedRegistry } from "../lib/registry-loader";
 import { loadConfig } from "../lib/config";
 import { type Prompt } from "@jeffreysprompts/core/prompts";
@@ -283,7 +283,8 @@ export async function createPromptServer(options: {
       name: prompt.id,
       title: prompt.title,
       description: prompt.description,
-      arguments: prompt.variables?.map((variable) => ({
+      // The MCP SDK strips __proto__ from argument records, so it cannot be filled through this protocol.
+      arguments: getPromptVariables(prompt).filter((variable) => variable.name !== "__proto__").map((variable) => ({
         name: variable.name,
         description: variable.description ?? variable.label,
         required: Boolean(variable.required && !variable.default?.trim()),
@@ -296,8 +297,9 @@ export async function createPromptServer(options: {
     if (!prompt) {
       throw new McpError(ErrorCode.InvalidParams, `Unknown prompt: ${request.params.name}`);
     }
+    const template = { ...prompt, variables: getPromptVariables(prompt) };
     const values = request.params.arguments ?? {};
-    const { missing, invalid } = validatePromptVariables(prompt, values);
+    const { missing, invalid } = validatePromptVariables(template, values);
     if (missing.length || invalid.length) {
       const issues = [
         ...(missing.length ? [`Missing required variables: ${missing.join(", ")}`] : []),
@@ -307,7 +309,7 @@ export async function createPromptServer(options: {
     }
     return {
       description: prompt.description,
-      messages: [{ role: "user", content: { type: "text", text: renderPrompt(prompt, values) } }],
+      messages: [{ role: "user", content: { type: "text", text: renderPrompt(template, values) } }],
     };
   });
 
@@ -511,7 +513,8 @@ export async function createPromptServer(options: {
         return toolError("not_found", `Prompt not found: ${id}`);
       }
 
-      const { missing, invalid } = validatePromptVariables(prompt, variables);
+      const template = { ...prompt, variables: getPromptVariables(prompt) };
+      const { missing, invalid } = validatePromptVariables(template, variables);
       if (missing.length > 0) {
         return toolError("missing_variables", `Missing required variables: ${missing.join(", ")}`, { missing });
       }
@@ -519,7 +522,7 @@ export async function createPromptServer(options: {
         return toolError("invalid_variables", invalid.map((issue) => issue.message).join("; "), { invalid });
       }
 
-      let rendered = renderPrompt(prompt, variables);
+      let rendered = renderPrompt(template, variables);
 
       const boundedContext = truncateUtf8(Buffer.from(context ?? "", "utf-8"), MAX_CONTEXT_BYTES);
       if (boundedContext.text || boundedContext.truncated) {

@@ -1,6 +1,29 @@
 // packages/core/src/template/variables.ts
 // Variable helpers and dynamic defaults
 
+import type { Prompt, PromptVariable } from "../prompts/types";
+import { extractVariables } from "./render";
+
+/**
+ * Discover a prompt's inputs, including placeholders in plain Markdown.
+ * Authored definitions keep their order and metadata; undeclared placeholders
+ * become optional text inputs so raw rendering can still preserve them.
+ */
+export function getPromptVariables(
+  prompt: Pick<Prompt, "content" | "variables">
+): PromptVariable[] {
+  const variables = new Map<string, PromptVariable>();
+  for (const variable of prompt.variables ?? []) {
+    if (!variables.has(variable.name)) variables.set(variable.name, variable);
+  }
+  for (const name of extractVariables(prompt.content)) {
+    if (!variables.has(name)) {
+      variables.set(name, { name, label: formatVariableName(name), type: "text" });
+    }
+  }
+  return [...variables.values()];
+}
+
 /**
  * Simple basename implementation (avoids Node.js path dependency)
  */

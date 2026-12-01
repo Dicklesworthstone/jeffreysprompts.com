@@ -3,8 +3,7 @@ import { type Prompt } from "@jeffreysprompts/core/prompts";
 import { searchPrompts, buildScorerIndex } from "@jeffreysprompts/core/search";
 import { generatePromptMarkdown } from "@jeffreysprompts/core/export";
 import {
-  extractVariables,
-  formatVariableName,
+  getPromptVariables,
   getDynamicDefaults,
   renderPrompt,
   validatePromptVariables,
@@ -93,12 +92,7 @@ async function preparePrompt(
 }
 
 async function promptAction(source: Prompt): Promise<"back" | "exit"> {
-  const defined = source.variables ?? [];
-  const definedNames = new Set(defined.map((variable) => variable.name));
-  const inferred = extractVariables(source.content)
-    .filter((name) => !definedNames.has(name))
-    .map((name) => ({ name, label: formatVariableName(name), type: "text" as const }));
-  const prompt: Prompt = { ...source, variables: [...defined, ...inferred] };
+  const prompt: Prompt = { ...source, variables: getPromptVariables(source) };
 
   // Keep editable values for this selection. File variables remain paths until
   // each action compiles the prompt through the shared bounded file reader.

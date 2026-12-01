@@ -2,6 +2,7 @@ import {
   renderPrompt,
   validatePromptVariables,
   extractVariables,
+  getPromptVariables,
 } from "@jeffreysprompts/core/template";
 import chalk from "chalk";
 import { shouldOutputJson, writeJsonStdout, writeStdout } from "../lib/utils";
@@ -33,9 +34,10 @@ export async function copyCommand(id: string, options: CopyOptions) {
     return;
   }
 
+  const source = { ...resolved.prompt, variables: getPromptVariables(resolved.prompt) };
   let template: ReturnType<typeof resolveCliTemplate>;
   try {
-    template = resolveCliTemplate(resolved.prompt);
+    template = resolveCliTemplate(source);
   } catch (err) {
     if (shouldOutputJson(options)) {
       await writeJsonError("variable_error", (err as Error).message);
@@ -49,7 +51,7 @@ export async function copyCommand(id: string, options: CopyOptions) {
   // Interactive fill mode: prompt for missing variables
   if (options.fill && prompt.variables?.length) {
     const contentVars = extractVariables(prompt.content);
-    const promptVars = resolved.prompt.variables!.filter((v) => contentVars.includes(v.name));
+    const promptVars = source.variables.filter((v) => contentVars.includes(v.name));
 
     for (const varDef of promptVars) {
       if (variables[varDef.name] === undefined || variables[varDef.name] === "") {

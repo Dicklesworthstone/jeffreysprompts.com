@@ -380,8 +380,13 @@ describe("prompt compilation through the CLI parser", () => {
       bundles: [], workflows: [], version: "test",
     }));
     writeFileSync(join(configDir, "config.json"), JSON.stringify({
-      registry: { autoRefresh: false }, updates: { autoCheck: false }, localPrompts: { enabled: false },
+      registry: { autoRefresh: false }, updates: { autoCheck: false },
     }));
+    const localDir = join(configDir, "local");
+    mkdirSync(localDir, { recursive: true });
+    writeFileSync(join(localDir, "scratchpad.md"),
+      "Review {{TARGET}} with {{EXTRA}} and {{constructor}} / {{toString}} / {{__proto__}}.");
+
     env = {
       ...process.env, JFP_HOME: testDir, XDG_CONFIG_HOME: configHome,
       XDG_DATA_HOME: join(testDir, "cli-data"), JFP_TOKEN: "", NO_COLOR: "1",
@@ -465,6 +470,40 @@ describe("prompt compilation through the CLI parser", () => {
     const fill = await invoke(["render", "cli-template", "--fill", "--json"]);
     expect(fill.exitCode).toBe(2);
     expect(JSON.parse(fill.stdout).error).toBe("interactive_required");
+  }, 15000);
+
+
+  it("preserves undeclared placeholders in raw scratchpad render and copy output", async () => {
+    const expected = "Review {{TARGET}} with {{EXTRA}} and {{constructor}} / {{toString}} / {{__proto__}}.";
+    const rendered = await invoke(["render", "scratchpad", "--json"]);
+    expect(rendered.exitCode).toBe(0);
+    expect(JSON.parse(rendered.stdout).rendered).toBe(expected);
+    const copied = await invoke(["copy", "scratchpad", "--json"]);
+    expect(copied.exitCode).toBe(1);
+    expect(JSON.parse(copied.stdout)).toMatchObject({ error: "clipboard_failed", fallback: expected });
+  }, 15000);
+
+  it("requires input for undeclared scratchpad placeholders when fill has no terminal", async () => {
+    for (const command of ["render", "copy"]) {
+      const result = await invoke([command, "scratchpad", "--TARGET=Atlas", "--EXTRA=notes", "--fill", "--json"]);
+      expect(result.exitCode).toBe(2);
+      const payload = JSON.parse(result.stdout);
+      expect(command === "copy" ? payload.code : payload.error).toBe("interactive_required");
+    }
+  }, 15000);
+
+  it("fills scratchpad inputs from literal flags in both render and copy", async () => {
+    const value = "$&=00042\nsecond line";
+    for (const command of ["render", "copy"]) {
+      const result = await invoke([
+        command, "scratchpad", "--TARGET=" + value, "--EXTRA=notes",
+        "--constructor=ctor", "--toString=string", "--__proto__=proto", "--fill", "--json",
+      ]);
+      const payload = JSON.parse(result.stdout);
+      expect(result.exitCode).toBe(command === "render" ? 0 : 1);
+      expect(command === "render" ? payload.rendered : payload.fallback)
+        .toBe("Review " + value + " with notes and ctor / string / proto.");
+    }
   }, 15000);
 
   it("still rejects unrecognized flags instead of silently ignoring them", async () => {
