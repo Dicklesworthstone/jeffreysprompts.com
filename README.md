@@ -362,6 +362,15 @@ Run `jfp render release-review --PROJECT=Atlas` to fill the template.
 Frontmatter is optional. The body must contain at least 20 characters. A local
 prompt with the same ID as a catalog prompt takes precedence on your machine.
 
+### Use a workflow from the web builder
+
+In the workflow builder, choose **Download editable JSON** and place the
+`*.workflow.json` file in the Bun CLI's local prompt directory. Run
+`jfp workflows` to find its ID, `jfp workflow <id>` to read the steps, or
+`jfp export --workflow <id> --stdout` to render the chain as Markdown.
+Steps reference prompt IDs and can use local Markdown or JSON prompts.
+A local workflow with a matching ID takes precedence until you remove its file.
+
 ### Robot Mode
 
 The CLI is designed **agent-first**. When an AI coding agent uses `jfp`:

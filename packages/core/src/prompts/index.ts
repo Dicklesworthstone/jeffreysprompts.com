@@ -62,6 +62,9 @@ export {
 
 // Schema validation
 export {
+  MAX_WORKFLOW_STEPS,
+  MAX_WORKFLOW_FILE_BYTES,
+  workflowDefinitionSchema,
   PromptSchema,
   PromptCategorySchema,
   PromptDifficultySchema,

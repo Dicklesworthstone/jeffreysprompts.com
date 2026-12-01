@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
@@ -61,6 +61,30 @@ describe("workflow CLI", () => {
       ],
     };
     writeRegistry();
+  });
+
+  it("opens browser workflow files, resolves local prompts and restores the publisher on removal", async () => {
+    const dir = join(configDir, "local");
+    mkdirSync(dir);
+    const filename = join(dir, "review.workflow.json");
+    const draft = {
+      ...workflow, title: "My release checks",
+      steps: [
+        { id: "first", promptId: "my-check", note: "Check before changes" },
+        { id: "again", promptId: "my-check", note: "Repeat after edits" },
+      ],
+    };
+    writeFileSync(filename, JSON.stringify(draft));
+    writeFileSync(join(dir, "my-check.md"), "Inspect the local release and identify outstanding changes.");
+    const listed = await run("workflows", "--json");
+    expect(JSON.parse(listed.stdout)).toEqual([expect.objectContaining({ title: draft.title, stepCount: 2, missing: [] })]);
+    const exported = await run("export", "--workflow", workflow.id, "--stdout");
+    expect(exported.code).toBe(0);
+    expect(exported.stdout.match(/Inspect the local release/g)).toHaveLength(2);
+    expect(exported.stdout).toContain("Repeat after edits");
+    expect(JSON.parse(readFileSync(join(configDir, "registry.json"), "utf8")).workflows).toEqual([workflow]);
+    unlinkSync(filename);
+    expect(JSON.parse((await run("workflow", workflow.id)).stdout).title).toBe(workflow.title);
   });
 
   it("discovers current registry workflows in piped JSON", async () => {
@@ -175,9 +199,14 @@ describe("workflow CLI", () => {
     expect(existsSync(join(testDir, "release-review.md"))).toBe(false);
   });
 
-  it("offers the bundled workflow when no usable cache or network is available", async () => {
+  it("keeps an explicitly empty cached workflow catalog empty", async () => {
     prompts = [];
     writeRegistry([]);
+    expect(JSON.parse((await run("workflows")).stdout)).toEqual([]);
+  });
+
+  it("offers the bundled workflow when no usable cache or network is available", async () => {
+    unlinkSync(join(configDir, "registry.json"));
     const result = await run("workflows");
     expect(result.code).toBe(0);
     expect(JSON.parse(result.stdout).some((item: { id: string }) => item.id === "new-feature")).toBe(true);

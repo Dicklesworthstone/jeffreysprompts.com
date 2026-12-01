@@ -105,6 +105,19 @@ describe("loadRegistry", () => {
     expect(registry.prompts).toHaveLength(3);
   });
 
+  it("rejects malformed local workflow snapshots during strict reload", async () => {
+    const dir = join(getConfigDir(), "local");
+    mkdirSync(dir, { recursive: true });
+    const step = { id: "same", promptId: "idea-wizard", note: "" };
+    writeFileSync(join(dir, "draft.workflow.json"), JSON.stringify({
+      id: "draft", title: "Draft", description: "", whenToUse: [], steps: [step, step],
+    }));
+    await expect(loadRegistry(process.env, { offline: true, strict: true })).rejects.toThrow("draft.workflow.json");
+    const partial = await loadRegistry(process.env, { offline: true });
+    expect(partial.workflows.some(item => item.id === "draft")).toBe(false);
+    expect(partial.prompts.length).toBeGreaterThan(0);
+  });
+
   it("returns cached prompts when cache is fresh", async () => {
     // Create cache directory and files
     const configDir = getConfigDir();

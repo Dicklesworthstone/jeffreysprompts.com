@@ -1,6 +1,7 @@
+import { MAX_WORKFLOW_FILE_BYTES } from "@jeffreysprompts/core/prompts";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
-import { compileExport, MAX_EXPORT_BYTES, workflowDefinitionSchema, type ExportDocument } from "./export-request";
+import { compileExport, workflowDefinitionSchema, type ExportDocument } from "./export-request";
 
 export type WorkflowExportFormat = "md" | "skill" | "json";
 
@@ -14,7 +15,7 @@ function validateDefinition(input: unknown): Workflow {
 }
 
 export async function readWorkflowDefinition(file: File): Promise<Workflow> {
-  if (file.size > MAX_EXPORT_BYTES) throw new Error("Workflow JSON must be 256 KiB or smaller.");
+  if (file.size > MAX_WORKFLOW_FILE_BYTES) throw new Error("Workflow JSON must be 256 KiB or smaller.");
   const text = await file.text();
   let data: unknown;
   try {
@@ -28,8 +29,8 @@ export async function readWorkflowDefinition(file: File): Promise<Workflow> {
 function definitionDocument(workflow: Workflow): ExportDocument {
   const data = validateDefinition(workflow);
   let content = JSON.stringify(data, null, 2) + "\n";
-  if (new Blob([content]).size > MAX_EXPORT_BYTES) content = JSON.stringify(data);
-  if (new Blob([content]).size > MAX_EXPORT_BYTES) throw new Error("Workflow JSON must be 256 KiB or smaller.");
+  if (new Blob([content]).size > MAX_WORKFLOW_FILE_BYTES) content = JSON.stringify(data);
+  if (new Blob([content]).size > MAX_WORKFLOW_FILE_BYTES) throw new Error("Workflow JSON must be 256 KiB or smaller.");
   return { content, filename: data.id + ".workflow.json", contentType: "application/json" };
 }
 

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { workflowDefinitionSchema } from "@jeffreysprompts/core/prompts";
 import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { generatePromptMarkdown, generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
@@ -21,23 +22,10 @@ const promptExportSchema = z.object({
 
 const workflowExportSchema = z.object({
   format: z.enum(["md", "skill"]),
-  workflow: z.object({
-    id: z.string().min(1).max(100).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
-    title: z.string().trim().min(1).max(200),
-    description: z.string().max(2000),
-    steps: z.array(z.object({
-      id: z.string().min(1).max(100),
-      promptId: z.string().min(1).max(200),
-      note: z.string().max(4000),
-    })).min(1).max(MAX_EXPORT_IDS).refine(
-      (steps) => new Set(steps.map((step) => step.id)).size === steps.length,
-      { message: "Workflow step IDs must be unique" }
-    ),
-    whenToUse: z.array(z.string().max(1000)).max(20),
-  }),
+  workflow: workflowDefinitionSchema,
 }).strict();
 
-export const workflowDefinitionSchema = workflowExportSchema.shape.workflow;
+export { workflowDefinitionSchema };
 
 const exportSchema = z.union([promptExportSchema, workflowExportSchema]);
 

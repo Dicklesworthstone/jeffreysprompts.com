@@ -8,7 +8,7 @@ import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import type { Bundle } from "@jeffreysprompts/core/prompts/bundles";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import { prompts as bundledPrompts, bundles as bundledBundles, workflows as bundledWorkflows } from "@jeffreysprompts/core/prompts";
-import { PromptSchema } from "@jeffreysprompts/core/prompts/schema";
+import { MAX_WORKFLOW_FILE_BYTES, workflowDefinitionSchema, PromptSchema } from "@jeffreysprompts/core/prompts/schema";
 import type { RegistryPayload } from "@jeffreysprompts/core/export";
 import { loadConfig, type JfpConfig } from "./config";
 import { getLibraryAccount, readDeviceLibrary, readCachedPackPrompts, readOfflineLibrary, toOfflineLibraryPrompt } from "./offline";
@@ -87,17 +87,17 @@ function validatePromptArray(value: unknown): { prompts: Prompt[]; invalidCount:
   return { prompts, invalidCount, isArray: true };
 }
 
-function mergePrompts(base: Prompt[], extras: Prompt[], overwrite = true): Prompt[] {
+function mergeById<T extends { id: string }>(base: T[], extras: T[], overwrite = true): T[] {
   if (!extras.length) return base;
   const merged = base.slice();
-  const indexById = new Map(merged.map((prompt, index) => [prompt.id, index]));
-  for (const prompt of extras) {
-    const index = indexById.get(prompt.id);
+  const indexById = new Map(merged.map((item, index) => [item?.id, index]));
+  for (const item of extras) {
+    const index = indexById.get(item.id);
     if (index === undefined) {
-      indexById.set(prompt.id, merged.length);
-      merged.push(prompt);
+      indexById.set(item.id, merged.length);
+      merged.push(item);
     } else if (overwrite) {
-      merged[index] = prompt;
+      merged[index] = item;
     }
   }
   return merged;
@@ -109,9 +109,9 @@ function composePromptSources(
   offlinePrompts: Prompt[],
   localPrompts: Prompt[]
 ): Prompt[] {
-  const withPacks = mergePrompts(basePrompts, packPrompts);
-  const withOffline = mergePrompts(withPacks, offlinePrompts, false);
-  return mergePrompts(withOffline, localPrompts);
+  const withPacks = mergeById(basePrompts, packPrompts);
+  const withOffline = mergeById(withPacks, offlinePrompts, false);
+  return mergeById(withOffline, localPrompts);
 }
 
 function getConditionalEtag(hasCache: boolean, meta: RegistryMeta | null): string | null {
@@ -156,28 +156,39 @@ function readMarkdownPrompt(path: string, filename: string): unknown {
   };
 }
 
-function loadLocalPrompts(dir: string, strict = false): Prompt[] {
-  if (!existsSync(dir)) return [];
-  const prompts: Prompt[] = [];
+function loadLocalCatalog(settings: JfpConfig["localPrompts"], strict = false) {
+  const catalog: Pick<LoadedRegistry, "prompts" | "workflows"> = { prompts: [], workflows: [] };
+  const dir = settings.dir;
+  if (!settings.enabled || !existsSync(dir)) return catalog;
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch (error) {
     if (strict) throw error;
     console.warn(chalk.yellow("Warning: Cannot read local prompt directory: " + dir));
-    return [];
+    return catalog;
   }
   for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
     if (!entry.isFile() || !/\.(?:md|json)$/i.test(entry.name)) continue;
     const path = join(dir, entry.name);
+    const workflowFile = entry.name.toLowerCase().endsWith(".workflow.json");
     let parsed: unknown;
     try {
-      parsed = entry.name.toLowerCase().endsWith(".md")
-        ? readMarkdownPrompt(path, entry.name)
-        : JSON.parse(readFileSync(path, "utf8"));
+      if (entry.name.toLowerCase().endsWith(".md")) {
+        parsed = readMarkdownPrompt(path, entry.name);
+      } else {
+        const json = readFileSync(path);
+        parsed = JSON.parse(json.toString("utf8"));
+        if (workflowFile && !Array.isArray(parsed) && !(parsed && typeof parsed === "object" && "content" in parsed)) {
+          if (json.length > MAX_WORKFLOW_FILE_BYTES) throw new Error("Workflow JSON must be 256 KiB or smaller.");
+          catalog.workflows.push(workflowDefinitionSchema.parse(parsed));
+          continue;
+        }
+      }
     } catch (error) {
-      if (strict) throw error;
-      console.warn(chalk.yellow("Warning: Invalid local prompt in " + entry.name + ":"), (error as Error).message);
+      const message = `Invalid local ${workflowFile ? "workflow" : "prompt"} in ${entry.name}: ${(error as Error).message}`;
+      if (strict) throw new Error(message, { cause: error });
+      console.warn(chalk.yellow(message));
       continue;
     }
 
@@ -185,7 +196,7 @@ function loadLocalPrompts(dir: string, strict = false): Prompt[] {
     for (const item of items) {
       const result = PromptSchema.safeParse(item);
       if (result.success) {
-        prompts.push(result.data as Prompt);
+        catalog.prompts.push(result.data as Prompt);
       } else if (strict) {
         throw new Error(`Invalid local prompt in ${entry.name}: ${result.error.issues[0]?.message}`);
       } else if (item && typeof item === "object" && "id" in item) {
@@ -196,7 +207,7 @@ function loadLocalPrompts(dir: string, strict = false): Prompt[] {
       }
     }
   }
-  return prompts;
+  return catalog;
 }
 
 async function loadOfflinePrompts(env: NodeJS.ProcessEnv, deviceHistory = false): Promise<Prompt[]> {
@@ -343,9 +354,7 @@ export async function loadRegistry(
   const cachedBundles = Array.isArray(cachedPayload?.bundles) ? cachedPayload.bundles : [];
   const cachedWorkflows = Array.isArray(cachedPayload?.workflows) ? cachedPayload.workflows : [];
   
-  const localPrompts = config.localPrompts.enabled
-    ? loadLocalPrompts(config.localPrompts.dir, options.strict)
-    : [];
+  const local = loadLocalCatalog(config.localPrompts, options.strict);
   
   const offlinePrompts = options.includeAccountCache === false ? [] : await loadOfflinePrompts(env, options.includeDeviceHistory);
   const packPrompts = options.includeAccountCache === false ? [] : readCachedPackPrompts(env);
@@ -355,9 +364,9 @@ export async function loadRegistry(
       void refreshRegistry(env).catch(() => undefined);
     }
     return {
-      prompts: composePromptSources(cachedPrompts, packPrompts, offlinePrompts, localPrompts),
+      prompts: composePromptSources(cachedPrompts, packPrompts, offlinePrompts, local.prompts),
       bundles: cachedBundles,
-      workflows: cachedWorkflows,
+      workflows: mergeById(cachedWorkflows, local.workflows),
       meta: cachedMeta,
       source: "cache",
     };
@@ -365,9 +374,9 @@ export async function loadRegistry(
 
   if (options.offline) {
     return {
-      prompts: composePromptSources(bundledPrompts, packPrompts, offlinePrompts, localPrompts),
+      prompts: composePromptSources(bundledPrompts, packPrompts, offlinePrompts, local.prompts),
       bundles: bundledBundles,
-      workflows: bundledWorkflows,
+      workflows: mergeById(bundledWorkflows, local.workflows),
       meta: null,
       source: "bundled",
     };
@@ -387,18 +396,18 @@ export async function loadRegistry(
     storeRegistry(config.registry, remote.meta.integrity ? remote.payload : sanitizedPayload, remote.meta);
     
     return {
-      prompts: composePromptSources(remotePrompts, packPrompts, offlinePrompts, localPrompts),
+      prompts: composePromptSources(remotePrompts, packPrompts, offlinePrompts, local.prompts),
       bundles: sanitizedPayload.bundles || [],
-      workflows: sanitizedPayload.workflows || [],
+      workflows: mergeById(sanitizedPayload.workflows || [], local.workflows),
       meta: remote.meta,
       source: "remote",
     };
   }
 
   return {
-    prompts: composePromptSources(bundledPrompts, packPrompts, offlinePrompts, localPrompts),
+    prompts: composePromptSources(bundledPrompts, packPrompts, offlinePrompts, local.prompts),
     bundles: bundledBundles,
-    workflows: bundledWorkflows,
+    workflows: mergeById(bundledWorkflows, local.workflows),
     meta: null,
     source: "bundled",
   };
@@ -419,9 +428,7 @@ export async function refreshRegistry(
   const cachedBundles = Array.isArray(cachedPayload?.bundles) ? cachedPayload.bundles : [];
   const cachedWorkflows = Array.isArray(cachedPayload?.workflows) ? cachedPayload.workflows : [];
   
-  const localPrompts = config.localPrompts.enabled
-    ? loadLocalPrompts(config.localPrompts.dir, options.strict)
-    : [];
+  const local = loadLocalCatalog(config.localPrompts, options.strict);
   
   const offlinePrompts = await loadOfflinePrompts(env);
   const packPrompts = readCachedPackPrompts(env);
@@ -447,9 +454,9 @@ export async function refreshRegistry(
     }
     
     return {
-      prompts: composePromptSources(cachedPrompts, packPrompts, offlinePrompts, localPrompts),
+      prompts: composePromptSources(cachedPrompts, packPrompts, offlinePrompts, local.prompts),
       bundles: cachedBundles,
-      workflows: cachedWorkflows,
+      workflows: mergeById(cachedWorkflows, local.workflows),
       meta: refreshedMeta,
       source: "cache",
       notModified: true,
@@ -473,9 +480,9 @@ export async function refreshRegistry(
     storeRegistry(config.registry, remote.meta.integrity ? remote.payload : sanitizedPayload, remote.meta);
     
     return {
-      prompts: composePromptSources(remotePrompts, packPrompts, offlinePrompts, localPrompts),
+      prompts: composePromptSources(remotePrompts, packPrompts, offlinePrompts, local.prompts),
       bundles: sanitizedPayload.bundles || [],
-      workflows: sanitizedPayload.workflows || [],
+      workflows: mergeById(sanitizedPayload.workflows || [], local.workflows),
       meta: remote.meta,
       source: "remote",
     };
@@ -483,18 +490,18 @@ export async function refreshRegistry(
 
   if (hasCache) {
     return {
-      prompts: composePromptSources(cachedPrompts, packPrompts, offlinePrompts, localPrompts),
+      prompts: composePromptSources(cachedPrompts, packPrompts, offlinePrompts, local.prompts),
       bundles: cachedBundles,
-      workflows: cachedWorkflows,
+      workflows: mergeById(cachedWorkflows, local.workflows),
       meta: cachedMeta,
       source: "cache",
     };
   }
 
   return {
-    prompts: composePromptSources(bundledPrompts, packPrompts, offlinePrompts, localPrompts),
+    prompts: composePromptSources(bundledPrompts, packPrompts, offlinePrompts, local.prompts),
     bundles: bundledBundles,
-    workflows: bundledWorkflows,
+    workflows: mergeById(bundledWorkflows, local.workflows),
     meta: null,
     source: "bundled",
   };
