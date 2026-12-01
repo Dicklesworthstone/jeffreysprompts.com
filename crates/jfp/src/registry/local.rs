@@ -187,16 +187,76 @@ fn parse_prompt(record: Value) -> Result<Prompt> {
         && tag.bytes().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == b'-')),
         "Expected at least one lowercase tag");
     ensure!(prompt.author.as_deref().is_some_and(|s| !s.is_empty()), "Missing author");
-    ensure!(prompt.version.as_deref().is_some_and(|version| version.split('.').count() == 3
-        && version.split('.').all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))),
-        "Expected a version in x.y.z format");
+    ensure!(prompt.version.as_deref().is_some_and(valid_version), "Expected a version in x.y.z format");
     ensure!(prompt.variables.iter().all(|v| !v.name.is_empty()
         && v.name.bytes().all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == b'_')),
         "Variable names must be UPPER_SNAKE_CASE");
+    ensure!(prompt.variables.iter().all(|variable| variable.label.as_deref().is_none_or(|label| !label.is_empty())),
+        "Variable labels must not be empty");
+    let metadata = &prompt.metadata;
+    ensure!(metadata.twitter.as_deref().is_none_or(|name| name.strip_prefix('@').is_some_and(|handle| {
+        !handle.is_empty() && handle.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
+    })), "Expected a Twitter handle beginning with @");
+    ensure!(metadata.estimated_tokens.as_ref().is_none_or(|tokens| tokens.as_f64().is_some_and(|count| count > 0.0)),
+        "Estimated tokens must be positive");
+    ensure!(metadata.created.as_deref().is_none_or(valid_date)
+        && metadata.updated_at.as_deref().is_none_or(valid_date), "Expected dates in YYYY-MM-DD format");
+    ensure!(metadata.changelog.iter().all(|change| valid_version(&change.version)
+        && valid_date(&change.date) && !change.summary.is_empty()), "Invalid prompt changelog entry");
     // SQLite normalizes tags into a unique (prompt, tag) relation.
     let mut seen = HashSet::new();
     prompt.tags.retain(|tag| seen.insert(tag.clone()));
     prompt.is_local = true;
     prompt.saved_at = None;
     Ok(prompt)
+}
+
+fn valid_version(value: &str) -> bool {
+    value.split('.').count() == 3
+        && value.split('.').all(|part| !part.is_empty() && part.bytes().all(|ch| ch.is_ascii_digit()))
+}
+
+fn valid_date(value: &str) -> bool {
+    value.len() == 10 && value.bytes().enumerate().all(|(index, ch)| {
+        if index == 4 || index == 7 { ch == b'-' } else { ch.is_ascii_digit() }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authored_metadata_is_validated_without_requiring_new_fields_on_old_prompts() {
+        let minimal = json!({
+            "id": "local-example", "title": "Local example", "description": "Local test",
+            "content": "Review the entire project carefully.", "category": "workflow",
+            "tags": ["local"], "author": "Local", "version": "1.0.0"
+        });
+        assert!(parse_prompt(minimal.clone()).is_ok());
+        for (field, value) in [
+            ("difficulty", json!("impossible")),
+            ("estimatedTokens", json!(0)),
+            ("created", json!("2026/01/01")),
+            ("updatedAt", json!("not a date")),
+            ("twitter", json!("@")),
+            ("tips", json!("one tip")),
+            ("changelog", json!([{"version":"one", "date":"2026-01-01", "type":"fix", "summary":"Fix"}])),
+            ("variables", json!([{"name":"NAME", "label":""}])),
+        ] {
+            let mut invalid = minimal.clone();
+            invalid[field] = value;
+            assert!(parse_prompt(invalid).is_err(), "accepted invalid {field}");
+        }
+        let mut authored = minimal;
+        authored["estimatedTokens"] = json!(42.5);
+        authored["created"] = json!("2026-01-01");
+        authored["whenToUse"] = json!(["During review"]);
+        authored["variables"] = json!([{"name":"NAME", "label":"Your name"}]);
+        let parsed = parse_prompt(authored.clone()).unwrap();
+        let serialized = serde_json::to_value(parsed).unwrap();
+        assert_eq!(serialized["whenToUse"], authored["whenToUse"]);
+        assert_eq!(serialized["estimatedTokens"], authored["estimatedTokens"]);
+        assert_eq!(serialized["variables"][0]["label"], "Your name");
+    }
 }

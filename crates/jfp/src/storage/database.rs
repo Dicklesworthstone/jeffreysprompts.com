@@ -14,8 +14,24 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::schema::{CREATE_SCHEMA, SCHEMA_VERSION};
-use crate::types::{Prompt, PromptVariable, VariableType};
+use crate::types::{Prompt, PromptMetadata, PromptVariable, VariableType};
 use crate::types::{CatalogBundle, Workflow};
+
+/// The metadata stamp belongs to a complete public registry snapshot. Older
+/// binaries update prompt bodies without knowing newer metadata columns, so
+/// suppress that stale projection until a full refresh by this binary. Saved,
+/// local, seeded and JSONL-restored prompts retain their own authored metadata.
+const PROMPT_COLUMNS: &str = r#"
+    p.id, p.title, p.content, p.description, p.category, p.featured, p.version,
+    p.author, p.saved_at, p.is_local,
+    CASE WHEN p.is_local != 0 OR p.saved_at IS NOT NULL
+         OR NOT EXISTS(SELECT 1 FROM registry_meta WHERE key IN (
+             'registry_http_version', 'registry_prompt_metadata_version'
+         ))
+         OR (SELECT value FROM registry_meta WHERE key = 'registry_prompt_metadata_version') =
+            (SELECT value FROM registry_meta WHERE key = 'registry_http_version')
+         THEN p.metadata_json ELSE '{}' END
+"#;
 
 /// Identity of the installed catalog when an HTTP refresh starts.
 #[derive(Debug, PartialEq, Eq)]
@@ -212,17 +228,24 @@ impl Database {
 
         if version < SCHEMA_VERSION {
             tx.execute_batch(CREATE_SCHEMA)?;
-            let has_options: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('prompt_variables') WHERE name = 'options_json')",
-                [],
-                |row| row.get(0),
-            )?;
-            if !has_options {
-                tx.execute_batch("ALTER TABLE prompt_variables ADD COLUMN options_json TEXT NOT NULL DEFAULT '[]'")?;
-                // The old projection discarded select options. Its validator
-                // cannot certify a complete new projection until a full refresh.
-                tx.execute("DELETE FROM registry_meta WHERE key = 'registry_http_version'", [])?;
+            for (table, column, definition) in [
+                ("prompt_variables", "options_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("prompt_variables", "label", "TEXT"),
+                ("prompts", "metadata_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ] {
+                let present: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+                    params![table, column],
+                    |row| row.get(0),
+                )?;
+                if !present {
+                    tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))?;
+                }
             }
+            // Older projections discarded authored metadata. Fetch a full
+            // snapshot next time, retaining the version which binds existing
+            // bundle instructions and workflows to their installed prompts.
+            tx.execute("DELETE FROM registry_meta WHERE key = 'registry_http_etag'", [])?;
             tx.execute(
                 "INSERT OR REPLACE INTO registry_meta (key, value) VALUES ('schema_version', ?)",
                 params![SCHEMA_VERSION.to_string()],
@@ -249,8 +272,8 @@ impl Database {
 
         conn.execute(
             r#"
-            INSERT INTO prompts (id, title, content, description, category, tags_text, featured, version, author, saved_at, is_local)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO prompts (id, title, content, description, category, tags_text, featured, version, author, saved_at, is_local, metadata_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 content = excluded.content,
@@ -262,6 +285,7 @@ impl Database {
                 author = excluded.author,
                 saved_at = excluded.saved_at,
                 is_local = excluded.is_local,
+                metadata_json = excluded.metadata_json,
                 updated_at = datetime('now')
             "#,
             params![
@@ -276,6 +300,7 @@ impl Database {
                 &prompt.author,
                 &prompt.saved_at,
                 prompt.is_local as i32,
+                serde_json::to_string(&prompt.metadata)?,
             ],
         )?;
 
@@ -301,8 +326,8 @@ impl Database {
         for var in &prompt.variables {
             conn.execute(
                 r#"
-                INSERT INTO prompt_variables (prompt_id, name, var_type, required, description, default_value, options_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO prompt_variables (prompt_id, name, var_type, required, description, default_value, options_json, label)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 "#,
                 params![
                     &prompt.id,
@@ -312,6 +337,7 @@ impl Database {
                     &var.description,
                     &var.default,
                     serde_json::to_string(&var.options)?,
+                    &var.label,
                 ],
             )?;
         }
@@ -362,6 +388,7 @@ impl Database {
                  AND EXISTS (SELECT 1 FROM registry_meta WHERE key = 'registry_bundle_definitions')
                  AND (SELECT value FROM registry_meta WHERE key = 'registry_bundle_version') = version
                  AND (SELECT value FROM registry_meta WHERE key = 'registry_workflow_version') = version
+                 AND (SELECT value FROM registry_meta WHERE key = 'registry_prompt_metadata_version') = version
                  THEN etag END
              FROM (SELECT
                  (SELECT value FROM registry_meta WHERE key = 'data_version') AS version,
@@ -395,6 +422,7 @@ impl Database {
                 Self::store_workflows(&tx, &prompts, &workflows, synced_at)?;
                 Self::set_meta_in(&tx, "data_version", synced_at)?;
                 Self::set_meta_in(&tx, "registry_http_version", synced_at)?;
+                Self::set_meta_in(&tx, "registry_prompt_metadata_version", synced_at)?;
                 Self::set_meta_in(&tx, "registry_http_source", url)?;
                 Self::set_meta_in(&tx, "registry_http_etag", etag.as_deref().unwrap_or(""))?;
             }
@@ -730,8 +758,9 @@ impl Database {
         // JSONL backups contain prompts only. Do not attach the previous
         // publisher's workflows or the embedded workflow to this new catalog.
         Self::set_meta_in(&tx, "registry_workflows", "[]")?;
-        tx.execute("DELETE FROM registry_meta WHERE key = 'registry_workflow_version'", [])?;
-        tx.execute("DELETE FROM registry_meta WHERE key = 'registry_http_version'", [])?;
+        tx.execute("DELETE FROM registry_meta WHERE key IN (
+            'registry_workflow_version', 'registry_prompt_metadata_version', 'registry_http_version'
+        )", [])?;
         Self::set_meta_in(&tx, "data_version", version)?;
         tx.commit()?;
         Ok(())
@@ -749,27 +778,9 @@ impl Database {
         let prompt = self
             .conn
             .query_row(
-                r#"
-                SELECT id, title, content, description, category, featured, version, author, saved_at, is_local
-                FROM prompts WHERE id = ?
-                "#,
+                &format!("SELECT {PROMPT_COLUMNS} FROM prompts p WHERE p.id = ?"),
                 params![id],
-                |row| {
-                    Ok(Prompt {
-                        id: row.get(0)?,
-                        title: row.get(1)?,
-                        content: row.get(2)?,
-                        description: row.get(3)?,
-                        category: row.get(4)?,
-                        tags: Vec::new(), // Filled below
-                        variables: Vec::new(), // Filled below
-                        featured: row.get::<_, i32>(5)? != 0,
-                        version: row.get(6)?,
-                        author: row.get(7)?,
-                        saved_at: row.get(8)?,
-                        is_local: row.get::<_, i32>(9)? != 0,
-                    })
-                },
+                prompt_from_row,
             )
             .optional()?;
 
@@ -801,7 +812,7 @@ impl Database {
     fn get_prompt_variables(&self, prompt_id: &str) -> Result<Vec<PromptVariable>> {
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT name, var_type, required, description, default_value, options_json
+            SELECT name, var_type, required, description, default_value, options_json, label
             FROM prompt_variables WHERE prompt_id = ? ORDER BY id
             "#,
         )?;
@@ -810,6 +821,7 @@ impl Database {
             .query_map(params![prompt_id], |row| {
                 Ok(PromptVariable {
                     name: row.get(0)?,
+                    label: row.get(6)?,
                     var_type: str_to_var_type(&row.get::<_, String>(1)?),
                     required: row.get::<_, i32>(2)? != 0,
                     description: row.get(3)?,
@@ -827,29 +839,11 @@ impl Database {
     /// List all prompts
     pub fn list_prompts(&self) -> Result<Vec<Prompt>> {
         let mut stmt = self.conn.prepare(
-            r#"
-            SELECT id, title, content, description, category, featured, version, author, saved_at, is_local
-            FROM prompts ORDER BY title
-            "#,
+            &format!("SELECT {PROMPT_COLUMNS} FROM prompts p ORDER BY p.title"),
         )?;
 
         let prompts = stmt
-            .query_map([], |row| {
-                Ok(Prompt {
-                    id: row.get(0)?,
-                    title: row.get(1)?,
-                    content: row.get(2)?,
-                    description: row.get(3)?,
-                    category: row.get(4)?,
-                    tags: Vec::new(),
-                    variables: Vec::new(),
-                    featured: row.get::<_, i32>(5)? != 0,
-                    version: row.get(6)?,
-                    author: row.get(7)?,
-                    saved_at: row.get(8)?,
-                    is_local: row.get::<_, i32>(9)? != 0,
-                })
-            })?
+            .query_map([], prompt_from_row)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
         // Load tags for each prompt
@@ -918,33 +912,14 @@ impl Database {
         };
 
         let sql = format!(
-            r#"
-            SELECT id, title, content, description, category, featured, version, author, saved_at, is_local
-            FROM prompts {} ORDER BY title
-            "#,
-            where_clause
+            "SELECT {PROMPT_COLUMNS} FROM prompts p {where_clause} ORDER BY p.title"
         );
 
         let mut stmt = self.conn.prepare(&sql)?;
         let params: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|p| p.as_ref()).collect();
 
         let prompts = stmt
-            .query_map(params.as_slice(), |row| {
-                Ok(Prompt {
-                    id: row.get(0)?,
-                    title: row.get(1)?,
-                    content: row.get(2)?,
-                    description: row.get(3)?,
-                    category: row.get(4)?,
-                    tags: Vec::new(),
-                    variables: Vec::new(),
-                    featured: row.get::<_, i32>(5)? != 0,
-                    version: row.get(6)?,
-                    author: row.get(7)?,
-                    saved_at: row.get(8)?,
-                    is_local: row.get::<_, i32>(9)? != 0,
-                })
-            })?
+            .query_map(params.as_slice(), prompt_from_row)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
         // Load tags for each prompt
@@ -1026,36 +1001,22 @@ impl Database {
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<(Prompt, f64)>> {
         // BM25 weights: id=5, title=3, description=2, content=1, tags=2
         let mut stmt = self.conn.prepare(
-            r#"
-            SELECT p.id, p.title, p.content, p.description, p.category,
-                   p.featured, p.version, p.author, p.saved_at, p.is_local,
+            &format!(r#"
+            SELECT {PROMPT_COLUMNS},
                    bm25(prompts_fts, 5.0, 3.0, 2.0, 1.0, 2.0) as score
             FROM prompts_fts f
             JOIN prompts p ON f.id = p.id
             WHERE prompts_fts MATCH ?
             ORDER BY score, p.id
             LIMIT ?
-            "#,
+            "#),
         )?;
 
         let results = stmt
             .query_map(params![query, limit as i64], |row| {
                 Ok((
-                    Prompt {
-                        id: row.get(0)?,
-                        title: row.get(1)?,
-                        content: row.get(2)?,
-                        description: row.get(3)?,
-                        category: row.get(4)?,
-                        tags: Vec::new(),
-                        variables: Vec::new(),
-                        featured: row.get::<_, i32>(5)? != 0,
-                        version: row.get(6)?,
-                        author: row.get(7)?,
-                        saved_at: row.get(8)?,
-                        is_local: row.get::<_, i32>(9)? != 0,
-                    },
-                    row.get::<_, f64>(10)?,
+                    prompt_from_row(row)?,
+                    row.get::<_, f64>(11)?,
                 ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1157,6 +1118,29 @@ fn validate_snapshot_ids(prompts: &[Prompt]) -> Result<HashSet<&str>> {
         );
     }
     Ok(ids)
+}
+
+/// Every prompt reader uses the same ordered projection. Relational tags and
+/// variables are filled by the caller after reading the complete prompt row.
+fn prompt_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Prompt> {
+    Ok(Prompt {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        content: row.get(2)?,
+        description: row.get(3)?,
+        category: row.get(4)?,
+        tags: Vec::new(),
+        variables: Vec::new(),
+        featured: row.get::<_, i32>(5)? != 0,
+        version: row.get(6)?,
+        author: row.get(7)?,
+        saved_at: row.get(8)?,
+        is_local: row.get::<_, i32>(9)? != 0,
+        metadata: serde_json::from_str::<PromptMetadata>(&row.get::<_, String>(10)?)
+            .map_err(|error| rusqlite::Error::FromSqlConversionFailure(
+                10, rusqlite::types::Type::Text, Box::new(error),
+            ))?,
+    })
 }
 
 fn var_type_to_str(vt: &VariableType) -> &'static str {
@@ -1337,6 +1321,7 @@ mod tests {
             featured: true,
             version: Some("1.0.0".to_string()),
             author: Some("Test Author".to_string()),
+            metadata: PromptMetadata::default(),
             saved_at: None,
             is_local: false,
         };
@@ -1372,6 +1357,7 @@ mod tests {
                 featured: true,
                 version: None,
                 author: None,
+                metadata: PromptMetadata::default(),
                 saved_at: None,
                 is_local: false,
             },
@@ -1386,6 +1372,7 @@ mod tests {
                 featured: false,
                 version: None,
                 author: None,
+                metadata: PromptMetadata::default(),
                 saved_at: None,
                 is_local: false,
             },
@@ -1449,6 +1436,7 @@ mod tests {
         prompt.tags = vec![tag.to_string()];
         prompt.variables = vec![PromptVariable {
             name: "SOURCE".to_string(),
+            label: Some("Source file".to_string()),
             var_type: VariableType::File,
             required: true,
             description: Some("Source to review".to_string()),
@@ -1500,8 +1488,9 @@ mod tests {
         let variables = db.get_prompt_variables("legacy")?;
         assert_eq!(variables[0].default.as_deref(), Some("Existing value"));
         assert!(variables[0].options.is_empty());
-        assert_eq!(db.get_meta("schema_version")?, "3");
-        assert!(db.get_meta("registry_http_version").is_err());
+        assert_eq!(db.get_meta("schema_version")?, SCHEMA_VERSION.to_string());
+        assert_eq!(db.get_meta("registry_http_version")?, "old-snapshot");
+        assert!(db.registry_state(crate::registry::DEFAULT_REGISTRY_URL)?.etag.is_none());
         let mut prompt = Prompt::new("select", "Select", "{{STYLE}}");
         prompt.variables = serde_json::from_value(serde_json::json!([
             { "name": "STYLE", "type": "select", "default": "brief", "options": ["brief", "detailed"] }
@@ -1511,6 +1500,165 @@ mod tests {
         // Reopening an already migrated store is safe and retains the choices.
         db.init_schema()?;
         assert_eq!(db.get_prompt("select")?.expect("stored prompt").variables, prompt.variables);
+        Ok(())
+    }
+
+    #[test]
+    fn authored_metadata_survives_every_catalog_projection_and_update() -> Result<()> {
+        let mut db = Database::in_memory()?;
+        let mut prompt: Prompt = serde_json::from_value(serde_json::json!({
+            "id":"full-prompt", "title":"Full prompt", "description":"Review guide", "content":"metadataword {{STYLE}}",
+            "category":"testing", "tags":["review"], "author":"Author", "version":"1.1.0",
+            "twitter":"@author", "difficulty":"intermediate", "estimatedTokens":100,
+            "created":"2026-01-01", "updatedAt":"2026-02-01",
+            "whenToUse":["Before a release"], "tips":["Check results"], "examples":["Review this change"],
+            "changelog":[{"version":"1.1.0","date":"2026-02-01","type":"improvement","summary":"Clearer steps"}],
+            "variables":[{"name":"STYLE","label":"Review style","type":"select","required":true,
+                "default":"brief","options":["brief","detailed"]}]
+        }))?;
+        db.upsert_prompt(&prompt)?;
+        assert_eq!(db.get_prompt(&prompt.id)?.unwrap(), prompt);
+        assert_eq!(db.list_prompts()?, vec![prompt.clone()]);
+        assert_eq!(db.list_prompts_filtered(Some("testing"), Some("review"), false)?, vec![prompt.clone()]);
+        assert_eq!(db.search("metadataword", 10)?[0].0, prompt);
+        assert_eq!(db.snapshot_prompts()?.0, vec![prompt.clone()]);
+        assert_eq!(db.snapshot_catalog()?.0, vec![prompt.clone()]);
+
+        prompt.metadata.tips = vec!["New guidance".into()];
+        prompt.variables[0].label = Some("Updated label".into());
+        db.bulk_upsert_prompts(&[prompt.clone()])?;
+        assert_eq!(db.get_prompt(&prompt.id)?.unwrap(), prompt);
+        // Clearing authored fields must replace the previous metadata, too.
+        prompt.metadata = PromptMetadata::default();
+        prompt.variables[0].label = None;
+        db.upsert_prompt(&prompt)?;
+        assert_eq!(db.get_prompt(&prompt.id)?.unwrap(), prompt);
+        Ok(())
+    }
+
+    #[test]
+    fn metadata_migration_preserves_installed_definitions_and_requires_full_refresh() -> Result<()> {
+        use crate::types::RegistryResponse;
+        let url = crate::registry::DEFAULT_REGISTRY_URL;
+        let mut db = Database::in_memory()?;
+        let prompt: Prompt = serde_json::from_value(serde_json::json!({
+            "id":"check", "title":"Check", "content":"Check the release carefully.",
+            "whenToUse":["Before publishing"], "created":"2026-01-01",
+            "variables":[{"name":"NAME","label":"Your name"}]
+        }))?;
+        let bundle = CatalogBundle {
+            id:"release".into(), title:"Release".into(), description:None,
+            prompt_ids:vec!["check".into()], workflow:Some("Read every result.".into()),
+            when_to_use:vec!["Before release".into()],
+        };
+        let workflow: Workflow = serde_json::from_value(serde_json::json!({
+            "id":"release", "title":"Release", "description":"Review",
+            "whenToUse":["Before release"], "steps":[{"id":"check","promptId":"check","note":"Read the findings"}]
+        }))?;
+        let snapshot = || RegistryResponse::Snapshot {
+            prompts:vec![prompt.clone()], bundles:vec![bundle.clone()], workflows:vec![workflow.clone()],
+            etag:Some("metadata-etag".into()),
+        };
+        db.apply_registry_response(url, &db.registry_state(url)?, snapshot(), "original")?;
+        // Recreate the actual version-three projection in an isolated database.
+        db.conn.execute_batch(
+            "ALTER TABLE prompts DROP COLUMN metadata_json;
+             ALTER TABLE prompt_variables DROP COLUMN label;
+             DELETE FROM registry_meta WHERE key='registry_prompt_metadata_version';
+             UPDATE registry_meta SET value='3' WHERE key='schema_version';"
+        )?;
+        db.init_schema()?;
+        assert_eq!(db.get_meta("schema_version")?, SCHEMA_VERSION.to_string());
+        assert_eq!(db.get_meta("registry_http_version")?, "original");
+        assert_eq!(db.get_prompt("check")?.unwrap().metadata, PromptMetadata::default());
+        assert_eq!(db.get_prompt("check")?.unwrap().variables[0].label, None);
+        let (_, bundles, workflows) = db.snapshot_catalog()?;
+        assert_eq!(bundles, vec![bundle.clone()]);
+        assert_eq!(workflows, vec![workflow.clone()]);
+        let state = db.registry_state(url)?;
+        assert!(state.etag.is_none());
+        assert!(db.apply_registry_response(url, &state, RegistryResponse::NotModified, "revalidated").is_err());
+        db.apply_registry_response(url, &state, snapshot(), "refreshed")?;
+        assert_eq!(db.get_prompt("check")?.unwrap(), prompt);
+        assert_eq!(db.registry_state(url)?.etag.as_deref(), Some("metadata-etag"));
+        db.init_schema()?;
+        assert_eq!(db.registry_state(url)?.etag.as_deref(), Some("metadata-etag"));
+        Ok(())
+    }
+
+    #[test]
+    fn older_binary_refresh_cannot_attach_stale_public_metadata_to_new_content() -> Result<()> {
+        use crate::types::RegistryResponse;
+        let url = crate::registry::DEFAULT_REGISTRY_URL;
+        let mut db = Database::in_memory()?;
+        let mut public = Prompt::new("public", "Public prompt", "Original instructions");
+        public.category = Some("testing".into());
+        public.metadata.when_to_use = vec!["Original guidance".into()];
+        let mut saved = Prompt::new("saved", "Saved prompt", "Saved private instructions");
+        saved.saved_at = Some("2026-01-01T12:00:00Z".into());
+        saved.metadata.tips = vec!["Saved private tip".into()];
+        let mut local = Prompt::new("local", "Local prompt", "Local private instructions");
+        local.is_local = true;
+        local.metadata.tips = vec!["Local private tip".into()];
+        db.upsert_prompt(&saved)?;
+        db.upsert_prompt(&local)?;
+        let snapshot = |prompt: &Prompt| RegistryResponse::Snapshot {
+            prompts: vec![prompt.clone()], bundles: vec![], workflows: vec![],
+            etag: Some("current-etag".into()),
+        };
+        db.apply_registry_response(url, &db.registry_state(url)?, snapshot(&public), "first")?;
+        assert_eq!(db.get_prompt("public")?.unwrap().metadata, public.metadata);
+
+        // An older executable knows the v3 columns and snapshot markers, but
+        // leaves the new metadata column and its stamp behind on conflict.
+        db.conn.execute_batch(
+            "UPDATE prompts SET content='legacyrefreshword new body' WHERE id='public';
+             UPDATE prompts_fts SET content='legacyrefreshword new body' WHERE id='public';
+             UPDATE registry_meta SET value='older-refresh' WHERE key IN (
+                'data_version', 'registry_http_version', 'registry_bundle_version', 'registry_workflow_version'
+             );
+             UPDATE registry_meta SET value='old-binary-etag' WHERE key='registry_http_etag';"
+        )?;
+        db.init_schema()?;
+        let state = db.registry_state(url)?;
+        assert!(state.etag.is_none());
+        assert_eq!(db.get_prompt("public")?.unwrap().content, "legacyrefreshword new body");
+        assert_eq!(db.get_prompt("public")?.unwrap().metadata, PromptMetadata::default());
+        assert_eq!(db.list_prompts()?.into_iter().find(|p| p.id == "public").unwrap().metadata, PromptMetadata::default());
+        assert_eq!(db.list_prompts_filtered(Some("testing"), None, false)?[0].metadata, PromptMetadata::default());
+        assert_eq!(db.search("legacyrefreshword", 10)?[0].0.metadata, PromptMetadata::default());
+        assert_eq!(db.snapshot_catalog()?.0.into_iter().find(|p| p.id == "public").unwrap().metadata, PromptMetadata::default());
+        assert_eq!(db.get_prompt("saved")?.unwrap(), saved);
+        assert_eq!(db.get_prompt("local")?.unwrap(), local);
+        assert!(db.apply_registry_response(url, &state, RegistryResponse::NotModified, "invalid-304").is_err());
+
+        public.content = "Current body with matching guidance".into();
+        public.metadata.when_to_use = vec!["Current guidance".into()];
+        db.apply_registry_response(url, &state, snapshot(&public), "current")?;
+        assert_eq!(db.get_meta("registry_prompt_metadata_version")?, "current");
+        assert_eq!(db.registry_state(url)?.etag.as_deref(), Some("current-etag"));
+        assert_eq!(db.get_prompt("public")?.unwrap(), public);
+        assert_eq!(db.get_prompt("saved")?.unwrap(), saved);
+        assert_eq!(db.get_prompt("local")?.unwrap(), local);
+
+        // A missing stamp also requires enrichment. JSONL restoration owns
+        // the supplied prompt metadata independently of any previous registry.
+        db.conn.execute("DELETE FROM registry_meta WHERE key='registry_prompt_metadata_version'", [])?;
+        assert!(db.registry_state(url)?.etag.is_none());
+        assert_eq!(db.get_prompt("public")?.unwrap().metadata, PromptMetadata::default());
+        // An old JSONL importer clears HTTP identity but cannot clear the
+        // newer metadata stamp or column. Do not revive that stale guidance.
+        db.set_meta("registry_prompt_metadata_version", "current")?;
+        db.conn.execute_batch(
+            "DELETE FROM registry_meta WHERE key='registry_http_version';
+             UPDATE prompts SET content='Restored by an older binary' WHERE id='public';
+             UPDATE prompts_fts SET content='Restored by an older binary' WHERE id='public';"
+        )?;
+        assert_eq!(db.get_prompt("public")?.unwrap().metadata, PromptMetadata::default());
+        db.replace_prompts(&[public.clone()], "restored")?;
+        assert_eq!(db.get_prompt("public")?.unwrap(), public);
+        assert!(db.get_meta("registry_http_version").is_err());
+        assert!(db.get_meta("registry_prompt_metadata_version").is_err());
         Ok(())
     }
 

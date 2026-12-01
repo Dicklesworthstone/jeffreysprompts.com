@@ -296,8 +296,16 @@ mod tests {
         let mut prompt = Prompt::new("template", "Template", "reviewword {{SOURCE}}");
         prompt.tags = vec!["templatetag".to_string()];
         prompt.is_local = true;
+        prompt.saved_at = Some("2026-02-01T12:00:00Z".into());
+        prompt.metadata = serde_json::from_value(serde_json::json!({
+            "twitter":"@author", "difficulty":"advanced", "estimatedTokens":42.5,
+            "created":"2026-01-01", "updatedAt":"2026-02-01",
+            "whenToUse":["During review"], "tips":["Read results"], "examples":["Review a release"],
+            "changelog":[{"version":"1.1.0","date":"2026-02-01","type":"fix","summary":"Clearer wording"}]
+        }))?;
         prompt.variables = vec![PromptVariable {
             name: "SOURCE".to_string(),
+            label: Some("Source file".to_string()),
             var_type: VariableType::File,
             required: true,
             description: Some("Code to review".to_string()),
@@ -306,6 +314,7 @@ mod tests {
         }];
         prompt.variables.push(PromptVariable {
             name: "STYLE".into(),
+            label: Some("Output style".into()),
             var_type: VariableType::Select,
             required: false,
             description: None,

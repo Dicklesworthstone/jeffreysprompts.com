@@ -6,45 +6,9 @@
 
 use std::process::ExitCode;
 
-use serde::Serialize;
+use serde_json::json;
 
 use crate::storage::Database;
-use crate::types::Prompt;
-
-/// Full prompt output for JSON
-#[derive(Serialize)]
-struct ShowOutput {
-    id: String,
-    title: String,
-    content: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    category: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    tags: Vec<String>,
-    featured: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    author: Option<String>,
-}
-
-impl From<&Prompt> for ShowOutput {
-    fn from(p: &Prompt) -> Self {
-        Self {
-            id: p.id.clone(),
-            title: p.title.clone(),
-            content: p.content.clone(),
-            description: p.description.clone(),
-            category: p.category.clone(),
-            tags: p.tags.clone(),
-            featured: p.featured,
-            version: p.version.clone(),
-            author: p.author.clone(),
-        }
-    }
-}
 
 pub fn run(id: &str, raw: bool, use_json: bool) -> ExitCode {
     // Validate ID
@@ -62,7 +26,7 @@ pub fn run(id: &str, raw: bool, use_json: bool) -> ExitCode {
         Ok(db) => db,
         Err(e) => {
             if use_json {
-                println!(r#"{{"error": "database_error", "message": "{}"}}"#, e);
+                println!("{}", json!({"error": "database_error", "message": e.to_string()}));
             } else {
                 eprintln!("Error opening database: {}", e);
             }
@@ -84,7 +48,7 @@ pub fn run(id: &str, raw: bool, use_json: bool) -> ExitCode {
         }
         Err(e) => {
             if use_json {
-                println!(r#"{{"error": "database_error", "message": "{}"}}"#, e);
+                println!("{}", json!({"error": "database_error", "message": e.to_string()}));
             } else {
                 eprintln!("Error loading prompt: {}", e);
             }
@@ -97,11 +61,10 @@ pub fn run(id: &str, raw: bool, use_json: bool) -> ExitCode {
         // Raw mode: just print content
         print!("{}", prompt.content);
     } else if use_json {
-        let output = ShowOutput::from(&prompt);
-        match serde_json::to_string_pretty(&output) {
+        match serde_json::to_string_pretty(&prompt) {
             Ok(json) => println!("{}", json),
             Err(e) => {
-                println!(r#"{{"error": "serialization_error", "message": "{}"}}"#, e);
+                println!("{}", json!({"error": "serialization_error", "message": e.to_string()}));
                 return ExitCode::FAILURE;
             }
         }
@@ -135,6 +98,64 @@ pub fn run(id: &str, raw: bool, use_json: bool) -> ExitCode {
         }
         if let Some(version) = &prompt.version {
             println!("Version: {}", version);
+        }
+
+        if let Some(handle) = &prompt.metadata.twitter {
+            println!("Twitter: {handle}");
+        }
+        if let Some(difficulty) = &prompt.metadata.difficulty {
+            println!("Difficulty: {}", format!("{difficulty:?}").to_lowercase());
+        }
+        if let Some(tokens) = &prompt.metadata.estimated_tokens {
+            println!("Estimated tokens: {tokens}");
+        }
+        if let Some(created) = &prompt.metadata.created {
+            println!("Created: {created}");
+        }
+        if let Some(updated) = &prompt.metadata.updated_at {
+            println!("Updated: {updated}");
+        }
+        if prompt.is_local {
+            println!("Source: local");
+        }
+        if let Some(saved_at) = &prompt.saved_at {
+            println!("Saved: {saved_at}");
+        }
+        if !prompt.variables.is_empty() {
+            println!("\n## Variables");
+            for variable in &prompt.variables {
+                let required = if variable.required { "required" } else { "optional" };
+                println!("- {{{{{}}}}}: {} ({}, {required})", variable.name,
+                    variable.label.as_deref().unwrap_or(&variable.name),
+                    format!("{:?}", variable.var_type).to_lowercase());
+                if let Some(description) = &variable.description {
+                    println!("  {description}");
+                }
+                if let Some(default) = &variable.default {
+                    println!("  Default: {default}");
+                }
+                if !variable.options.is_empty() {
+                    println!("  Choices: {}", variable.options.join(", "));
+                }
+            }
+        }
+        for (heading, items) in [
+            ("When to Use", &prompt.metadata.when_to_use),
+            ("Tips", &prompt.metadata.tips),
+            ("Examples", &prompt.metadata.examples),
+        ] {
+            if !items.is_empty() {
+                println!("\n## {heading}");
+                for item in items {
+                    println!("- {item}");
+                }
+            }
+        }
+        if !prompt.metadata.changelog.is_empty() {
+            println!("\n## Changelog");
+            for change in &prompt.metadata.changelog {
+                println!("- {} ({}): {}", change.version, change.date, change.summary);
+            }
         }
     }
 

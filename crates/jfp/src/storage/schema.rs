@@ -1,7 +1,7 @@
 //! Database schema and migrations
 
 /// Current schema version
-pub const SCHEMA_VERSION: i32 = 3;
+pub const SCHEMA_VERSION: i32 = 4;
 
 /// SQL to create the database schema
 pub const CREATE_SCHEMA: &str = r#"
@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS prompts (
     author TEXT,
     saved_at TEXT,
     is_local INTEGER NOT NULL DEFAULT 0,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -35,6 +36,7 @@ CREATE TABLE IF NOT EXISTS prompt_variables (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     prompt_id TEXT NOT NULL,
     name TEXT NOT NULL,
+    label TEXT,
     var_type TEXT NOT NULL DEFAULT 'text',
     required INTEGER NOT NULL DEFAULT 0,
     description TEXT,

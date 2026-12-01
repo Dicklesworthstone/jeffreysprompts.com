@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PromptVariable {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     #[serde(rename = "type", default)]
     pub var_type: VariableType,
     #[serde(default)]
@@ -33,6 +35,56 @@ pub enum VariableType {
     Select,
 }
 
+/// Authored guidance and discovery fields shared with the web registry.
+/// Flattened into the prompt's top-level JSON representation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twitter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difficulty: Option<PromptDifficulty>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_tokens: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when_to_use: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tips: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changelog: Vec<PromptChange>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptDifficulty {
+    Beginner,
+    Intermediate,
+    Advanced,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PromptChange {
+    pub version: String,
+    pub date: String,
+    #[serde(rename = "type")]
+    pub change_type: PromptChangeType,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptChangeType {
+    Improvement,
+    Fix,
+    Breaking,
+}
+
 /// Core prompt structure
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Prompt {
@@ -53,6 +105,8 @@ pub struct Prompt {
     pub version: Option<String>,
     #[serde(default)]
     pub author: Option<String>,
+    #[serde(flatten)]
+    pub metadata: PromptMetadata,
     /// For synced/saved prompts
     #[serde(default)]
     pub saved_at: Option<String>,
@@ -75,6 +129,7 @@ impl Prompt {
             featured: false,
             version: None,
             author: None,
+            metadata: PromptMetadata::default(),
             saved_at: None,
             is_local: false,
         }
@@ -160,5 +215,43 @@ mod tests {
         assert!(p.has_tag("rust"));
         assert!(p.has_tag("cli"));
         assert!(!p.has_tag("python"));
+    }
+
+    #[test]
+    fn authored_metadata_roundtrips_without_changing_the_wire_shape() {
+        let original = serde_json::json!({
+            "id": "full-prompt", "title": "Full prompt", "content": "Template {{PROJECT}}",
+            "twitter": "@author", "difficulty": "advanced", "estimatedTokens": 42.5,
+            "created": "2026-11-01", "updatedAt": "2026-11-02",
+            "whenToUse": ["Before a release"], "tips": ["Read the output"],
+            "examples": ["Review this project"],
+            "changelog": [{"version": "1.1.0", "date": "2026-11-02", "type": "fix", "summary": "Clearer guidance"}],
+            "variables": [{"name": "PROJECT", "label": "Project name", "type": "text"}]
+        });
+        let prompt: Prompt = serde_json::from_value(original.clone()).unwrap();
+        let result = serde_json::to_value(&prompt).unwrap();
+        for (key, value) in original.as_object().unwrap() {
+            if key != "variables" {
+                assert_eq!(&result[key], value, "lost field {key}");
+            }
+        }
+        assert_eq!(result["variables"][0]["label"], "Project name");
+        assert!(result.get("metadata").is_none());
+        assert_eq!(serde_json::from_value::<Prompt>(result).unwrap(), prompt);
+    }
+
+    #[test]
+    fn older_prompts_keep_optional_metadata_absent() {
+        let prompt: Prompt = serde_json::from_value(serde_json::json!({
+            "id": "old", "title": "Old", "content": "Old content",
+            "variables": [{"name": "NAME"}]
+        })).unwrap();
+        assert_eq!(prompt.metadata, PromptMetadata::default());
+        assert_eq!(prompt.variables[0].label, None);
+        let result = serde_json::to_value(prompt).unwrap();
+        for key in ["twitter", "difficulty", "estimatedTokens", "created", "updatedAt", "whenToUse", "tips", "examples", "changelog"] {
+            assert!(result.get(key).is_none(), "unexpected field {key}");
+        }
+        assert!(result["variables"][0].get("label").is_none());
     }
 }
