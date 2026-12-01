@@ -7,14 +7,18 @@ import { submitContentReport } from "../../lib/moderation-helpers";
  *
  * Tests the moderation queue and admin review flow:
  * - Admin views moderation queue
- * - Approve/Reject actions update report status
- * - Audit log entries are created
+ * - Versioned decisions update report status
+ * - Review notes and dispositions survive later reads
  */
 
-const ADMIN_HEADER = { "x-admin-role": "admin" };
+// The E2E runner and web server must use the same configured admin token.
+const ADMIN_HEADER: Record<string, string> = process.env.JFP_ADMIN_TOKEN
+  ? { authorization: "Bearer " + process.env.JFP_ADMIN_TOKEN }
+  : {};
 
 interface Report {
   id: string;
+  version: string;
   contentType: string;
   contentId: string;
   reason: string;
@@ -62,14 +66,24 @@ async function getAdminReports(
 
 async function processReport(
   request: APIRequestContext,
-  data: { reportId: string; action: string; notes?: string }
+  data: { reportId: string; expectedVersion?: string; action: string; notes?: string }
 ): Promise<{ status: number; body: unknown }> {
+  let expectedVersion = data.expectedVersion;
+  // Read the same current version an administrator would see in the queue.
+  for (let page = 1; !expectedVersion; page++) {
+    const result = await getAdminReports(request, { status: "all", page, limit: 50 });
+    expect(result.status).toBe(200);
+    const queue = result.body as ReportsResponse;
+    expectedVersion = queue.reports.find(report => report.id === data.reportId)?.version;
+    if (page >= queue.pagination.totalPages) break;
+  }
+  if (!expectedVersion) throw new Error("Report was not available in the moderation queue: " + data.reportId);
   const response = await request.put("/api/admin/reports", {
     headers: {
       ...ADMIN_HEADER,
       "Content-Type": "application/json",
     },
-    data,
+    data: { ...data, expectedVersion },
   });
 
   return {
@@ -292,6 +306,7 @@ test.describe("Moderation Actions - Validation", () => {
     const response = await logger.step("submit invalid action", async () => {
       return processReport(request, {
         reportId: "test-report-id",
+        expectedVersion: crypto.randomUUID(),
         action: "invalid-action",
       });
     });
@@ -299,7 +314,7 @@ test.describe("Moderation Actions - Validation", () => {
     await logger.step("verify rejected", async () => {
       expect(response.status).toBe(400);
       const body = response.body as { error?: string };
-      expect(body.error).toContain("Invalid action");
+      expect(body.error).toBe("invalid_report_request");
     });
   });
 
@@ -310,7 +325,7 @@ test.describe("Moderation Actions - Validation", () => {
           ...ADMIN_HEADER,
           "Content-Type": "application/json",
         },
-        data: { action: "dismiss" },
+        data: { expectedVersion: crypto.randomUUID(), action: "dismiss" },
       });
       return { status: res.status(), body: await res.json().catch(() => null) };
     });
@@ -318,7 +333,7 @@ test.describe("Moderation Actions - Validation", () => {
     await logger.step("verify rejected", async () => {
       expect(response.status).toBe(400);
       const body = response.body as { error?: string };
-      expect(body.error).toContain("reportId");
+      expect(body.error).toBe("invalid_report_request");
     });
   });
 
@@ -329,7 +344,7 @@ test.describe("Moderation Actions - Validation", () => {
           ...ADMIN_HEADER,
           "Content-Type": "application/json",
         },
-        data: { reportId: "test-id" },
+        data: { reportId: "test-id", expectedVersion: crypto.randomUUID() },
       });
       return { status: res.status(), body: await res.json().catch(() => null) };
     });
@@ -337,7 +352,7 @@ test.describe("Moderation Actions - Validation", () => {
     await logger.step("verify rejected", async () => {
       expect(response.status).toBe(400);
       const body = response.body as { error?: string };
-      expect(body.error).toContain("action");
+      expect(body.error).toBe("invalid_report_request");
     });
   });
 
@@ -345,6 +360,7 @@ test.describe("Moderation Actions - Validation", () => {
     const response = await logger.step("process non-existent report", async () => {
       return processReport(request, {
         reportId: "non-existent-report-id",
+        expectedVersion: crypto.randomUUID(),
         action: "dismiss",
       });
     });
@@ -352,7 +368,7 @@ test.describe("Moderation Actions - Validation", () => {
     await logger.step("verify 404 response", async () => {
       expect(response.status).toBe(404);
       const body = response.body as { error?: string };
-      expect(body.error).toContain("not found");
+      expect(body.error).toBe("report_not_found");
     });
   });
 

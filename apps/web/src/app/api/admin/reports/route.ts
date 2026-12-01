@@ -1,183 +1,73 @@
 import { NextRequest, NextResponse } from "next/server";
+import { ZodError } from "zod";
 import { checkAdminPermission } from "@/lib/admin/permissions";
+import { getReportReasonLabel, type ReportQuery } from "@/lib/reporting/report-store";
 import {
-  getReportReasonLabel,
-  listContentReports,
-  getReportStats,
-  updateContentReport,
-} from "@/lib/reporting/report-store";
-
-const ADMIN_HEADERS = { "Cache-Control": "no-store" };
+  createReportRepository, reviewReportSchema, ReportConflictError, ReportCapacityError, ReportStoreUnavailableError,
+} from "@/lib/reporting/report-repository";
 
 function adminJson(body: unknown, init?: ResponseInit) {
   const response = NextResponse.json(body, init);
-  response.headers.set("Cache-Control", ADMIN_HEADERS["Cache-Control"]);
+  response.headers.set("Cache-Control", "no-store");
   return response;
 }
-
-/**
- * GET /api/admin/reports
- * Returns content moderation reports queue.
- *
- * Query params:
- * - status: Filter by status (pending, reviewed, actioned, dismissed)
- * - contentType: Filter by content type (prompt, collection, skill)
- * - reason: Filter by reason
- * - priority: Filter by priority level (critical, high, medium, low)
- * - sort: Sort order (priority, recent)
- * - page, limit: Pagination
- *
- * In production, this would query the database with proper auth.
- */
-export async function GET(request: NextRequest) {
-  const auth = checkAdminPermission(request, "content.view_reported");
-  if (!auth.ok) {
-    const status = auth.reason === "unauthorized" ? 401 : 403;
-    return adminJson(
-      { error: auth.reason ?? "forbidden" },
-      { status }
-    );
-  }
-
-  const searchParams = request.nextUrl.searchParams;
-  const status = searchParams.get("status") ?? "pending";
-  const contentType = searchParams.get("contentType") ?? "all";
-  const reason = searchParams.get("reason") ?? "all";
-  const priority = searchParams.get("priority") ?? "all";
-  const sort = searchParams.get("sort") ?? "priority";
-  const parsedPage = parseInt(searchParams.get("page") ?? "1", 10);
-  const page = Number.isFinite(parsedPage) ? Math.max(1, parsedPage) : 1;
-  const parsedLimit = parseInt(searchParams.get("limit") ?? "20", 10);
-  const limit = Number.isFinite(parsedLimit) ? Math.min(50, Math.max(1, parsedLimit)) : 20;
-
-  const reports = listContentReports({
-    status: status === "all" ? "all" : (status as "pending" | "reviewed" | "actioned" | "dismissed"),
-    contentType: contentType === "all" ? "all" : (contentType as "prompt" | "bundle" | "workflow" | "collection"),
-    reason: reason === "all" ? "all" : (reason as "spam" | "offensive" | "copyright" | "harmful" | "other"),
-    priority: priority === "all" ? "all" : (priority as "critical" | "high" | "medium" | "low"),
-    sort: sort === "recent" ? "recent" : "priority",
-    page,
-    limit,
+function failure(error: unknown) {
+  if (error instanceof ZodError) return adminJson({ error: "invalid_report_request", message: error.issues[0]?.message ?? "Invalid report request." }, { status: 400 });
+  if (error instanceof SyntaxError) return adminJson({ error: "invalid_json", message: "Invalid JSON body." }, { status: 400 });
+  if (error instanceof ReportConflictError) return adminJson({ error: "report_conflict", message: error.message, reportId: error.reportId }, { status: 409 });
+  if (error instanceof ReportCapacityError) return adminJson({ error: "report_capacity", message: error.message }, { status: 409 });
+  if (error instanceof ReportStoreUnavailableError) return adminJson({ error: "report_store_unavailable", message: error.message }, {
+    status: 503, headers: { "Retry-After": "5" },
   });
-
-  const reportStats = getReportStats();
-  const totalCount = listContentReports({
-    status: status === "all" ? "all" : (status as "pending" | "reviewed" | "actioned" | "dismissed"),
-    contentType: contentType === "all" ? "all" : (contentType as "prompt" | "bundle" | "workflow" | "collection"),
-    reason: reason === "all" ? "all" : (reason as "spam" | "offensive" | "copyright" | "harmful" | "other"),
-    priority: priority === "all" ? "all" : (priority as "critical" | "high" | "medium" | "low"),
-    sort: sort === "recent" ? "recent" : "priority",
-    page: 1,
-    limit: 10000,
-  }).length;
-
-  const payload = reports.map((report) => ({
-    id: report.id,
-    contentType: report.contentType,
-    contentId: report.contentId,
-    contentTitle: report.contentTitle ?? "Untitled content",
-    contentAuthor: {
-      id: "unknown",
-      email: "unknown",
-      name: "Unknown author",
-    },
-    reporter: {
-      id: report.reporter.id,
-      email: report.reporter.email ?? "anonymous",
-      name: report.reporter.name ?? "Anonymous",
-    },
-    reason: report.reason,
-    reasonLabel: getReportReasonLabel(report.reason),
-    details: report.details ?? "",
-    status: report.status,
-    createdAt: report.createdAt,
-    reviewedAt: report.reviewedAt ?? null,
-    reviewedBy: report.reviewedBy ?? null,
-    action: report.action ?? null,
-    priority: report.priority,
-  }));
-
-  return adminJson({
-    reports: payload,
-    pagination: {
-      page,
-      limit,
-      total: totalCount,
-      totalPages: Math.ceil(totalCount / limit),
-    },
-    stats: {
-      pending: reportStats.pending,
-      reviewed: reportStats.reviewed,
-      actioned: reportStats.actioned,
-      dismissed: reportStats.dismissed,
-    },
-  });
+  return adminJson({ error: "internal_error", message: "Unable to access reports." }, { status: 500 });
 }
 
-/**
- * PUT /api/admin/reports
- * Update report status (review action).
- *
- * Body:
- * - reportId: string
- * - action: "dismiss" | "warn" | "remove" | "ban"
- * - notes: string (optional)
- */
+/** Return a complete page, its filtered total, and queue stats from one snapshot. */
+export async function GET(request: NextRequest) {
+  const auth = checkAdminPermission(request, "content.view_reported");
+  if (!auth.ok) return adminJson({ error: auth.reason ?? "forbidden" }, { status: auth.reason === "unauthorized" ? 401 : 403 });
+  try {
+    const params = request.nextUrl.searchParams;
+    const parsedPage = Number.parseInt(params.get("page") ?? "1", 10);
+    const parsedLimit = Number.parseInt(params.get("limit") ?? "20", 10);
+    const query: ReportQuery = {
+      status: (params.get("status") ?? "pending") as ReportQuery["status"],
+      contentType: (params.get("contentType") ?? "all") as ReportQuery["contentType"],
+      reason: (params.get("reason") ?? "all") as ReportQuery["reason"],
+      priority: (params.get("priority") ?? "all") as ReportQuery["priority"],
+      sort: (params.get("sort") ?? "priority") as ReportQuery["sort"],
+      page: Number.isSafeInteger(parsedPage) ? Math.min(1_000_000, Math.max(1, parsedPage)) : 1,
+      limit: Number.isSafeInteger(parsedLimit) ? Math.min(50, Math.max(1, parsedLimit)) : 20,
+    };
+    const result = await createReportRepository().query(query);
+    const reports = result.reports.map(report => ({
+      id: report.id, version: report.version, contentType: report.contentType, contentId: report.contentId,
+      contentTitle: report.contentTitle ?? "Untitled content",
+      contentAuthor: { id: "unknown", email: "unknown", name: "Unknown author" },
+      reporter: {
+        id: report.reporter.id, email: report.reporter.email ?? "anonymous", name: report.reporter.name ?? "Anonymous",
+      },
+      reason: report.reason, reasonLabel: getReportReasonLabel(report.reason), details: report.details ?? "",
+      status: report.status, createdAt: report.createdAt, reviewedAt: report.reviewedAt ?? null,
+      reviewedBy: report.reviewedBy ?? null, action: report.action ?? null,
+      reviewNotes: report.reviewNotes ?? null, priority: report.priority,
+    }));
+    return adminJson({ reports, pagination: result.pagination, stats: result.stats });
+  } catch (error) { return failure(error); }
+}
+
+/** Record a disposition; this does not alter the registry or premium accounts. */
 export async function PUT(request: NextRequest) {
   const auth = checkAdminPermission(request, "content.moderate");
-  if (!auth.ok) {
-    const status = auth.reason === "unauthorized" ? 401 : 403;
-    return adminJson(
-      { error: auth.reason ?? "forbidden" },
-      { status }
-    );
-  }
-
+  if (!auth.ok) return adminJson({ error: auth.reason ?? "forbidden" }, { status: auth.reason === "unauthorized" ? 401 : 403 });
   try {
-    const body = await request.json();
-    const { reportId, action, notes } = body;
-
-    if (!reportId || !action) {
-      return adminJson(
-        { error: "Missing required fields: reportId, action" },
-        { status: 400 }
-      );
-    }
-
-    const validActions = ["dismiss", "warn", "remove", "ban"];
-    if (!validActions.includes(action)) {
-      return adminJson(
-        { error: `Invalid action. Must be one of: ${validActions.join(", ")}` },
-        { status: 400 }
-      );
-    }
-
-    const updated = updateContentReport({
-      reportId,
-      action,
-      reviewerId: auth.role,
-      notes: notes ?? null,
-    });
-
-    if (!updated) {
-      return adminJson(
-        { error: "Report not found." },
-        { status: 404 }
-      );
-    }
-
+    const input = reviewReportSchema.parse(await request.json());
+    const updated = await createReportRepository().review({ ...input, reviewerId: auth.role });
+    if (!updated) return adminJson({ error: "report_not_found", message: "Report not found." }, { status: 404 });
     return adminJson({
-      success: true,
-      reportId: updated.id,
-      action: updated.action,
-      notes: updated.reviewNotes,
-      processedAt: updated.reviewedAt,
-      message: `Report ${updated.id} has been processed with action: ${action}`,
+      success: true, reportId: updated.id, version: updated.version, status: updated.status,
+      action: updated.action, notes: updated.reviewNotes, reviewedBy: updated.reviewedBy,
+      processedAt: updated.reviewedAt, message: "Report decision recorded.",
     });
-  } catch {
-    return adminJson(
-      { error: "Invalid request body" },
-      { status: 400 }
-    );
-  }
+  } catch (error) { return failure(error); }
 }

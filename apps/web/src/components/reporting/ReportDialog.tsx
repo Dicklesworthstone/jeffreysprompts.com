@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { Flag, ShieldAlert } from "lucide-react";
 import type { ButtonProps } from "@/components/ui/button";
 import { Button } from "@/components/ui/button";
@@ -68,6 +68,7 @@ export function ReportDialog({
   const [details, setDetails] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submissionInFlight = useRef(false);
 
   const remaining = useMemo(
     () => Math.max(0, MAX_DETAILS_LENGTH - details.length),
@@ -81,6 +82,7 @@ export function ReportDialog({
   }, []);
 
   const handleSubmit = useCallback(async () => {
+    if (submissionInFlight.current) return;
     if (!reason) {
       setFormError("Please select a reason.");
       return;
@@ -90,6 +92,7 @@ export function ReportDialog({
       return;
     }
 
+    submissionInFlight.current = true;
     setSubmitting(true);
     setFormError(null);
 
@@ -106,18 +109,38 @@ export function ReportDialog({
         }),
       });
 
-      if (!response.ok) {
-        const payload = await response.json().catch(() => null);
-        error(payload?.error ?? "Failed to submit report.");
+      const decoded: unknown = await response.json().catch(() => null);
+      const payload = decoded && typeof decoded === "object" && !Array.isArray(decoded)
+        ? decoded as Record<string, unknown> : null;
+      const hasReceipt = typeof payload?.reportId === "string" && payload.reportId.trim().length > 0;
+      const alreadyReceived = response.status === 409 && payload?.error === "duplicate_report" && hasReceipt;
+      if (!alreadyReceived && (!response.ok || payload?.success !== true || !hasReceipt)) {
+        const message = response.status === 503
+          ? "Report storage is temporarily unavailable. Your report has not been confirmed. Please retry."
+          : typeof payload?.message === "string" && payload.message.trim()
+            ? payload.message
+            : typeof payload?.error === "string" && payload.error.trim()
+              ? payload.error
+              : "Your report could not be confirmed. Please retry.";
+        setFormError(message);
+        error(message);
         return;
       }
 
-      success("Report submitted. We'll review within 24 hours.");
+      success(
+        alreadyReceived ? "Report already received" : "Report submitted",
+        alreadyReceived
+          ? "We already received your report for this content. No additional submission is needed."
+          : "Your report has been added to the moderation queue."
+      );
       setOpen(false);
       resetForm();
     } catch {
-      error("Failed to submit report.");
+      const message = "Your report could not be confirmed. Check your connection and retry.";
+      setFormError(message);
+      error(message);
     } finally {
+      submissionInFlight.current = false;
       setSubmitting(false);
     }
   }, [contentType, contentId, contentTitle, details, error, reason, resetForm, success]);
@@ -125,14 +148,14 @@ export function ReportDialog({
   const form = (
     <div className="space-y-5">
       <div className="rounded-xl border border-border/60 bg-muted/40 p-4 text-sm text-muted-foreground">
-        Reports are reviewed by a human moderator. Abuse of the report system may lead to account
-        restrictions.
+        Reports are reviewed by a human moderator. Include the details that will help them assess this content.
       </div>
 
       <div className="space-y-2">
         <Label htmlFor="report-reason">Reason</Label>
         <Select
           value={reason}
+          disabled={submitting}
           onValueChange={(value) => {
             setReason(value);
             setFormError(null);
@@ -165,6 +188,7 @@ export function ReportDialog({
           placeholder="Add any extra context that helps us review this report."
           rows={4}
           maxLength={MAX_DETAILS_LENGTH}
+          disabled={submitting}
         />
       </div>
 
@@ -180,6 +204,7 @@ export function ReportDialog({
     <DialogFooter separated>
       <Button
         variant="outline"
+        disabled={submitting}
         onClick={() => {
           setOpen(false);
           resetForm();
@@ -244,6 +269,7 @@ export function ReportDialog({
         <BottomSheet
           open={open}
           onClose={() => {
+            if (submissionInFlight.current) return;
             setOpen(false);
             resetForm();
           }}
@@ -260,6 +286,7 @@ export function ReportDialog({
     <>
       {trigger}
       <Dialog open={open} onOpenChange={(nextOpen) => {
+        if (submissionInFlight.current) return;
         if (!nextOpen) resetForm();
         setOpen(nextOpen);
       }}>

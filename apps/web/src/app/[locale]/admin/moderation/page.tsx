@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { useLocale } from "next-intl";
 import {
   Flag,
   AlertTriangle,
@@ -21,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/components/ui/toast";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { ReviewModerationQueue } from "@/components/reviews/ReviewModerationQueue";
 import type {
   ReportPriority,
@@ -30,6 +33,7 @@ import type {
 
 interface ModerationReport {
   id: string;
+  version: string;
   contentType: string;
   contentId: string;
   contentTitle?: string;
@@ -43,6 +47,7 @@ interface ModerationReport {
   reviewedAt?: string | null;
   reviewedBy?: string | null;
   action?: string | null;
+  reviewNotes?: string | null;
   priority?: ReportPriority | null;
 }
 
@@ -87,9 +92,32 @@ function formatAuthError(code?: string): string {
       return "Enter a valid administrator token above to load the queue.";
     case "forbidden":
       return "Access denied. Your admin role lacks permission.";
+    case "storage_unavailable":
+    case "report_store_unavailable":
+      return "Report storage is temporarily unavailable. Please retry.";
     default:
       return "Unable to load reports.";
   }
+}
+
+function decisionLabel(action: string): string {
+  switch (action) {
+    case "dismiss": return "Dismissed";
+    case "warn": return "Warning decision recorded";
+    case "remove": return "Removal decision recorded";
+    case "ban": return "Ban decision recorded";
+    default: return action;
+  }
+}
+
+function reportActionError(payload: { error?: string; message?: string } | null): string {
+  if (payload?.error === "storage_unavailable" || payload?.error === "report_store_unavailable") {
+    return "Report storage is temporarily unavailable. The decision has not been confirmed. Refresh before retrying.";
+  }
+  if (payload?.error === "report_conflict" || payload?.error === "report_already_processed") {
+    return "This report changed. Check the refreshed queue before recording another decision.";
+  }
+  return payload?.message ?? payload?.error ?? "The decision could not be confirmed. Refresh before retrying.";
 }
 
 function formatDuration(ms: number): string {
@@ -236,19 +264,26 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
   const { error: toastError, success: toastSuccess } = useToast();
   const mounted = useRef(true);
   const loadController = useRef<AbortController | null>(null);
+  const mutationController = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
       loadController.current?.abort();
+      mutationController.current?.abort();
     };
   }, []);
   const [reports, setReports] = useState<ModerationReport[]>([]);
   const [stats, setStats] = useState(EMPTY_STATS);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [actioningId, setActioningId] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState<ReportsResponse["pagination"] | null>(null);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [bulkNotes, setBulkNotes] = useState("");
   const [filters, setFilters] = useState({
     status: "all",
     contentType: "all",
@@ -279,6 +314,8 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
         reason: filters.reason,
         priority: filters.priority,
         sort: "priority",
+        page: String(page),
+        limit: "20",
       });
       const response = await fetch(`/api/admin/reports?${params.toString()}`, {
         cache: "no-store",
@@ -291,21 +328,34 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
       if (!response.ok) {
         setReports([]);
         setStats(EMPTY_STATS);
+        setPagination(null);
         setLoadError(formatAuthError(payload?.error));
         return;
       }
 
-      setReports(payload?.reports ?? []);
-      setStats(payload?.stats ?? EMPTY_STATS);
+      if (!Array.isArray(payload?.reports) || !payload.stats || !payload.pagination) {
+        throw new Error("Invalid report queue");
+      }
+      const lastPage = Math.max(1, payload.pagination.totalPages);
+      if (page > lastPage) {
+        setReports([]);
+        setPagination(null);
+        setPage(lastPage);
+        return;
+      }
+      setReports(payload.reports);
+      setStats(payload.stats);
+      setPagination(payload.pagination);
     } catch {
       if (controller.signal.aborted || !mounted.current) return;
       setReports([]);
       setStats(EMPTY_STATS);
+      setPagination(null);
       setLoadError("Unable to load reports.");
     } finally {
       if (!controller.signal.aborted && mounted.current) setLoading(false);
     }
-  }, [filters, authHeaders]);
+  }, [filters, authHeaders, page]);
 
   const latestLoadReports = useRef(loadReports);
   useEffect(() => {
@@ -316,6 +366,7 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
   // Clear selection when filters change or reports reload
   useEffect(() => {
     setSelectedIds(new Set());
+    setShowBulkConfirm(null);
   }, [reports]);
 
   // Get pending report IDs for "select all" functionality
@@ -351,72 +402,122 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
 
   const handleBulkAction = useCallback(
     async (action: "dismiss" | "warn" | "remove") => {
-      if (selectedIds.size === 0) return;
+      if (selectedIds.size === 0 || mutationController.current || loading) return;
+      const selected = reports.filter(report => selectedIds.has(report.id));
+      if (selected.length !== selectedIds.size || selected.some(report => !report.version || report.status !== "pending")) {
+        setActionError("The selection changed. Check the refreshed queue before recording decisions.");
+        await latestLoadReports.current();
+        return;
+      }
 
+      const controller = new AbortController();
+      mutationController.current = controller;
       setBulkActionLoading(true);
       setShowBulkConfirm(null);
+      setActionError(null);
 
       try {
         const response = await fetch("/api/admin/moderation/bulk-action", {
           method: "POST",
           headers: { "Content-Type": "application/json", ...authHeaders },
+          cache: "no-store",
+          signal: controller.signal,
           body: JSON.stringify({
-            itemIds: Array.from(selectedIds),
+            items: selected.map(report => ({ reportId: report.id, expectedVersion: report.version })),
             action,
-            reason: `Bulk ${action} action`,
+            reason: bulkNotes.trim() || `Bulk ${action} decision`,
           }),
         });
         const payload = await response.json().catch(() => null);
-        if (!mounted.current) return;
+        if (!mounted.current || controller.signal.aborted) return;
 
         if (!response.ok) {
-          toastError("Bulk action failed", payload?.error ?? "Unable to process bulk action.");
+          const message = reportActionError(payload);
+          setActionError(message);
+          toastError("Decisions not confirmed", message);
           return;
         }
 
         const { summary } = payload;
-        toastSuccess(
-          "Bulk action completed",
-          `${summary.succeeded} of ${summary.total} reports processed with action: ${action}`
-        );
+        if (!summary || typeof summary.succeeded !== "number" || typeof summary.total !== "number") {
+          throw new Error("Invalid decision receipt");
+        }
+        if (summary.succeeded < summary.total) {
+          const failures = Array.isArray(payload.results)
+            ? payload.results.filter((result: { success: boolean }) => !result.success) : [];
+          const detail = failures.map((failure: { reportId: string; error?: string; message?: string }) => {
+            const report = selected.find(item => item.id === failure.reportId);
+            return `${report?.contentTitle || failure.reportId}: ${reportActionError(failure)}`;
+          }).join(" ");
+          const message = `${summary.succeeded} of ${summary.total} decisions recorded. ${detail || "Some reports changed. Check the refreshed queue before retrying."}`;
+          setActionError(message);
+          toastError("Some reports need another look", message);
+        } else {
+          toastSuccess("Decisions recorded", `${summary.succeeded} of ${summary.total} reports processed.`);
+          setBulkNotes("");
+        }
 
         setSelectedIds(new Set());
         await latestLoadReports.current();
       } catch {
-        toastError("Bulk action failed", "Unable to process bulk action.");
+        if (!mounted.current || controller.signal.aborted) return;
+        const message = "The decisions could not be confirmed. Refresh the queue before retrying.";
+        setActionError(message);
+        toastError("Decisions not confirmed", message);
       } finally {
-        setBulkActionLoading(false);
+        if (mutationController.current === controller) mutationController.current = null;
+        if (mounted.current && !controller.signal.aborted) setBulkActionLoading(false);
       }
     },
-    [selectedIds, authHeaders, toastError, toastSuccess]
+    [selectedIds, reports, loading, bulkNotes, authHeaders, toastError, toastSuccess]
   );
 
   const handleAction = useCallback(
     async (reportId: string, action: "dismiss" | "warn" | "remove" | "ban") => {
+      if (mutationController.current || loading) return;
+      const report = reports.find(item => item.id === reportId);
+      if (!report?.version) {
+        setActionError("This report changed. Check the refreshed queue before recording a decision.");
+        await latestLoadReports.current();
+        return;
+      }
+      const controller = new AbortController();
+      mutationController.current = controller;
       setActioningId(reportId);
+      setActionError(null);
       try {
         const response = await fetch("/api/admin/reports", {
           method: "PUT",
           headers: { "Content-Type": "application/json", ...authHeaders },
-          body: JSON.stringify({ reportId, action }),
+          cache: "no-store",
+          signal: controller.signal,
+          body: JSON.stringify({ reportId, expectedVersion: report.version, action, notes: notes[reportId]?.trim() || undefined }),
         });
         const payload = await response.json().catch(() => null);
-        if (!mounted.current) return;
+        if (!mounted.current || controller.signal.aborted) return;
 
-        if (!response.ok) {
-          toastError("Action failed", payload?.error ?? "Unable to update report.");
+        if (!response.ok || !payload?.success) {
+          const message = reportActionError(payload);
+          setActionError(message);
+          toastError("Decision not confirmed", message);
+          if (response.status === 409 || response.status === 404) await latestLoadReports.current();
           return;
         }
 
-        toastSuccess("Report updated", `Action: ${action}`);
+        toastSuccess("Decision recorded", decisionLabel(action));
+        setNotes(current => ({ ...current, [reportId]: "" }));
         await latestLoadReports.current();
       } catch {
-        toastError("Action failed", "Unable to update report.");
+        if (!mounted.current || controller.signal.aborted) return;
+        const message = "The decision could not be confirmed. Refresh the queue before retrying; your notes are still here.";
+        setActionError(message);
+        toastError("Decision not confirmed", message);
       } finally {
-        setActioningId(null);
+        if (mutationController.current === controller) mutationController.current = null;
+        if (mounted.current && !controller.signal.aborted) setActioningId(null);
       }
     },
-    [authHeaders, toastError, toastSuccess]
+    [reports, notes, loading, authHeaders, toastError, toastSuccess]
   );
 
   const viewReports = useMemo(
@@ -424,6 +525,7 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
       reports.map((report) => ({
         id: report.id,
         contentType: report.contentType,
+        contentId: report.contentId,
         contentTitle: report.contentTitle ?? "Untitled content",
         reportedBy:
           report.reporter?.email ?? report.reporter?.name ?? "Anonymous",
@@ -434,24 +536,28 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
         contentAuthor:
           report.contentAuthor?.name ?? report.contentAuthor?.email ?? "Unknown author",
         priority: report.priority ?? null,
+        reviewedAt: report.reviewedAt ?? null,
+        reviewedBy: report.reviewedBy ?? null,
+        action: report.action ?? null,
+        reviewNotes: report.reviewNotes ?? null,
       })),
     [reports]
   );
 
   return (
-    <div className="space-y-6">
+    <section className="space-y-6" aria-labelledby="content-report-moderation-heading">
       {/* Page header */}
       <div>
-        <h2 className="text-2xl font-bold text-neutral-900 dark:text-white">
+        <h2 id="content-report-moderation-heading" className="text-2xl font-bold text-neutral-900 dark:text-white">
           Content reports
         </h2>
         <p className="mt-1 text-neutral-600 dark:text-neutral-400">
-          Review reported content and take appropriate action
+          Review reported content and record decisions for follow-up with the content owner.
         </p>
       </div>
 
       {/* Stats row */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {!loadError && <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <ModerationStatCard
           label="Pending Review"
           value={stats.pending}
@@ -465,18 +571,18 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
           variant="success"
         />
         <ModerationStatCard
-          label="Dismissed (30d)"
+          label="Dismissed"
           value={stats.dismissed}
           icon={XCircle}
           variant="default"
         />
         <ModerationStatCard
-          label="Action Taken (30d)"
+          label="Decisions recorded"
           value={stats.actioned}
           icon={Flag}
           variant="danger"
         />
-      </div>
+      </div>}
 
       {/* Filter bar */}
       <Card>
@@ -489,7 +595,8 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
                 onClick={toggleSelectAll}
                 className="flex items-center gap-1 rounded p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"
                 title={allPendingSelected ? "Deselect all" : "Select all pending"}
-                disabled={pendingReportIds.length === 0}
+                aria-label={allPendingSelected ? "Deselect reports on this page" : "Select pending reports on this page"}
+                disabled={loading || Boolean(actioningId) || bulkActionLoading || pendingReportIds.length === 0}
               >
                 {allPendingSelected ? (
                   <CheckSquare className="h-5 w-5 text-violet-600 dark:text-violet-400" />
@@ -504,11 +611,10 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
                 Filter:
               </span>
               <select
+                aria-label="Filter reports by status"
                 className="h-9 rounded-md border border-neutral-200 bg-white px-3 text-sm dark:border-neutral-800 dark:bg-neutral-900"
                 value={filters.status}
-                onChange={(event) =>
-                  setFilters((prev) => ({ ...prev, status: event.target.value }))
-                }
+                onChange={(event) => { setPage(1); setFilters((prev) => ({ ...prev, status: event.target.value })); }}
               >
                 <option value="pending">Pending</option>
                 <option value="reviewed">Reviewed</option>
@@ -517,11 +623,10 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
                 <option value="all">All</option>
               </select>
               <select
+                aria-label="Filter reports by content type"
                 className="h-9 rounded-md border border-neutral-200 bg-white px-3 text-sm dark:border-neutral-800 dark:bg-neutral-900"
                 value={filters.contentType}
-                onChange={(event) =>
-                  setFilters((prev) => ({ ...prev, contentType: event.target.value }))
-                }
+                onChange={(event) => { setPage(1); setFilters((prev) => ({ ...prev, contentType: event.target.value })); }}
               >
                 <option value="all">All types</option>
                 <option value="prompt">Prompts</option>
@@ -530,11 +635,10 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
                 <option value="collection">Collections</option>
               </select>
               <select
+                aria-label="Filter reports by reason"
                 className="h-9 rounded-md border border-neutral-200 bg-white px-3 text-sm dark:border-neutral-800 dark:bg-neutral-900"
                 value={filters.reason}
-                onChange={(event) =>
-                  setFilters((prev) => ({ ...prev, reason: event.target.value }))
-                }
+                onChange={(event) => { setPage(1); setFilters((prev) => ({ ...prev, reason: event.target.value })); }}
               >
                 <option value="all">All reasons</option>
                 <option value="spam">Spam</option>
@@ -544,11 +648,10 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
                 <option value="other">Other</option>
               </select>
               <select
+                aria-label="Filter reports by priority"
                 className="h-9 rounded-md border border-neutral-200 bg-white px-3 text-sm dark:border-neutral-800 dark:bg-neutral-900"
                 value={filters.priority}
-                onChange={(event) =>
-                  setFilters((prev) => ({ ...prev, priority: event.target.value }))
-                }
+                onChange={(event) => { setPage(1); setFilters((prev) => ({ ...prev, priority: event.target.value })); }}
               >
                 <option value="all">All priorities</option>
                 <option value="critical">Critical</option>
@@ -558,17 +661,17 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
               </select>
             </div>
             <div className="flex items-center gap-2">
-              <Badge
+              {!loadError && <Badge
                 variant="secondary"
                 className="bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400"
               >
                 {stats.pending} pending
-              </Badge>
+              </Badge>}
               <Button
                 variant="outline"
                 size="sm"
                 onClick={loadReports}
-                disabled={loading}
+                disabled={loading || Boolean(actioningId) || bulkActionLoading}
               >
                 <RefreshCw className="mr-2 h-4 w-4" />
                 Refresh
@@ -581,13 +684,13 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
       {/* Bulk action toolbar */}
       {selectedIds.size > 0 && (
         <Card className="border-violet-200 bg-violet-50 dark:border-violet-500/30 dark:bg-violet-500/10">
-          <CardContent className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <CardContent className="space-y-4 p-4">
             <div className="flex items-center gap-2">
               <Badge variant="secondary" className="bg-violet-100 text-violet-700 dark:bg-violet-500/20 dark:text-violet-400">
                 {selectedIds.size} selected
               </Badge>
               <span className="text-sm text-neutral-600 dark:text-neutral-400">
-                Choose a bulk action:
+                Record a decision for the selected reports:
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -609,7 +712,7 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
                 disabled={bulkActionLoading}
               >
                 {bulkActionLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <MessageSquare className="mr-2 h-4 w-4" />}
-                Warn All
+                Record warning decisions
               </Button>
               <Button
                 variant="outline"
@@ -619,7 +722,7 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
                 disabled={bulkActionLoading}
               >
                 {bulkActionLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <XCircle className="mr-2 h-4 w-4" />}
-                Remove All
+                Record removal decisions
               </Button>
               <Button
                 variant="ghost"
@@ -629,6 +732,11 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
               >
                 Clear Selection
               </Button>
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="bulk-report-notes" className="text-sm font-medium">Bulk review notes (optional)</label>
+              <Textarea id="bulk-report-notes" maxLength={2000} value={bulkNotes}
+                onChange={event => setBulkNotes(event.target.value)} disabled={bulkActionLoading} rows={2} />
             </div>
           </CardContent>
         </Card>
@@ -644,7 +752,7 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
                 Confirm bulk {showBulkConfirm.action}
               </span>
               <span className="text-sm text-neutral-600 dark:text-neutral-400">
-                This will {showBulkConfirm.action === "dismiss" ? "dismiss" : showBulkConfirm.action === "warn" ? "warn users for" : "remove"} {showBulkConfirm.count} report{showBulkConfirm.count !== 1 ? "s" : ""}.
+                This will record {showBulkConfirm.count} {showBulkConfirm.action === "dismiss" ? "dismissal" : showBulkConfirm.action === "warn" ? "warning" : "removal"} decision{showBulkConfirm.count !== 1 ? "s" : ""}.
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -681,7 +789,7 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
       {loadError && (
         <Card>
           <CardContent className="flex flex-col gap-3 p-6">
-            <p className="text-sm text-neutral-700 dark:text-neutral-300">
+            <p role="alert" className="text-sm text-neutral-700 dark:text-neutral-300">
               {loadError}
             </p>
             <div>
@@ -693,6 +801,9 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
         </Card>
       )}
 
+      {actionError && <p role="alert" className="rounded-lg border border-destructive/40 p-4 text-sm text-destructive">{actionError}</p>}
+      {loading && <p role="status" className="text-sm text-muted-foreground">Loading content reports…</p>}
+
       {/* Reports queue */}
       <div className="space-y-4">
         {viewReports.map((report) => (
@@ -700,12 +811,26 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
             key={report.id}
             report={report}
             onAction={handleAction}
-            busy={loading || actioningId === report.id || bulkActionLoading}
+            busy={loading || Boolean(actioningId) || bulkActionLoading}
             selected={selectedIds.has(report.id)}
             onToggleSelect={() => toggleSelectOne(report.id)}
+            noteDraft={notes[report.id] ?? ""}
+            onNotesChange={value => setNotes(current => ({ ...current, [report.id]: value }))}
           />
         ))}
       </div>
+
+      {pagination && pagination.totalPages > 1 && (
+        <nav aria-label="Content report pages" className="flex items-center justify-between gap-3">
+          <Button variant="outline" aria-label="Previous content reports"
+            disabled={loading || Boolean(actioningId) || bulkActionLoading || page <= 1}
+            onClick={() => setPage(current => current - 1)}>Previous</Button>
+          <span className="text-sm">Page {page} of {pagination.totalPages} · {pagination.total} reports</span>
+          <Button variant="outline" aria-label="Next content reports"
+            disabled={loading || Boolean(actioningId) || bulkActionLoading || page >= pagination.totalPages}
+            onClick={() => setPage(current => current + 1)}>Next</Button>
+        </nav>
+      )}
 
       {/* Empty state */}
       {!loading && viewReports.length === 0 && !loadError && (
@@ -713,15 +838,15 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
           <CardContent className="flex flex-col items-center justify-center py-12">
             <CheckCircle className="h-12 w-12 text-emerald-500" />
             <h3 className="mt-4 text-lg font-semibold text-neutral-900 dark:text-white">
-              All caught up!
+              No matching reports
             </h3>
             <p className="mt-1 text-neutral-600 dark:text-neutral-400">
-              No pending reports to review.
+              No content reports match the current filters.
             </p>
           </CardContent>
         </Card>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -766,10 +891,13 @@ function ReportCard({
   busy,
   selected,
   onToggleSelect,
+  noteDraft,
+  onNotesChange,
 }: {
   report: {
     id: string;
     contentType: string;
+    contentId: string;
     contentTitle: string;
     reportedBy: string;
     reason: string;
@@ -778,12 +906,24 @@ function ReportCard({
     createdAt: string;
     contentAuthor: string;
     priority: ReportPriority | null;
+    reviewedAt: string | null;
+    reviewedBy: string | null;
+    action: string | null;
+    reviewNotes: string | null;
   };
   onAction: (reportId: string, action: "dismiss" | "warn" | "remove" | "ban") => void;
   busy: boolean;
   selected: boolean;
   onToggleSelect: () => void;
+  noteDraft: string;
+  onNotesChange: (value: string) => void;
 }) {
+  const locale = useLocale();
+  const section = report.contentType === "prompt" ? "prompts"
+    : report.contentType === "bundle" ? "bundles" : report.contentType === "workflow" ? "workflows" : null;
+  const href = section
+    ? (locale === "en" ? "" : "/" + locale) + "/" + section + "/" + encodeURIComponent(report.contentId)
+    : null;
   const priority = report.priority;
   const priorityLevel: ReportPriorityLevel = priority?.level ?? "low";
   const priorityLabel = formatPriorityLabel(priorityLevel);
@@ -815,7 +955,7 @@ function ReportCard({
   const isPending = report.status === "pending";
 
   return (
-    <Card className={`${report.status === "pending" ? "border-amber-200 dark:border-amber-500/30" : ""} ${selected ? "ring-2 ring-violet-500 dark:ring-violet-400" : ""}`}>
+    <Card role="article" aria-label={`Report: ${report.contentTitle}`} className={`${report.status === "pending" ? "border-amber-200 dark:border-amber-500/30" : ""} ${selected ? "ring-2 ring-violet-500 dark:ring-violet-400" : ""}`}>
       <CardContent className="p-6">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           {/* Report info */}
@@ -828,6 +968,8 @@ function ReportCard({
                   onClick={onToggleSelect}
                   className="mt-2 flex-shrink-0 rounded p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"
                   title={selected ? "Deselect" : "Select for bulk action"}
+                  disabled={busy}
+                  aria-label={`${selected ? "Deselect" : "Select"} report: ${report.contentTitle}`}
                 >
                   {selected ? (
                     <CheckSquare className="h-5 w-5 text-violet-600 dark:text-violet-400" />
@@ -898,6 +1040,7 @@ function ReportCard({
                     Pending
                   </Badge>
                 )}
+                {!isPending && <Badge variant="outline">{report.status === "actioned" ? "Decision recorded" : report.status === "dismissed" ? "Dismissed" : "Reviewed"}</Badge>}
               </div>
 
               <p className="text-sm text-neutral-600 dark:text-neutral-400">
@@ -908,17 +1051,27 @@ function ReportCard({
                 <span>Reported by: {report.reportedBy}</span>
                 {priority && <span>Reports: {priority.reportCount}</span>}
                 <span>{report.createdAt}</span>
-                {priority && <span className={slaClassName}>{slaText}</span>}
+                {priority && isPending && <span className={slaClassName}>{slaText}</span>}
               </div>
+              {report.reviewedAt && <div className="space-y-1 rounded-lg bg-muted/50 p-3 text-sm">
+                <p>{report.action ? decisionLabel(report.action) : "Reviewed"} · {formatAge(report.reviewedAt)}
+                  {report.reviewedBy ? ` by ${report.reviewedBy}` : ""}</p>
+                {report.reviewNotes && <p className="whitespace-pre-wrap">{report.reviewNotes}</p>}
+              </div>}
+              {isPending && <div className="space-y-2">
+                <label htmlFor={`report-notes-${report.id}`} className="text-sm font-medium">Review notes (optional)</label>
+                <Textarea id={`report-notes-${report.id}`} aria-label={`Review notes for ${report.contentTitle}`}
+                  maxLength={2000} rows={2} value={noteDraft} disabled={busy}
+                  onChange={event => onNotesChange(event.target.value)} />
+              </div>}
             </div>
           </div>
 
           {/* Actions */}
           <div className="flex flex-wrap items-center gap-2 lg:flex-col lg:items-end">
-            <Button variant="outline" size="sm" disabled={busy}>
-              <Eye className="mr-2 h-4 w-4" />
-              View Content
-            </Button>
+            {href ? <Button variant="outline" size="sm" asChild><Link href={href}>
+              <Eye className="mr-2 h-4 w-4" />View Content
+            </Link></Button> : <span className="text-xs text-muted-foreground">No public content preview</span>}
             {report.status === "pending" && (
               <>
                 <Button
@@ -939,7 +1092,7 @@ function ReportCard({
                   disabled={busy}
                 >
                   <MessageSquare className="mr-2 h-4 w-4" />
-                  Warn
+                  Record warning decision
                 </Button>
                 <Button
                   variant="outline"
@@ -949,7 +1102,7 @@ function ReportCard({
                   disabled={busy}
                 >
                   <XCircle className="mr-2 h-4 w-4" />
-                  Remove
+                  Record removal decision
                 </Button>
               </>
             )}

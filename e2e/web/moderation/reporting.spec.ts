@@ -2,7 +2,6 @@ import { test, expect } from "../../lib/playwright-logger";
 import {
   submitContentReport,
   reportTestData,
-  REPORT_REASONS,
   REPORT_CONTENT_TYPES,
 } from "../../lib/moderation-helpers";
 
@@ -71,7 +70,7 @@ test.describe("Content Reporting - API Endpoint", () => {
     await logger.step("verify rejected for invalid type", async () => {
       expect(response.status).toBe(400);
       const body = response.body as { error?: string };
-      expect(body.error).toContain("type");
+      expect(body.error).toBe("invalid_report");
     });
   });
 
@@ -87,7 +86,7 @@ test.describe("Content Reporting - API Endpoint", () => {
     await logger.step("verify rejected for invalid reason", async () => {
       expect(response.status).toBe(400);
       const body = response.body as { error?: string };
-      expect(body.error).toContain("reason");
+      expect(body.error).toBe("invalid_report");
     });
   });
 });
@@ -181,8 +180,9 @@ test.describe("Content Reporting - Validation", () => {
 
     await logger.step("verify rejected for length", async () => {
       expect(response.status).toBe(400);
-      const body = response.body as { error?: string };
-      expect(body.error?.toLowerCase()).toContain("500");
+      const body = response.body as { error?: string; message?: string };
+      expect(body.error).toBe("invalid_report");
+      expect(body.message).toContain("500");
     });
   });
 
@@ -200,8 +200,9 @@ test.describe("Content Reporting - Validation", () => {
 
     await logger.step("verify rejected for title length", async () => {
       expect(response.status).toBe(400);
-      const body = response.body as { error?: string };
-      expect(body.error?.toLowerCase()).toContain("140");
+      const body = response.body as { error?: string; message?: string };
+      expect(body.error).toBe("invalid_report");
+      expect(body.message).toContain("140");
     });
   });
 
@@ -247,8 +248,10 @@ test.describe("Content Reporting - Duplicate Prevention", () => {
 
     await logger.step("verify duplicate rejected with 409", async () => {
       expect(secondResponse.status).toBe(409);
-      const body = secondResponse.body as { error?: string };
-      expect(body.error?.toLowerCase()).toContain("already");
+      const body = secondResponse.body as { error?: string; message?: string; reportId?: string };
+      expect(body.error).toBe("duplicate_report");
+      expect(body.message).toContain("already received");
+      expect(body.reportId).toBe((firstResponse.body as { reportId: string }).reportId);
     }, { data: { body: secondResponse.body } });
   });
 

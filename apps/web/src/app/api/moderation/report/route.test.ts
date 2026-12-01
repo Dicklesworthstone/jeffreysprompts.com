@@ -8,8 +8,7 @@ import { POST } from "./route";
 
 function clearStores() {
   const g = globalThis as unknown as Record<string, unknown>;
-  delete g["__jfp_report_store__"];
-  delete g["__jfp_rate_limiter_reports__"];
+  delete g["__jfp_content_report_store__"];
 }
 
 function makeReport(body: unknown, ip = "10.0.0.1"): NextRequest {

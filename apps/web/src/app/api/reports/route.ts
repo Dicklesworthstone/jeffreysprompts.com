@@ -1,110 +1,49 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { ZodError } from "zod";
 import {
-  createContentReport,
-  hasRecentReport,
-  isReportContentType,
-  isReportReason,
-} from "@/lib/reporting/report-store";
+  createReportRepository, createReportSchema, ReportStoreUnavailableError,
+  ReportDuplicateError, ReportCapacityError, REPORT_DUPLICATE_WINDOW_MS,
+} from "@/lib/reporting/report-repository";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
-const MAX_DETAILS_LENGTH = 500;
-const MAX_TITLE_LENGTH = 140;
-const RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const reportRateLimiter = createRateLimiter({
-  name: "reports",
-  windowMs: RATE_LIMIT_WINDOW_MS,
-  maxRequests: 10,
+  name: "reports", windowMs: REPORT_DUPLICATE_WINDOW_MS, maxRequests: 10,
 });
 
+function json(body: unknown, init?: ResponseInit) {
+  const response = NextResponse.json(body, init);
+  response.headers.set("Cache-Control", "no-store");
+  return response;
+}
+
 export async function POST(request: NextRequest) {
-  const key = getTrustedClientIp(request);
-  const rateLimit = await reportRateLimiter.check(key);
-  if (!rateLimit.allowed) {
-    return NextResponse.json(
-      { error: "Report limit reached. Please try again later." },
-      {
-        status: 429,
-        headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
-      }
-    );
-  }
-
-  let payload: {
-    contentType?: string;
-    contentId?: string;
-    contentTitle?: string;
-    reason?: string;
-    details?: string;
-  };
-
   try {
-    payload = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+    const input = createReportSchema.parse(await request.json());
+    const reporterId = getTrustedClientIp(request);
+    const quota = await reportRateLimiter.check(reporterId);
+    if (quota.backendUnavailable) throw new ReportStoreUnavailableError();
+    if (!quota.allowed) {
+      return json({ error: "rate_limited", message: "Report limit reached. Please try again later." }, {
+        status: 429, headers: { "Retry-After": String(quota.retryAfterSeconds) },
+      });
+    }
+    // Duplicate checking and creation commit together across every worker.
+    const report = await createReportRepository().create({
+      ...input, reporter: { id: reporterId, ip: reporterId },
+    });
+    return json({
+      success: true, reportId: report.id,
+      content: { type: report.contentType, id: report.contentId, title: report.contentTitle ?? null },
+    });
+  } catch (error) {
+    if (error instanceof ZodError) return json({ error: "invalid_report", message: error.issues[0]?.message ?? "Invalid report." }, { status: 400 });
+    if (error instanceof SyntaxError) return json({ error: "invalid_json", message: "Invalid JSON body." }, { status: 400 });
+    if (error instanceof ReportDuplicateError) return json({ error: "duplicate_report", message: error.message, reportId: error.reportId }, { status: 409 });
+    if (error instanceof ReportCapacityError) return json({ error: "report_capacity", message: error.message }, { status: 409 });
+    if (error instanceof ReportStoreUnavailableError) return json({ error: "report_store_unavailable", message: error.message }, {
+      status: 503, headers: { "Retry-After": "5" },
+    });
+    return json({ error: "internal_error", message: "Unable to submit the report." }, { status: 500 });
   }
-
-  const { contentType, contentId, contentTitle, reason, details } = payload ?? {};
-
-  if (!contentType || !contentId || !reason) {
-    return NextResponse.json({ error: "Missing required fields." }, { status: 400 });
-  }
-
-  if (!isReportContentType(contentType)) {
-    return NextResponse.json({ error: "Invalid content type." }, { status: 400 });
-  }
-
-  if (!isReportReason(reason)) {
-    return NextResponse.json({ error: "Invalid reason value." }, { status: 400 });
-  }
-
-  const normalizedTitle = typeof contentTitle === "string" ? contentTitle.trim() : undefined;
-  if (normalizedTitle && normalizedTitle.length > MAX_TITLE_LENGTH) {
-    return NextResponse.json(
-      { error: `Title must be ${MAX_TITLE_LENGTH} characters or fewer.` },
-      { status: 400 }
-    );
-  }
-
-  const normalizedDetails = typeof details === "string" ? details.trim() : undefined;
-  if (normalizedDetails && normalizedDetails.length > MAX_DETAILS_LENGTH) {
-    return NextResponse.json(
-      { error: "Details must be 500 characters or fewer." },
-      { status: 400 }
-    );
-  }
-
-  if (hasRecentReport({
-    contentType,
-    contentId,
-    reporterId: key,
-    windowMs: RATE_LIMIT_WINDOW_MS,
-  })) {
-    return NextResponse.json(
-      { error: "You already reported this content recently. Thank you for helping keep the community safe." },
-      { status: 409 }
-    );
-  }
-
-  const report = createContentReport({
-    contentType,
-    contentId,
-    contentTitle: normalizedTitle ?? null,
-    reason,
-    details: normalizedDetails ?? null,
-    reporter: {
-      id: key,
-      ip: key,
-    },
-  });
-
-  return NextResponse.json({
-    success: true,
-    reportId: report.id,
-    content: {
-      type: contentType,
-      id: contentId,
-      title: normalizedTitle ?? null,
-    },
-  });
 }
