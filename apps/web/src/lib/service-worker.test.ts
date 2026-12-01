@@ -313,7 +313,7 @@ describe("public service worker", () => {
     await event.done;
   });
 
-  it("opens the saved reader for unvisited prompts after the first install", async () => {
+  it("opens the saved reader for unvisited catalog pages after the first install", async () => {
     const worker = startWorker();
     const fixture = registryFixture("1.0.0");
     const reader = new Response("standalone reader", { headers: { "Content-Type": "text/html" } });
@@ -322,7 +322,7 @@ describe("public service worker", () => {
     worker.online("/registry.manifest.json", jsonResponse(fixture.manifest));
     await worker.dispatch("install").done;
     worker.offline();
-    for (const path of ["/offline.html", "/?q=idea", "/fr/prompts/idea-wizard"]) {
+    for (const path of ["/offline.html", "/?q=idea", "/fr/prompts/idea-wizard", "/bundles", "/fr/bundles/getting-started", "/ja/workflows/", "/workflows/new-feature"]) {
       expect(await (await worker.fetch(path, true).response!).text()).toBe("standalone reader");
     }
     worker.online("/prompts/idea-wizard", new Response("server failed", { status: 503 }));

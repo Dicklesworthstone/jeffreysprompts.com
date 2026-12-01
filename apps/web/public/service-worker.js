@@ -48,10 +48,11 @@ function publicPath(pathname) {
 function isPublicPage(url) {
   if (url.origin !== self.location.origin) return false;
   const path = publicPath(url.pathname);
-  return url.pathname === OFFLINE_CATALOG_URL
-    || path === "/"
-    || path === "/contribute"
-    || /^\/(?:prompts|bundles|workflows)(?:\/[^/]+)?\/?$/.test(path);
+  return url.pathname === OFFLINE_CATALOG_URL || path === "/contribute" || isCatalogPath(path);
+}
+
+function isCatalogPath(path) {
+  return path === "/" || /^\/(?:prompts|bundles|workflows)(?:\/[^/]+)?\/?$/.test(path);
 }
 
 // A registry revision is usable only when BOTH files agree. Including the
@@ -253,7 +254,7 @@ async function publicNavigation(request, url) {
   if (cached) return cached;
   if (url.pathname === OFFLINE_CATALOG_URL) return serverFailure || offlineResponse();
   const path = publicPath(url.pathname);
-  if (path === "/" || /^\/prompts(?:\/[^/]+)?\/?$/.test(path)) {
+  if (isCatalogPath(path)) {
     const reader = await matchPublicResponse(OFFLINE_CATALOG_URL);
     if (reader) return reader;
   }

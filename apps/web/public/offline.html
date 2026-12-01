@@ -9,8 +9,10 @@
     :root { color-scheme: light dark; font: 100%/1.55 system-ui, sans-serif; }
     body { max-width: 48rem; margin: auto; padding: 1.5rem; }
     h1 { line-height: 1.2; }
-    input, button { font: inherit; padding: .6rem .85rem; }
-    input { display: block; width: 100%; box-sizing: border-box; }
+    input, textarea, button { font: inherit; padding: .6rem .85rem; }
+    input, textarea:not([hidden]) { display: block; width: 100%; box-sizing: border-box; }
+    nav:not([hidden]) { display: flex; flex-wrap: wrap; gap: 1rem; margin-bottom: 1rem; }
+    #guidance { white-space: pre-wrap; }
     li { margin: 1rem 0; }
     li p { margin: .25rem 0; }
     pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem; border: 1px solid GrayText; border-radius: .4rem; }
@@ -21,17 +23,26 @@
   <main>
     <h1>Offline prompt catalog</h1>
     <p id="status" role="status">Loading saved prompts…</p>
-    <section id="browse" hidden aria-label="Browse saved prompts">
-      <label for="search">Search saved prompts</label>
+    <nav id="sections" hidden aria-label="Saved catalog">
+      <a href="#browse">Prompts</a>
+      <a href="#bundles">Bundles</a>
+      <a href="#workflows">Workflows</a>
+    </nav>
+    <section id="browse" hidden aria-labelledby="search-label">
+      <label id="search-label" for="search">Search saved prompts</label>
       <input id="search" type="search" autocomplete="off">
       <ul id="results"></ul>
     </section>
     <section id="detail" hidden aria-labelledby="prompt-title">
-      <a href="#browse">Browse all saved prompts</a>
       <h2 id="prompt-title" tabindex="-1"></h2>
       <p id="description"></p>
-      <pre><code id="content"></code></pre>
+      <div>
+        <pre id="prompt-body"><code id="content"></code></pre>
+        <p id="guidance" hidden></p>
+        <ol id="members" hidden></ol>
+      </div>
       <button id="copy" type="button">Copy prompt</button>
+      <textarea id="manual-copy" aria-label="Text to copy" readonly hidden></textarea>
       <span id="copied" role="status"></span>
     </section>
     <noscript>Enable JavaScript to read the saved catalog.</noscript>
@@ -39,68 +50,134 @@
   <script>
     (() => {
       const get = (id) => document.getElementById(id);
-      let prompts = [];
-      let activePrompt;
+      const catalog = { prompt: [], bundle: [], workflow: [] };
+      const promptsById = new Map();
+      let kind;
+      let copyText = null;
+      let activeRecord;
 
       function renderList() {
         const terms = get("search").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
         const results = document.createDocumentFragment();
         let count = 0;
-        for (const prompt of prompts) {
-          const text = [prompt.id, prompt.title, prompt.description, prompt.category, ...(Array.isArray(prompt.tags) ? prompt.tags : []), prompt.content].join(" ").toLowerCase();
+        for (const record of catalog[kind]) {
+          const text = [record.id, record.title, record.description, record.category, ...(Array.isArray(record.tags) ? record.tags : []), record.content].join(" ").toLowerCase();
           if (!terms.every((term) => text.includes(term))) continue;
           count++;
           const item = document.createElement("li");
           const link = document.createElement("a");
-          link.href = "#prompt=" + encodeURIComponent(prompt.id);
-          link.textContent = prompt.title || prompt.id;
+          link.href = "#" + kind + "=" + encodeURIComponent(record.id);
+          link.textContent = record.title || record.id;
           item.append(link);
-          if (prompt.description) {
+          if (record.description) {
             const description = document.createElement("p");
-            description.textContent = prompt.description;
+            description.textContent = record.description;
             item.append(description);
           }
           results.append(item);
         }
         get("results").replaceChildren(results);
-        get("status").textContent = count === 1 ? "1 saved prompt" : count + " saved prompts";
+        get("search-label").textContent = "Search saved " + kind + "s";
+        get("status").textContent = count + " saved " + kind + (count === 1 ? "" : "s");
       }
 
       function readRoute() {
-        const detailPath = location.pathname.match(/\/prompts\/([^/]+)\/?$/);
-        if (location.hash === "#browse") return null;
-        if (location.hash.startsWith("#prompt=")) return new URLSearchParams(location.hash.slice(1)).get("prompt");
-        return detailPath ? decodeURIComponent(detailPath[1]) : null;
+        const sections = { "#browse": "prompt", "#bundles": "bundle", "#workflows": "workflow" };
+        if (Object.hasOwn(sections, location.hash)) return { kind: sections[location.hash], id: null };
+        const selected = location.hash.match(/^#(prompt|bundle|workflow)=(.*)$/);
+        if (selected) return { kind: selected[1], id: decodeURIComponent(selected[2]) };
+        const path = location.pathname.match(/\/(prompt|bundle|workflow)s(?:\/([^/]+))?\/?$/);
+        return { kind: path?.[1] || "prompt", id: path?.[2] ? decodeURIComponent(path[2]) : null };
+      }
+
+      function renderCollection(record) {
+        const steps = kind === "bundle"
+          ? (Array.isArray(record.promptIds) ? record.promptIds.map((promptId) => ({ promptId })) : [])
+          : (Array.isArray(record.steps) ? record.steps : []);
+        const guidance = [record.workflow, ...(Array.isArray(record.whenToUse) ? record.whenToUse : [])]
+          .filter((line) => typeof line === "string" && line.trim()).join("\n");
+        get("guidance").textContent = guidance;
+        get("guidance").hidden = !guidance;
+        const parts = [record.title || record.id, record.description, guidance].filter(Boolean);
+        const members = document.createDocumentFragment();
+        let complete = steps.length > 0;
+        steps.forEach((step, index) => {
+          const prompt = promptsById.get(step?.promptId);
+          const item = document.createElement("li");
+          if (prompt) {
+            const title = prompt.title || prompt.id;
+            const link = document.createElement("a");
+            link.href = "#prompt=" + encodeURIComponent(prompt.id);
+            link.textContent = title;
+            item.append(link);
+            if (step.note) {
+              const note = document.createElement("p");
+              note.textContent = step.note;
+              item.append(note);
+            }
+            const body = document.createElement("pre");
+            body.textContent = prompt.content;
+            item.append(body);
+            parts.push([(index + 1) + ". " + title, step.note, prompt.content].filter(Boolean).join("\n\n"));
+          } else {
+            complete = false;
+            item.textContent = "Unavailable saved prompt: " + (step?.promptId || "unknown");
+          }
+          members.append(item);
+        });
+        get("members").replaceChildren(members);
+        if (!complete) get("status").textContent = "The saved " + kind + " is incomplete. Reconnect to refresh the catalog.";
+        return complete ? parts.join("\n\n") : null;
       }
 
       function render() {
-        let id;
-        try { id = readRoute(); } catch { id = ""; }
-        activePrompt = prompts.find((prompt) => prompt.id === id);
+        let route;
+        try { route = readRoute(); } catch { route = { kind: "prompt", id: "" }; }
+        if (kind && kind !== route.kind) get("search").value = "";
+        kind = route.kind;
+        const record = catalog[kind].find((entry) => entry.id === route.id);
+        activeRecord = record;
+        copyText = null;
         get("copied").textContent = "";
-        get("browse").hidden = Boolean(activePrompt);
-        get("detail").hidden = !activePrompt;
-        if (!activePrompt) {
+        get("manual-copy").hidden = true;
+        get("manual-copy").value = "";
+        get("browse").hidden = Boolean(record);
+        get("detail").hidden = !record;
+        if (!record) {
           renderList();
-          if (id !== null) get("status").textContent = "This prompt is unavailable in the saved catalog.";
+          if (route.id !== null) get("status").textContent = "This " + kind + " is unavailable in the saved catalog.";
           return;
         }
-        get("status").textContent = "Saved prompt";
-        get("prompt-title").textContent = activePrompt.title || activePrompt.id;
-        get("description").textContent = activePrompt.description || "";
-        get("content").textContent = activePrompt.content;
+        get("status").textContent = "Saved " + kind;
+        get("prompt-title").textContent = record.title || record.id;
+        get("description").textContent = record.description || "";
+        get("prompt-body").hidden = kind !== "prompt";
+        get("members").hidden = kind === "prompt";
+        get("guidance").hidden = true;
+        if (kind === "prompt") {
+          copyText = record.content;
+          get("content").textContent = copyText;
+        } else {
+          copyText = renderCollection(record);
+        }
+        get("copy").disabled = copyText === null;
+        get("copy").textContent = "Copy " + kind;
         get("prompt-title").focus();
       }
 
       get("copy").addEventListener("click", async () => {
-        const prompt = activePrompt;
-        if (!prompt) return;
+        const record = activeRecord;
+        if (!record || copyText === null) return;
         try {
-          await navigator.clipboard.writeText(prompt.content);
-          if (activePrompt === prompt) get("copied").textContent = "Copied";
+          await navigator.clipboard.writeText(copyText);
+          if (activeRecord === record) get("copied").textContent = "Copied";
         } catch {
-          if (activePrompt !== prompt) return;
-          window.getSelection()?.selectAllChildren(get("content"));
+          if (activeRecord !== record) return;
+          const manual = get("manual-copy");
+          manual.value = copyText;
+          manual.hidden = false;
+          manual.focus();
+          manual.select();
           get("copied").textContent = "Use your device’s Copy action to copy the selected text.";
         }
       });
@@ -114,7 +191,11 @@
         })
         .then((registry) => {
           if (!Array.isArray(registry.prompts)) throw new Error("invalid registry");
-          prompts = registry.prompts;
+          catalog.prompt = registry.prompts;
+          for (const prompt of catalog.prompt) promptsById.set(prompt.id, prompt);
+          catalog.bundle = Array.isArray(registry.bundles) ? registry.bundles : [];
+          catalog.workflow = Array.isArray(registry.workflows) ? registry.workflows : [];
+          get("sections").hidden = false;
           window.addEventListener("hashchange", render);
           render();
         })
