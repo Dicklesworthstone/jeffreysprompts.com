@@ -65,6 +65,7 @@ export {
   MAX_WORKFLOW_STEPS,
   MAX_WORKFLOW_FILE_BYTES,
   workflowDefinitionSchema,
+  serializeWorkflowDefinition,
   PromptSchema,
   PromptCategorySchema,
   PromptDifficultySchema,

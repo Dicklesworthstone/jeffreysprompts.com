@@ -82,3 +82,20 @@ export const workflowDefinitionSchema = z.object({
   ),
   whenToUse: z.array(z.string().max(1000)).max(20),
 });
+
+/** Produce editable JSON that the builder and CLI can both import. */
+export function serializeWorkflowDefinition(input: unknown): string {
+  const result = workflowDefinitionSchema.safeParse(input);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    throw new Error(`Invalid workflow ${issue.path.join(".") || "definition"}: ${issue.message}`);
+  }
+  const encoder = new TextEncoder();
+  const pretty = JSON.stringify(result.data, null, 2) + "\n";
+  if (encoder.encode(pretty).byteLength <= MAX_WORKFLOW_FILE_BYTES) return pretty;
+  const compact = JSON.stringify(result.data);
+  if (encoder.encode(compact).byteLength > MAX_WORKFLOW_FILE_BYTES) {
+    throw new Error("Workflow JSON must be 256 KiB or smaller.");
+  }
+  return compact;
+}

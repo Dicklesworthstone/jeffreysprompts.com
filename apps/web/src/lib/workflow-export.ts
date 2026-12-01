@@ -1,4 +1,4 @@
-import { MAX_WORKFLOW_FILE_BYTES } from "@jeffreysprompts/core/prompts";
+import { MAX_WORKFLOW_FILE_BYTES, serializeWorkflowDefinition } from "@jeffreysprompts/core/prompts";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { compileExport, workflowDefinitionSchema, type ExportDocument } from "./export-request";
@@ -27,11 +27,11 @@ export async function readWorkflowDefinition(file: File): Promise<Workflow> {
 }
 
 function definitionDocument(workflow: Workflow): ExportDocument {
-  const data = validateDefinition(workflow);
-  let content = JSON.stringify(data, null, 2) + "\n";
-  if (new Blob([content]).size > MAX_WORKFLOW_FILE_BYTES) content = JSON.stringify(data);
-  if (new Blob([content]).size > MAX_WORKFLOW_FILE_BYTES) throw new Error("Workflow JSON must be 256 KiB or smaller.");
-  return { content, filename: data.id + ".workflow.json", contentType: "application/json" };
+  return {
+    content: serializeWorkflowDefinition(workflow),
+    filename: workflow.id + ".workflow.json",
+    contentType: "application/json",
+  };
 }
 
 /** Compile and download the workflow locally, including while offline. */

@@ -124,7 +124,7 @@ cli
 
 cli
   .command("export [...ids]", "Export prompts to files")
-  .option("--format <format>", "Format: md (default: md)")
+  .option("--format <format>", "Format: md (default), or json for editable --workflow definitions")
   .option("--output-dir <dir>", "Directory to write exported files (default: current directory)")
   .option("--all", "Export all prompts")
   .option("--bundle <name>", "Export a curated bundle by ID, or combine selected prompts into one named Markdown file")

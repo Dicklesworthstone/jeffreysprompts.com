@@ -131,6 +131,21 @@ describe("workflow CLI", () => {
     expect(output.exported[0].content).toContain("### Step 3: Current ideation");
   });
 
+  it("exports portable workflow JSON even when a referenced prompt is unavailable", async () => {
+    workflow.steps[1].promptId = "missing-on-this-device";
+    writeRegistry();
+    const result = await run("export", "--workflow", workflow.id, "--format", "json", "--stdout");
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(workflow);
+    const outDir = join(testDir, "portable");
+    const written = await run("export", "--workflow", workflow.id, "--format", "json", "--output-dir", outDir);
+    expect(written.code).toBe(0);
+    expect(readFileSync(join(outDir, workflow.id + ".workflow.json"), "utf8")).toBe(result.stdout);
+    const markdown = await run("export", "--workflow", workflow.id, "--stdout", "--json");
+    expect(markdown.code).toBe(1);
+    expect(JSON.parse(markdown.stdout).code).toBe("incomplete_workflow");
+  });
+
   it("writes a single complete Markdown file through the existing atomic export path", async () => {
     const outputDir = join(testDir, "exports");
     const result = await run("export", "--workflow", "release-review", "--output-dir", outputDir);

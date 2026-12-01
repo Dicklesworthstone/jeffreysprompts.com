@@ -33,13 +33,18 @@ export class WorkflowResolutionError extends Error {
   }
 }
 
+export function findWorkflowDefinition(registry: Pick<LoadedRegistry, "workflows">, id: string): Workflow {
+  const workflow = registry.workflows.find((item) => item?.id === id);
+  if (!workflow) throw new WorkflowResolutionError("not_found", `Workflow not found: ${id}`);
+  return workflow;
+}
+
 /** Resolve the entire chain before emitting content or creating export files. */
 export function resolveWorkflow(
   registry: Pick<LoadedRegistry, "prompts" | "workflows">,
   id: string
 ): { workflow: Workflow; promptsMap: Map<string, Prompt> } {
-  const candidate = registry.workflows.find((workflow) => workflow?.id === id);
-  if (!candidate) throw new WorkflowResolutionError("not_found", `Workflow not found: ${id}`);
+  const candidate = findWorkflowDefinition(registry, id);
 
   const promptsMap = new Map(registry.prompts.map((prompt) => [prompt.id, prompt]));
   return { workflow: validateWorkflow(candidate, promptsMap), promptsMap };

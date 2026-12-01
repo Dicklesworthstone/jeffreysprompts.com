@@ -370,6 +370,9 @@ In the workflow builder, choose **Download editable JSON** and place the
 `jfp export --workflow <id> --stdout` to render the chain as Markdown.
 Steps reference prompt IDs and can use local Markdown or JSON prompts.
 A local workflow with a matching ID takes precedence until you remove its file.
+To edit a CLI workflow in the browser, run `jfp export --workflow <id> --format json`
+and choose **Import workflow JSON** in the workflow builder. The file contains the step
+references and notes, so private prompt bodies stay on their existing device.
 
 ### Robot Mode
 

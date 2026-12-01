@@ -1,3 +1,4 @@
+import { serializeWorkflowDefinition } from "@jeffreysprompts/core/prompts";
 import { mkdirSync } from "fs";
 import { generateBundleMarkdown, generatePromptMarkdown, generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
 import chalk from "chalk";
@@ -12,7 +13,7 @@ import {
 import { loadRegistry } from "../lib/registry-loader";
 import { resolvePromptById } from "../lib/prompt-resolution";
 import { resolveBundleMembers, BundleResolutionError } from "./bundles";
-import { resolveWorkflow, WorkflowResolutionError } from "./workflows";
+import { findWorkflowDefinition, resolveWorkflow, WorkflowResolutionError } from "./workflows";
 
 interface ExportOptions {
   format?: string;
@@ -43,11 +44,12 @@ export async function exportCommand(
       "Skill export moved to jsm. Run: jsm --help"
     );
   }
-  if (format !== "md") {
+  const supported = options.workflow !== undefined ? ["md", "json"] : ["md"];
+  if (!supported.includes(format)) {
     if (jsonOutput) {
-      await writeJsonError("invalid_format", `Unsupported format: ${format}`, { supported: ["md"] });
+      await writeJsonError("invalid_format", `Unsupported format: ${format}`, { supported });
     } else {
-      console.error(chalk.red(`Unsupported format: ${format}. Supported: md`));
+      console.error(chalk.red(`Unsupported format: ${format}. Supported: ${supported.join(", ")}`));
     }
     process.exit(1);
   }
@@ -75,14 +77,22 @@ export async function exportCommand(
   
   const failed: { id: string; error: string }[] = [];
   let promptsToExport = [...registry.prompts];
-  let selectedWorkflow: ReturnType<typeof resolveWorkflow> | undefined;
+  let workflowDocument: { id: string; render: () => string } | undefined;
   if (workflowId !== undefined) {
     try {
-      selectedWorkflow = resolveWorkflow(registry, workflowId);
+      if (format === "json") {
+        const definition = findWorkflowDefinition(registry, workflowId);
+        const json = serializeWorkflowDefinition(definition);
+        workflowDocument = { id: workflowId, render: () => json };
+      } else {
+        const { workflow, promptsMap } = resolveWorkflow(registry, workflowId);
+        workflowDocument = { id: workflow.id, render: () => generateWorkflowMarkdown(workflow, (id) => promptsMap.get(id)) };
+      }
     } catch (error) {
       if (error instanceof WorkflowResolutionError) {
         return fail(error.code, error.message, { missing: error.missing });
       }
+      if (format === "json" && error instanceof Error) return fail("invalid_workflow", error.message);
       throw error;
     }
   }
@@ -98,7 +108,7 @@ export async function exportCommand(
       if (error instanceof BundleResolutionError) return fail(error.code, error.message, { missing: error.missing });
       throw error;
     }
-  } else if (!options.all && !selectedWorkflow) {
+  } else if (!options.all && !workflowDocument) {
     if (ids.length === 0) {
       if (jsonOutput) {
         await writeJsonError("missing_ids", "No prompts specified. Use <id> or --all");
@@ -150,14 +160,8 @@ export async function exportCommand(
 
   const results: Array<{ id: string; file?: string; content?: string }> = [];
 
-  const documents = selectedWorkflow
-    ? [{
-      id: selectedWorkflow.workflow.id,
-      render: () => generateWorkflowMarkdown(
-        selectedWorkflow.workflow,
-        (id) => selectedWorkflow.promptsMap.get(id)
-      ),
-    }]
+  const documents = workflowDocument
+    ? [workflowDocument]
     : bundleName
     ? [{ id: bundleName, render: () => generateBundleMarkdown(promptsToExport, bundle ?? bundleName) }]
     : promptsToExport.map((prompt) => ({ id: prompt.id, render: () => generatePromptMarkdown(prompt) }));
@@ -168,7 +172,7 @@ export async function exportCommand(
       if (jsonOutput) {
         results.push({ id: document.id, content });
       } else {
-        await writeStdout(content + "\n");
+        await writeStdout(format === "json" ? content : content + "\n");
         if (index < documents.length - 1) {
           await writeStdout("\n---\n\n");
         }
@@ -182,7 +186,7 @@ export async function exportCommand(
         continue;
       }
 
-      const filename = resolveSafeChildPath(outputDir, `${document.id}.md`);
+      const filename = resolveSafeChildPath(outputDir, `${document.id}.${format === "json" ? "workflow.json" : "md"}`);
       try {
         atomicWriteFileSync(filename, content);
         results.push({ id: document.id, file: filename });
