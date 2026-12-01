@@ -3,11 +3,12 @@ import chalk from "chalk";
 import { z } from "zod";
 import { generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
-import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
+import type { Workflow, WorkflowStep } from "@jeffreysprompts/core/prompts/workflows";
+import { compileCliWorkflow, WorkflowPreparationError, type WorkflowCompilationOptions } from "../lib/workflow-inputs";
 import { loadRegistry, type LoadedRegistry } from "../lib/registry-loader";
 import { shouldOutputJson, writeJsonStdout, writeStdout } from "../lib/utils";
 
-interface WorkflowOptions {
+interface WorkflowOptions extends WorkflowCompilationOptions {
   json?: boolean;
 }
 
@@ -70,15 +71,16 @@ export function validateWorkflow(candidate: Workflow, promptsMap: ReadonlyMap<st
   return parsed.data;
 }
 
-async function fail(error: WorkflowResolutionError, options: WorkflowOptions): Promise<never> {
+async function fail(error: WorkflowResolutionError | WorkflowPreparationError, options: WorkflowOptions): Promise<never> {
   if (shouldOutputJson(options)) {
     await writeJsonStdout({
-      error: true, code: error.code, message: error.message, missing: error.missing,
+      error: true, code: error.code, message: error.message,
+      ...(error instanceof WorkflowPreparationError ? { issues: error.issues } : { missing: error.missing }),
     });
   } else {
     console.error(chalk.red(error.message));
   }
-  process.exit(1);
+  process.exit(error instanceof WorkflowPreparationError ? error.exitCode : 1);
 }
 
 export async function workflowsCommand(options: WorkflowOptions): Promise<void> {
@@ -123,15 +125,28 @@ export async function workflowShowCommand(id: string, options: WorkflowOptions):
     throw error;
   }
   const { workflow, promptsMap } = resolved;
+  let compiled: Awaited<ReturnType<typeof compileCliWorkflow>> | undefined;
+  if (options.inputs !== undefined || options.fill) {
+    try {
+      compiled = await compileCliWorkflow(workflow, promptsMap, options);
+    } catch (error) {
+      if (error instanceof WorkflowPreparationError) return fail(error, options);
+      throw error;
+    }
+  }
+  const compiledSteps = compiled ? new Map(compiled.steps.map((step) => [step.id, step.prompt])) : undefined;
+  const resolveStep = (promptId: string, step: WorkflowStep) =>
+    compiledSteps ? compiledSteps.get(step.id) : promptsMap.get(promptId);
 
   if (shouldOutputJson(options)) {
     await writeJsonStdout({
       ...workflow,
-      steps: workflow.steps.map((step) => ({ ...step, prompt: promptsMap.get(step.promptId)! })),
+      ...(compiled ? { compiled: true } : {}),
+      steps: compiled?.steps ?? workflow.steps.map((step) => ({ ...step, prompt: promptsMap.get(step.promptId)! })),
     }, true);
     return;
   }
 
-  await writeStdout(generateWorkflowMarkdown(workflow, (promptId) => promptsMap.get(promptId)));
+  await writeStdout(generateWorkflowMarkdown(workflow, resolveStep));
   console.log(chalk.dim(`\nExport this chain: jfp export --workflow ${workflow.id}`));
 }

@@ -29,6 +29,61 @@ describe("workflow CLI", () => {
     return { code, stdout, stderr };
   }
 
+
+  async function runInteractive(answers: Record<string, string | { cancel: true }>, options: { inputs?: string } = {}) {
+    const runner = `
+import { mock } from "bun:test";
+const scenario = JSON.parse(process.env.JFP_WORKFLOW_SCENARIO);
+const questions = [];
+function answer(options) {
+  questions.push({ message: options.message, choices: options.choices, default: options.default });
+  const label = options.message.replace(/ \(file path\):$|:$/g, "");
+  const answer = scenario.answers[label];
+  if (answer?.cancel) {
+    const error = new Error("User force closed the prompt");
+    error.name = "ExitPromptError";
+    throw error;
+  }
+  return answer ?? options.default ?? "";
+}
+mock.module("@inquirer/prompts", () => ({ input: answer, select: answer, editor: answer }));
+Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+process.chdir(process.env.JFP_WORKFLOW_DIRECTORY);
+const originalWrite = process.stdout.write.bind(process.stdout);
+const chunks = [];
+process.stdout.write = (chunk, encodingOrCallback, callback) => {
+  chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString());
+  const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+  done?.(null);
+  return true;
+};
+const exitSignal = new Error("exit");
+let code = 0;
+process.exit = (value) => { code = value; throw exitSignal; };
+const { workflowShowCommand } = await import(process.env.JFP_WORKFLOW_COMMAND);
+try {
+  await workflowShowCommand("release-review", { fill: true, json: true, ...scenario.options });
+} catch (error) {
+  if (error !== exitSignal) throw error;
+}
+originalWrite(JSON.stringify({ code, payload: JSON.parse(chunks.join("")), questions }));
+`;
+    const child = Bun.spawn([process.execPath, "-e", runner], {
+      cwd: new URL("../..", import.meta.url).pathname,
+      env: {
+        ...env, JFP_WORKFLOW_DIRECTORY: testDir,
+        JFP_WORKFLOW_COMMAND: new URL("../../src/commands/workflows.ts", import.meta.url).pathname,
+        JFP_WORKFLOW_SCENARIO: JSON.stringify({ answers, options }),
+      },
+      stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    });
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+    ]);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    return JSON.parse(stdout);
+  }
+
   beforeEach(() => {
     testDir = mkdtempSync(join(tmpdir(), "jfp-workflows-"));
     configDir = join(testDir, "config", "jfp");
@@ -218,6 +273,141 @@ describe("workflow CLI", () => {
     prompts = [];
     writeRegistry([]);
     expect(JSON.parse((await run("workflows")).stdout)).toEqual([]);
+  });
+
+
+  it("compiles repeated prompt steps with shared inputs, per-step overrides and context", async () => {
+    workflow.steps = [
+      { id: "first", promptId: "custom-review", note: "Review before changes" },
+      { id: "again", promptId: "custom-review", note: "Review after changes" },
+    ];
+    prompts[1].content = "Review {{TARGET}} using {{STYLE}}. {{FILE}}\n{{EXTRA}}";
+    prompts[1].variables = [
+      { name: "TARGET", label: "Target", type: "text", required: true },
+      { name: "STYLE", label: "Style", type: "select", options: ["brief", "full"], default: "brief" },
+      { name: "FILE", label: "File", type: "file", default: "source.txt" },
+    ];
+    writeRegistry();
+    writeFileSync(join(testDir, "source.txt"), "Source file contents.");
+    const inputs = join(testDir, "inputs.json");
+    writeFileSync(inputs, JSON.stringify({
+      variables: { TARGET: "Atlas", EXTRA: "Shared details" },
+      steps: { again: { variables: { TARGET: "Saturn", STYLE: "full", EXTRA: "$&=00042\nsecond line" }, context: "Earlier review findings." } },
+    }));
+    const result = await run("workflow", workflow.id, "--inputs", inputs, "--json");
+    expect(result.code).toBe(0);
+    const output = JSON.parse(result.stdout);
+    expect(output.steps.map((step: { id: string }) => step.id)).toEqual(["first", "again"]);
+    expect(output.steps[0].prompt.content).toBe("Review Atlas using brief. Source file contents.\nShared details");
+    expect(output.steps[1].prompt.content).toContain("Review Saturn using full. Source file contents.\n$&=00042\nsecond line");
+    expect(output.steps[1].prompt.content).toContain("Earlier review findings.");
+    expect(output.steps[1].note).toBe("Review after changes");
+
+    const exported = await run("export", "--workflow", workflow.id, "--inputs", inputs, "--stdout");
+    expect(exported.code).toBe(0);
+    const documents = exported.stdout.split("### Step ");
+    expect(documents[1]).toContain("Review Atlas using brief.");
+    expect(documents[1]).not.toContain("Review Saturn");
+    expect(documents[2]).toContain("Review Saturn using full.");
+    expect(documents[2]).toContain("Earlier review findings.");
+    expect(exported.stdout).not.toContain("{{TARGET}}");
+  });
+
+  it("reports failed step compilation before creating or overwriting exports", async () => {
+    const outputDir = join(testDir, "compiled-export");
+    const inputs = join(testDir, "inputs.json");
+    writeFileSync(inputs, JSON.stringify({ variables: { TARGET: " " } }));
+    const shown = await run("workflow", workflow.id, "--inputs", inputs, "--json");
+    expect(shown.code).toBe(1);
+    expect(JSON.parse(shown.stdout)).toMatchObject({
+      code: "workflow_compilation_failed",
+      issues: expect.arrayContaining([expect.objectContaining({ stepId: "review", missing: ["TARGET"] })]),
+    });
+    const exported = await run("export", "--workflow", workflow.id, "--inputs", inputs, "--output-dir", outputDir);
+    expect(exported.code).toBe(1);
+    expect(existsSync(outputDir)).toBe(false);
+
+    mkdirSync(outputDir);
+    const filename = join(outputDir, workflow.id + ".md");
+    writeFileSync(filename, "Previous successful compiled export");
+    const again = await run("export", "--workflow", workflow.id, "--inputs", inputs, "--output-dir", outputDir);
+    expect(again.code).toBe(1);
+    expect(readFileSync(filename, "utf8")).toBe("Previous successful compiled export");
+  });
+
+  it("rejects malformed input files, unknown step overrides and definition-export compilation", async () => {
+    const inputs = join(testDir, "inputs.json");
+    for (const value of ["not json", JSON.stringify({ variables: { TARGET: 7 } }), JSON.stringify({ steps: { unknown: { variables: { TARGET: "Atlas" } } } })]) {
+      writeFileSync(inputs, value);
+      const result = await run("workflow", workflow.id, "--inputs", inputs, "--json");
+      expect(result.code).not.toBe(0);
+      expect(JSON.parse(result.stdout).error).toBe(true);
+    }
+    writeFileSync(inputs, JSON.stringify({ variables: { TARGET: "Atlas" } }));
+    for (const options of [["--inputs", inputs], ["--fill"]]) {
+      const result = await run("export", "--workflow", workflow.id, "--format", "json", "--stdout", "--json", ...options);
+      expect(result.code).toBe(1);
+      expect(JSON.parse(result.stdout).code).toBe("invalid_options");
+    }
+    const withoutWorkflow = await run("export", "idea-wizard", "--inputs", inputs, "--json");
+    expect(withoutWorkflow.code).toBe(1);
+    expect(JSON.parse(withoutWorkflow.stdout).code).toBe("invalid_options");
+  });
+
+  it("requires a terminal for missing workflow fields without creating output files", async () => {
+    for (const args of [
+      ["workflow", workflow.id, "--fill"],
+      ["export", "--workflow", workflow.id, "--fill"],
+    ]) {
+      const result = await run(...args);
+      expect(result.code).toBe(2);
+      expect(JSON.parse(result.stdout).code).toBe("interactive_required");
+      expect(JSON.parse(result.stdout).message).toContain("review");
+    }
+    expect(existsSync(join(testDir, workflow.id + ".md"))).toBe(false);
+  });
+
+
+  it("collects independent terminal answers for repeated steps using authored types", async () => {
+    workflow.steps = [
+      { id: "first", promptId: "custom-review", note: "Before changes" },
+      { id: "again", promptId: "custom-review", note: "After changes" },
+    ];
+    prompts[1].content = "Review {{TARGET}} using {{STYLE}}. {{FILE}}\n{{EXTRA}}";
+    prompts[1].variables = [
+      { name: "TARGET", label: "Target", type: "text", required: true },
+      { name: "STYLE", label: "Style", type: "select", options: ["brief", "full"], default: "brief" },
+      { name: "FILE", label: "File", type: "file", required: true },
+    ];
+    writeRegistry();
+    const firstFile = join(testDir, "first.txt");
+    const againFile = join(testDir, "again.txt");
+    writeFileSync(firstFile, "First context.");
+    writeFileSync(againFile, "Second context.");
+    const inputs = join(testDir, "inputs.json");
+    writeFileSync(inputs, JSON.stringify({ steps: { again: { variables: { STYLE: "invalid" } } } }));
+    const result = await runInteractive({
+      "first — Target": "Atlas", "first — File": firstFile, "first — Extra": "",
+      "again — Target": "Saturn", "again — Style": "full", "again — File": againFile,
+      "again — Extra": "$&=00042\nsecond line",
+    }, { inputs });
+    expect(result.code).toBe(0);
+    expect(result.payload.steps.map((step: { prompt: Prompt }) => step.prompt.content)).toEqual([
+      "Review Atlas using brief. First context.\n",
+      "Review Saturn using full. Second context.\n$&=00042\nsecond line",
+    ]);
+    expect(result.questions.map((question: { message: string }) => question.message)).toEqual([
+      "first — Target:", "first — File (file path):", "first — Extra:",
+      "again — Target:", "again — Style:", "again — File (file path):", "again — Extra:",
+    ]);
+    expect(result.questions[4].choices.map((choice: { value: string }) => choice.value)).toEqual(["brief", "full"]);
+  });
+
+  it("cancels terminal workflow input with a structured diagnostic and exit 130", async () => {
+    const result = await runInteractive({ "review — Target": { cancel: true } });
+    expect(result.code).toBe(130);
+    expect(result.payload).toMatchObject({ error: true, code: "cancelled" });
+    expect(result.payload.steps).toBeUndefined();
   });
 
   it("offers the bundled workflow when no usable cache or network is available", async () => {

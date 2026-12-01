@@ -127,6 +127,64 @@ describe("MCP prompt compilation over stdio", () => {
     await expect(client.readResource({ uri: "workflow://unknown" })).rejects.toThrow("Workflow not found");
   });
 
+
+  it("compiles repeated workflow prompts with independent values and literal step context", async () => {
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toContain("render_workflow");
+    const result = await client.callTool({ name: "render_workflow", arguments: {
+      id: "review-chain",
+      variables: { TARGET: "Atlas", FILE: "/literal/file-content" },
+      steps: { revisit: { variables: { TARGET: "Saturn", STYLE: "full" }, context: "Earlier findings for {{TARGET}}." } },
+    } });
+    expect(result.isError).not.toBe(true);
+    const output = result.structuredContent as { id: string; rendered: string; steps: Array<{ id: string; prompt: Prompt }> };
+    expect(output.id).toBe("review-chain");
+    expect(output.steps.map((step) => step.id)).toEqual(["review", "revisit"]);
+    expect(output.steps[0].prompt.content).toBe("Review Atlas using brief style. /literal/file-content");
+    expect(output.steps[1].prompt.content).toContain("Review Saturn using full style. /literal/file-content");
+    expect(output.steps[1].prompt.content).toContain("Earlier findings for {{TARGET}}.");
+    const sections = output.rendered.split("### Step ");
+    expect(sections[1]).toContain("Review Atlas");
+    expect(sections[1]).not.toContain("Review Saturn");
+    expect(sections[2]).toContain("Review Saturn");
+    expect(sections[2]).toContain("Revisit the first pass");
+    expect((result.content as Array<{ text: string }>)[0].text).toBe(output.rendered);
+    const raw = await client.readResource({ uri: "workflow://review-chain" });
+    expect((raw.contents[0] as { text: string }).text).toContain("Review {{TARGET}} using {{STYLE}} style. {{FILE}}");
+  });
+
+  it("reports every failed workflow step and rejects unknown overrides before returning content", async () => {
+    const missing = errorPayload(await client.callTool({ name: "render_workflow", arguments: { id: "review-chain" } }));
+    expect(missing.error).toBe("workflow_compilation_failed");
+    expect(missing.issues.map((issue: { stepId: string; missing: string[] }) => [issue.stepId, issue.missing]))
+      .toEqual([["review", ["TARGET"]], ["revisit", ["TARGET"]]]);
+    const invalid = errorPayload(await client.callTool({ name: "render_workflow", arguments: {
+      id: "review-chain", variables: { TARGET: "Atlas" }, steps: { revisit: { variables: { STYLE: "unknown" } } },
+    } }));
+    expect(invalid.issues).toEqual([expect.objectContaining({ stepId: "revisit", code: "invalid_variables" })]);
+    const unknownStep = errorPayload(await client.callTool({ name: "render_workflow", arguments: {
+      id: "review-chain", steps: { unknown: { context: "Findings" } },
+    } }));
+    expect(unknownStep.issues[0]).toMatchObject({ stepId: "unknown", code: "unknown_step" });
+    const unknown = errorPayload(await client.callTool({ name: "render_workflow", arguments: { id: "unknown" } }));
+    expect(unknown.error).toBe("not_found");
+  });
+
+  it("validates workflow input shapes and bounds literal context", async () => {
+    for (const args of [
+      { id: "review-chain", variables: { TARGET: 7 } },
+      { id: "review-chain", steps: { review: { context: false } } },
+      { id: "review-chain", steps: { review: { unsupported: true } } },
+    ]) {
+      expect(errorPayload(await client.callTool({ name: "render_workflow", arguments: args })).error)
+        .toBe("invalid_arguments");
+    }
+    const tooLarge = errorPayload(await client.callTool({ name: "render_workflow", arguments: {
+      id: "review-chain", variables: { TARGET: "Atlas" }, steps: { review: { context: "x".repeat(200 * 1024 + 1) } },
+    } }));
+    expect(tooLarge.error).toBe("workflow_compilation_failed");
+    expect(tooLarge.issues[0].code).toBe("inputs_too_large");
+  });
+
   it("returns an actionable tool error instead of an unresolved required placeholder", async () => {
     const result = await client.callTool({ name: "render_prompt", arguments: { id: "mcp-template" } });
     expect(errorPayload(result)).toMatchObject({ error: "missing_variables", missing: ["TARGET"] });
@@ -275,6 +333,34 @@ describe("live MCP catalog", () => {
     expect(rendered.isError).not.toBe(true);
     expect(rendered.structuredContent).toEqual({ id: "scratchpad", rendered: expected });
     expect((await client.readResource({ uri: "prompt://scratchpad" })).contents[0]).toMatchObject({ text: content });
+  });
+
+
+  it("preserves own workflow step and variable keys through the actual MCP tool parser", async () => {
+    const { client, writeCache, changed } = await start();
+    const template = { ...prompt, id: "prototype-template", content: "Review {{TARGET}} with {{__proto__}}." };
+    const workflow: Workflow = {
+      id: "prototype-chain", title: "Literal workflow keys", description: "Use every literal step key", whenToUse: [],
+      steps: [{ id: "__proto__", promptId: template.id, note: "Preserve the step identity" }],
+    };
+    writeCache([template], [workflow]);
+    await waitFor(() => changed.prompts === 1 && changed.resources === 1);
+    const variables = Object.fromEntries([["TARGET", "Shared"], ["__proto__", "shared-value"]]);
+    const steps = Object.fromEntries([["__proto__", {
+      variables: Object.fromEntries([["TARGET", "Specific"], ["__proto__", "$&=00042"]]),
+    }]]);
+    const result = await client.callTool({ name: "render_workflow", arguments: { id: workflow.id, variables, steps } });
+    expect(result.isError).not.toBe(true);
+    const output = result.structuredContent as { rendered: string; steps: Array<{ id: string; prompt: Prompt }> };
+    expect(output.steps[0].id).toBe("__proto__");
+    expect(output.steps[0].prompt.content).toBe("Review Specific with $&=00042.");
+    expect(output.rendered).toContain("Review Specific with $&=00042.");
+
+    const invalid = await client.callTool({ name: "render_workflow", arguments: {
+      id: workflow.id, steps: Object.fromEntries([["__proto__", { variables: { TARGET: 7 } }]]),
+    } });
+    expect(invalid.isError).toBe(true);
+    expect(JSON.parse((invalid.content as Array<{ text: string }>)[0].text).error).toBe("invalid_arguments");
   });
 
   it("updates workflow discovery and handoffs independently and withdraws incomplete chains", async () => {

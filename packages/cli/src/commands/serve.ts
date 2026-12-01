@@ -14,6 +14,7 @@
  * Tools:
  *   search_prompts - Search prompts by query, category, tags
  *   render_prompt - Render a prompt with variables and context
+ *   render_workflow - Compile ordered steps with shared and per-step inputs
  *
  * Usage:
  *   jfp serve              # Start MCP server on stdio
@@ -36,7 +37,10 @@ import { searchPrompts, buildScorerIndex } from "@jeffreysprompts/core/search";
 import { generateWorkflowMarkdown, generateBundleMarkdown } from "@jeffreysprompts/core/export/markdown";
 import { resolveBundleMembers, BundleResolutionError } from "./bundles";
 import { validateWorkflow, WorkflowResolutionError } from "./workflows";
-import { getPromptVariables, renderPrompt, validatePromptVariables } from "@jeffreysprompts/core/template";
+import {
+  compileWorkflow, getPromptVariables, parseWorkflowInputs, renderPrompt,
+  validatePromptVariables, WorkflowInputError,
+} from "@jeffreysprompts/core/template";
 import { loadRegistry, refreshRegistry, type LoadedRegistry } from "../lib/registry-loader";
 import { loadConfig } from "../lib/config";
 import { type Prompt } from "@jeffreysprompts/core/prompts";
@@ -56,6 +60,14 @@ const RenderInput = z.object({
   id: z.string().min(1),
   variables: z.record(z.string(), z.string()).optional(),
   context: z.string().optional(),
+}).strict();
+
+const RenderWorkflowInput = z.object({
+  id: z.string().min(1),
+  // The shared parser owns these maps: z.record would silently drop a valid
+  // step ID or variable named __proto__ before the workflow compiler saw it.
+  variables: z.unknown().optional(),
+  steps: z.unknown().optional(),
 }).strict();
 
 const MAX_CONTEXT_BYTES = 204800;
@@ -434,6 +446,36 @@ export async function createPromptServer(options: {
             additionalProperties: false,
           },
         },
+        {
+          name: "render_workflow",
+          description:
+            "Compile an ordered workflow with shared variables, per-step overrides and context. Step IDs distinguish repeated prompts; inspect workflow:// resources for the step IDs. Supply literal file contents for file variables.",
+          inputSchema: {
+            type: "object" as const,
+            properties: {
+              id: { type: "string", description: "Workflow ID to compile" },
+              variables: {
+                type: "object",
+                additionalProperties: { type: "string" },
+                description: "Shared variable values for every step; per-step values take precedence.",
+              },
+              steps: {
+                type: "object",
+                description: "Overrides keyed by workflow step ID. Combined inputs must be at most 256 KiB.",
+                additionalProperties: {
+                  type: "object",
+                  properties: {
+                    variables: { type: "object", additionalProperties: { type: "string" } },
+                    context: { type: "string", description: "Literal context appended to this step, at most 200 KiB." },
+                  },
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ["id"],
+            additionalProperties: false,
+          },
+        },
       ],
     };
   });
@@ -498,6 +540,46 @@ export async function createPromptServer(options: {
             ),
           },
         ],
+      };
+    }
+
+    if (name === "render_workflow") {
+      const parsed = RenderWorkflowInput.safeParse(args ?? {});
+      if (!parsed.success) {
+        return toolError("invalid_arguments", "Invalid workflow render arguments", { issues: parsed.error.issues });
+      }
+      const { id, ...rawInputs } = parsed.data;
+      let inputs: ReturnType<typeof parseWorkflowInputs>;
+      try {
+        inputs = parseWorkflowInputs(rawInputs);
+      } catch (error) {
+        if (!(error instanceof WorkflowInputError)) throw error;
+        const issues = [{ stepId: "", code: error.code, message: error.message }];
+        return error.code === "invalid_inputs"
+          ? toolError("invalid_arguments", "Invalid workflow render arguments", { issues })
+          : toolError("workflow_compilation_failed", error.message, { issues });
+      }
+      const workflow = registry.workflows.find((entry) => entry?.id === id);
+      if (!workflow) return toolError("not_found", "Workflow not found: " + id);
+      let validated;
+      try {
+        validated = validateWorkflow(workflow, promptsMap);
+      } catch (error) {
+        if (!(error instanceof WorkflowResolutionError)) throw error;
+        return toolError(error.code, error.message, { missing: error.missing });
+      }
+      const compiled = compileWorkflow(validated, (promptId) => promptsMap.get(promptId), inputs);
+      if (!compiled.ok) {
+        return toolError(
+          "workflow_compilation_failed", compiled.issues.map((issue) => issue.message).join(" "),
+          { issues: compiled.issues }
+        );
+      }
+      const steps = new Map(compiled.steps.map((step) => [step.id, step.prompt]));
+      const rendered = generateWorkflowMarkdown(validated, (_promptId, step) => steps.get(step.id));
+      return {
+        content: [{ type: "text", text: rendered }],
+        structuredContent: { id, rendered, steps: compiled.steps },
       };
     }
 

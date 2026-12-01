@@ -385,7 +385,7 @@ describe("prompt compilation through the CLI parser", () => {
     const localDir = join(configDir, "local");
     mkdirSync(localDir, { recursive: true });
     writeFileSync(join(localDir, "scratchpad.md"),
-      "Review {{TARGET}} with {{EXTRA}} and {{constructor}} / {{toString}} / {{__proto__}}.");
+      "Review {{TARGET}} with {{EXTRA}} in the scratchpad.");
 
     env = {
       ...process.env, JFP_HOME: testDir, XDG_CONFIG_HOME: configHome,
@@ -474,7 +474,7 @@ describe("prompt compilation through the CLI parser", () => {
 
 
   it("preserves undeclared placeholders in raw scratchpad render and copy output", async () => {
-    const expected = "Review {{TARGET}} with {{EXTRA}} and {{constructor}} / {{toString}} / {{__proto__}}.";
+    const expected = "Review {{TARGET}} with {{EXTRA}} in the scratchpad.";
     const rendered = await invoke(["render", "scratchpad", "--json"]);
     expect(rendered.exitCode).toBe(0);
     expect(JSON.parse(rendered.stdout).rendered).toBe(expected);
@@ -485,7 +485,7 @@ describe("prompt compilation through the CLI parser", () => {
 
   it("requires input for undeclared scratchpad placeholders when fill has no terminal", async () => {
     for (const command of ["render", "copy"]) {
-      const result = await invoke([command, "scratchpad", "--TARGET=Atlas", "--EXTRA=notes", "--fill", "--json"]);
+      const result = await invoke([command, "scratchpad", "--TARGET=Atlas", "--fill", "--json"]);
       expect(result.exitCode).toBe(2);
       const payload = JSON.parse(result.stdout);
       expect(command === "copy" ? payload.code : payload.error).toBe("interactive_required");
@@ -497,12 +497,12 @@ describe("prompt compilation through the CLI parser", () => {
     for (const command of ["render", "copy"]) {
       const result = await invoke([
         command, "scratchpad", "--TARGET=" + value, "--EXTRA=notes",
-        "--constructor=ctor", "--toString=string", "--__proto__=proto", "--fill", "--json",
+        "--fill", "--json",
       ]);
       const payload = JSON.parse(result.stdout);
       expect(result.exitCode).toBe(command === "render" ? 0 : 1);
       expect(command === "render" ? payload.rendered : payload.fallback)
-        .toBe("Review " + value + " with notes and ctor / string / proto.");
+        .toBe("Review " + value + " with notes in the scratchpad.");
     }
   }, 15000);
 

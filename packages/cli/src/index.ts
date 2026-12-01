@@ -122,6 +122,14 @@ cli
   .option("--raw", "Output raw content")
   .action(showCommand);
 
+const workflowInputExample = [
+  '  inputs.json: {"variables":{"TARGET":"my-app"},"steps":{"review":{"variables":{"FILE":"./context.txt"},"context":"Earlier findings."}}}',
+  "  Keys under steps are stable step IDs from: jfp workflow <id> --json",
+  "  Per-step variables override shared values; context is appended to that step.",
+  "  CLI file variables are paths relative to the current directory.",
+  "  MCP render_workflow accepts literal file contents.",
+].join("\n");
+
 cli
   .command("export [...ids]", "Export prompts to files")
   .option("--format <format>", "Format: md (default), or json for editable --workflow definitions")
@@ -129,8 +137,11 @@ cli
   .option("--all", "Export all prompts")
   .option("--bundle <name>", "Export a curated bundle by ID, or combine selected prompts into one named Markdown file")
   .option("--workflow <id>", "Export a complete ordered workflow with its handoff notes")
+  .option("--inputs <path>", "Compile --workflow using shared and per-step values from a JSON file")
+  .option("--fill", "Prompt for missing inputs when exporting a workflow")
   .option("--stdout", "Print to stdout")
   .option("--json", "Output JSON")
+  .example("  $ jfp export --workflow <id> --inputs inputs.json --stdout\n" + workflowInputExample)
   .action(exportCommand);
 
 const renderCli = cli
@@ -227,7 +238,10 @@ cli
 
 cli
   .command("workflow <id>", "Show an ordered workflow with full prompt content and handoff notes")
+  .option("--inputs <path>", "Compile using shared variables and per-step overrides from a JSON file")
+  .option("--fill", "Prompt interactively for missing workflow inputs")
   .option("--json", "Output JSON")
+  .example("  $ jfp workflow <id> --inputs inputs.json\n" + workflowInputExample)
   .action(workflowShowCommand);
 
 cli

@@ -14,6 +14,7 @@ import { loadRegistry } from "../lib/registry-loader";
 import { resolvePromptById } from "../lib/prompt-resolution";
 import { resolveBundleMembers, BundleResolutionError } from "./bundles";
 import { findWorkflowDefinition, resolveWorkflow, WorkflowResolutionError } from "./workflows";
+import { compileCliWorkflow, WorkflowPreparationError } from "../lib/workflow-inputs";
 
 interface ExportOptions {
   format?: string;
@@ -21,6 +22,8 @@ interface ExportOptions {
   all?: boolean;
   bundle?: string;
   workflow?: string;
+  inputs?: string;
+  fill?: boolean;
   stdout?: boolean;
   json?: boolean;
 }
@@ -54,14 +57,21 @@ export async function exportCommand(
     process.exit(1);
   }
   
-  const fail = async (code: string, message: string, extra: Record<string, unknown> = {}): Promise<never> => {
+  const fail = async (code: string, message: string, extra: Record<string, unknown> = {}, exitCode = 1): Promise<never> => {
     if (jsonOutput) await writeJsonError(code, message, extra);
     else console.error(chalk.red(message));
-    process.exit(1);
+    process.exit(exitCode);
   };
 
   const bundleName = options.bundle;
   const workflowId = options.workflow;
+  const compile = options.inputs !== undefined || options.fill === true;
+  if (compile && workflowId === undefined) {
+    return fail("invalid_options", "--inputs and --fill require --workflow.");
+  }
+  if (compile && format === "json") {
+    return fail("invalid_options", "Workflow definition JSON cannot be combined with --inputs or --fill. Use --format md for compiled output.");
+  }
   if (workflowId !== undefined && (ids.length > 0 || options.all || bundleName !== undefined)) {
     return fail("invalid_selection", "--workflow cannot be combined with prompt IDs, --all, or --bundle.");
   }
@@ -86,9 +96,19 @@ export async function exportCommand(
         workflowDocument = { id: workflowId, render: () => json };
       } else {
         const { workflow, promptsMap } = resolveWorkflow(registry, workflowId);
-        workflowDocument = { id: workflow.id, render: () => generateWorkflowMarkdown(workflow, (id) => promptsMap.get(id)) };
+        const compiled = compile ? await compileCliWorkflow(workflow, promptsMap, options) : undefined;
+        const steps = compiled ? new Map(compiled.steps.map((step) => [step.id, step.prompt])) : undefined;
+        workflowDocument = {
+          id: workflow.id,
+          render: () => generateWorkflowMarkdown(workflow, (id, step) =>
+            steps ? steps.get(step.id) : promptsMap.get(id)
+          ),
+        };
       }
     } catch (error) {
+      if (error instanceof WorkflowPreparationError) {
+        return fail(error.code, error.message, { issues: error.issues }, error.exitCode);
+      }
       if (error instanceof WorkflowResolutionError) {
         return fail(error.code, error.message, { missing: error.missing });
       }
