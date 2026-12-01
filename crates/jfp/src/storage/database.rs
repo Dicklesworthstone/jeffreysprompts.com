@@ -628,6 +628,14 @@ impl Database {
         Ok((workflows, titles))
     }
 
+    /// Read a portable definition without fetching the prompt bodies it references.
+    pub fn workflow_definition(&self, id: &str) -> Result<Option<Workflow>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let workflow = Self::read_workflows(&tx)?.into_iter().find(|item| item.id == id);
+        tx.commit()?;
+        Ok(workflow)
+    }
+
     pub fn workflow_details(&self, id: &str) -> Result<Option<(Workflow, HashMap<String, Prompt>)>> {
         let tx = self.conn.unchecked_transaction()?;
         let workflow = Self::read_workflows(&tx)?.into_iter().find(|w| w.id == id);

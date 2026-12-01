@@ -131,11 +131,11 @@ enum Commands {
         #[arg(long, value_name = "NAME")]
         bundle: Option<String>,
 
-        /// Export an ordered workflow as a single Markdown document
+        /// Export an ordered workflow as Markdown or a browser workflow JSON file
         #[arg(long, conflicts_with_all = ["ids", "all", "bundle"])]
         workflow: Option<String>,
 
-        /// Output format (md, skill)
+        /// Output format (md, skill, or json with --workflow)
         #[arg(long, short, default_value = "md")]
         format: String,
 

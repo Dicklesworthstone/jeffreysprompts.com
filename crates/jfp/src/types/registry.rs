@@ -31,6 +31,43 @@ pub struct Workflow {
     pub steps: Vec<WorkflowStep>,
 }
 
+/// Browser workflow imports check encoded file bytes separately from string lengths.
+pub const MAX_WORKFLOW_FILE_BYTES: usize = 256 * 1024;
+
+impl Workflow {
+    /// Match the workflow builder's definition schema, including JS UTF-16 lengths.
+    pub fn validate_file(&mut self) -> anyhow::Result<()> {
+        fn length(value: &str, min: usize, max: usize) -> bool {
+            (min..=max).contains(&value.encode_utf16().take(max + 1).count())
+        }
+        anyhow::ensure!(
+            self.id.len() <= 100 && self.id.split('-').all(|part| !part.is_empty()
+                && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())),
+            "Workflow ID must be a lowercase slug of at most 100 characters"
+        );
+        // ECMAScript trim includes the byte order mark and excludes NEL.
+        let title = self.title.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()));
+        anyhow::ensure!(length(title, 1, 200), "Workflow title must contain 1 to 200 characters");
+        anyhow::ensure!(length(&self.description, 0, 2000), "Workflow description exceeds 2000 characters");
+        anyhow::ensure!((1..=200).contains(&self.steps.len()), "Workflow must contain 1 to 200 steps");
+        let mut ids = std::collections::HashSet::new();
+        for step in &self.steps {
+            anyhow::ensure!(length(&step.id, 1, 100), "Step ID must contain 1 to 100 characters");
+            anyhow::ensure!(ids.insert(&step.id), "Workflow step IDs must be unique");
+            anyhow::ensure!(length(&step.prompt_id, 1, 200), "Prompt ID must contain 1 to 200 characters");
+            anyhow::ensure!(length(&step.note, 0, 4000), "Workflow step note exceeds 4000 characters");
+        }
+        anyhow::ensure!(
+            self.when_to_use.len() <= 20 && self.when_to_use.iter().all(|use_case| length(use_case, 0, 1000)),
+            "Workflow supports at most 20 use cases of up to 1000 characters"
+        );
+        if title.len() != self.title.len() {
+            self.title = title.to_owned();
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
 pub struct RegistryPayload {
     #[serde(default)]

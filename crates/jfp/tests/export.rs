@@ -332,9 +332,87 @@ fn rejected_workflow_selections_leave_the_destination_untouched() {
         vec!["--workflow", "new-feature", "--bundle", "getting-started"],
         vec!["idea-wizard", "--workflow", "new-feature"],
         vec!["--workflow", "new-feature", "--format", "skill"],
+        vec!["idea-wizard", "--format", "json"],
+        vec!["--bundle", "getting-started", "--format", "json"],
+        vec!["--all", "--format", "json"],
     ] {
         let args = [args, vec!["--output-dir", "out", "--json"]].concat();
         assert!(!export(dir.path(), &args).status.success());
         assert!(!dir.path().join("out").exists());
+    }
+}
+
+#[test]
+fn browser_json_round_trips_unresolved_and_repeated_steps_across_all_outputs() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    successful(run(root, &["list", "--json"]));
+    // A previously valid catalog can outlive a referenced prompt. Its portable
+    // definition must remain editable even when Markdown cannot be rendered.
+    let db = rusqlite::Connection::open(root.join("jfp/.cache/jfp/jfp.db")).unwrap();
+    let mut workflow = json!({
+        "id": "review-cycle", "title": "  Review cycle  ", "description": "Two passes",
+        "steps": [
+            {"id":"first","promptId":"removed-prompt","note":"Collect evidence"},
+            {"id":"second","promptId":"removed-prompt","note":"Recheck evidence"}
+        ],
+        "whenToUse": ["Before shipping"]
+    });
+    let save = |value: &Value| {
+        let count = db.execute("UPDATE registry_meta SET value=?1 WHERE key='registry_workflows'",
+            [json!([value]).to_string()]).unwrap();
+        assert_eq!(count, 1);
+    };
+    save(&workflow);
+    let args = ["--workflow", "review-cycle", "--format", "json"];
+    let invoke = |extra: &[&str]| export(root, &[args.as_slice(), extra].concat());
+    workflow["title"] = json!("Review cycle");
+    let raw = invoke(&["--stdout"]);
+    assert!(raw.status.success(), "{}", String::from_utf8_lossy(&raw.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&raw.stdout).unwrap(), workflow);
+    let envelope = successful(invoke(&["--stdout", "--json"]));
+    assert_eq!(envelope["format"], "json");
+    assert_eq!(envelope["exported"][0]["content"].as_str().unwrap().as_bytes(), raw.stdout);
+    let written = successful(invoke(&["--output-dir", "out", "--json"]));
+    assert_eq!(Path::new(written["exported"][0]["file"].as_str().unwrap()), Path::new("out/review-cycle.workflow.json"));
+    assert_eq!(fs::read(root.join("out/review-cycle.workflow.json")).unwrap(), raw.stdout);
+    assert!(!export(root, &["--workflow", "review-cycle", "--stdout"]).status.success());
+
+    // JS string constraints count pairs of UTF-16 code units. Size is measured
+    // on the actual UTF-8 JSON bytes, including JSON escaping and whitespace.
+    let mut compact_only = workflow.clone();
+    compact_only["steps"] = json!((0..180).map(|i| json!({
+        "id": i.to_string(), "promptId": "missing", "note": "a".repeat(1382)
+    })).collect::<Vec<_>>());
+    let mut remaining = 256 * 1024 - serde_json::to_vec(&compact_only).unwrap().len();
+    for step in compact_only["steps"].as_array_mut().unwrap() {
+        let note = step["note"].as_str().unwrap();
+        let extra = remaining.min(4000 - note.len());
+        step["note"] = json!(format!("{note}{}", "a".repeat(extra)));
+        remaining -= extra;
+        if remaining == 0 { break; }
+    }
+    assert_eq!(remaining, 0);
+    assert!(serde_json::to_string_pretty(&compact_only).unwrap().len() > 256 * 1024);
+    save(&compact_only);
+    let compact = invoke(&["--stdout"]);
+    assert!(compact.status.success());
+    assert_eq!(compact.stdout.len(), 256 * 1024);
+    assert_eq!(serde_json::from_slice::<Value>(&compact.stdout).unwrap(), compact_only);
+
+    let mut invalid = workflow.clone();
+    invalid["title"] = json!("😀".repeat(101));
+    let mut duplicate = workflow.clone();
+    duplicate["steps"][1]["id"] = duplicate["steps"][0]["id"].clone();
+    let mut too_large = workflow.clone();
+    too_large["steps"] = json!((0..100).map(|i| json!({
+        "id":i.to_string(),"promptId":"missing","note":"a".repeat(3000)
+    })).collect::<Vec<_>>());
+    for invalid in [invalid, duplicate, too_large] {
+        save(&invalid);
+        let output = invoke(&["--output-dir", "rejected", "--json"]);
+        assert!(!output.status.success());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap()["error"], "invalid_workflow");
+        assert!(!root.join("rejected").exists());
     }
 }

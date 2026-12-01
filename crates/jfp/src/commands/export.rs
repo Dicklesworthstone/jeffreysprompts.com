@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use crate::commands::workflows::markdown;
 use crate::storage::Database;
-use crate::types::{CatalogBundle, Prompt};
+use crate::types::{CatalogBundle, Prompt, Workflow, MAX_WORKFLOW_FILE_BYTES};
 
 #[derive(Serialize)]
 struct ExportOutput {
@@ -108,8 +108,8 @@ fn validate_export_target_path(path: &Path, canonical_dir: &Path) -> Result<(), 
 }
 
 /// Publish each complete document in one rename. Retrying never exposes a partial file.
-fn write_export(id: &str, content: &str, dir: &Path, display_dir: &Path) -> Result<String, String> {
-    let filename = build_safe_export_filename(id, "md")?;
+fn write_export(id: &str, content: &str, extension: &str, dir: &Path, display_dir: &Path) -> Result<String, String> {
+    let filename = build_safe_export_filename(id, extension)?;
     let path = dir.join(&filename);
     validate_export_target_path(&path, dir)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
@@ -159,12 +159,12 @@ pub fn run(
     stdout: bool,
     use_json: bool,
 ) -> ExitCode {
-    if format != "md" && format != "skill" {
+    if format != "md" && format != "skill" && !(format == "json" && workflow_id.is_some()) {
         return fail(
             use_json,
             serde_json::json!({
                 "error": "invalid_format", "format": format,
-                "message": format!("Invalid format '{format}'. Use 'md' or 'skill'"),
+                "message": format!("Invalid format '{format}'. Use 'md' or 'skill', or 'json' with --workflow"),
             }),
         );
     }
@@ -202,11 +202,27 @@ pub fn run(
     };
 
     if let Some(id) = workflow_id {
+        if format == "json" {
+            let workflow = match db.workflow_definition(&id) {
+                Ok(Some(workflow)) => workflow,
+                Ok(None) => return fail(use_json, serde_json::json!({
+                    "error": "not_found", "id": id, "message": format!("Workflow '{id}' not found")
+                })),
+                Err(error) => return db_error(error),
+            };
+            let content = match workflow_json(workflow) {
+                Ok(content) => content,
+                Err(error) => return fail(use_json, serde_json::json!({
+                    "error": "invalid_workflow", "id": id, "message": error.to_string()
+                })),
+            };
+            return publish(std::iter::once((id, content)), format, output_dir, stdout, use_json);
+        }
         if format != "md" {
             return fail(
                 use_json,
                 serde_json::json!({
-                    "error": "invalid_format", "message": "Workflow export requires Markdown (--format md)"
+                    "error": "invalid_format", "message": "Workflow export supports --format md or --format json"
                 }),
             );
         }
@@ -358,7 +374,8 @@ fn publish(
             }
         };
         for (id, content) in documents {
-            match write_export(&id, &content, &dir, display_dir) {
+            let extension = if format == "json" { "workflow.json" } else { "md" };
+            match write_export(&id, &content, extension, &dir, display_dir) {
                 Ok(file) => {
                     if !use_json {
                         println!("Exported: {file}");
@@ -409,6 +426,19 @@ fn publish(
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// A workflow file describes steps and handoffs independently of locally available bodies.
+fn workflow_json(mut workflow: Workflow) -> anyhow::Result<String> {
+    workflow.validate_file()?;
+    let pretty = serde_json::to_string_pretty(&workflow)?;
+    if pretty.len() <= MAX_WORKFLOW_FILE_BYTES {
+        return Ok(pretty);
+    }
+    // publish writes exactly these bytes to the file or raw stdout.
+    let document = serde_json::to_string(&workflow)?;
+    anyhow::ensure!(document.len() <= MAX_WORKFLOW_FILE_BYTES, "Workflow file exceeds 256 KiB");
+    Ok(document)
 }
 
 fn valid_bundle_name(name: &str) -> bool {
