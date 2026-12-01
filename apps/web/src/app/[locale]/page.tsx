@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { useFilterState } from "@/hooks/useFilterState";
 import { useAllRatings } from "@/hooks/useAllRatings";
+import { useFeaturedPrompts } from "@/hooks/useFeaturedPrompts";
 import { FeaturedPromptsSection, ForYouPromptsSection } from "@/components/landing";
 import { AnimatedSection } from "@/components/AnimatedSection";
 import { ReferralQueryProcessor } from "@/components/referral/ReferralQueryProcessor";
@@ -106,14 +107,8 @@ function HomeContent() {
     return searchPrompts(deferredQuery.trim(), { limit: Infinity, promptsMap, scorerIndex }).map((r) => r.prompt);
   }, [deferredQuery, promptsMap, scorerIndex]);
 
-  // The landing page displays up to six prompts before the browse grid.
-  const featuredPrompts = useMemo(() => {
-    const featured = prompts.filter((p) => p.featured);
-    if (featured.length >= 6) return featured.slice(0, 6);
-    // Fill with non-featured prompts if not enough featured
-    const nonFeatured = prompts.filter((p) => !p.featured);
-    return [...featured, ...nonFeatured].slice(0, 6);
-  }, [prompts]);
+  // Published curation takes precedence over the embedded discovery defaults.
+  const featuredPrompts = useFeaturedPrompts(prompts);
 
   const featuredPromptIds = useMemo(() => new Set(featuredPrompts.map((prompt) => prompt.id)), [featuredPrompts]);
 

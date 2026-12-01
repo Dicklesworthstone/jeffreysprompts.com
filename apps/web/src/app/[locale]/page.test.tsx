@@ -22,7 +22,12 @@ vi.mock("next/navigation", () => ({
 // presentation and separately loaded recommendation/modal panels are excluded.
 vi.mock("next/dynamic", () => ({ default: () => () => null }));
 vi.mock("@/components/Hero", () => ({ Hero: () => null }));
-vi.mock("@/components/landing", () => ({ FeaturedPromptsSection: () => null, ForYouPromptsSection: () => null }));
+vi.mock("@/components/landing", () => ({
+  FeaturedPromptsSection: ({ prompts }: { prompts: Prompt[] }) => (
+    <ul aria-label="Featured prompts">{prompts.map((prompt) => <li key={prompt.id}>{prompt.title}</li>)}</ul>
+  ),
+  ForYouPromptsSection: () => null,
+}));
 vi.mock("@/components/PromptGrid", () => ({
   PromptGrid: ({ prompts }: { prompts: Prompt[] }) => (
     <ul aria-label="Browse results">{prompts.map((prompt) => <li key={prompt.id}>{prompt.title}</li>)}</ul>
@@ -40,6 +45,46 @@ afterEach(() => {
 });
 
 describe("Home catalog refresh", () => {
+  it("uses published curation on the landing page without duplicating cards in browse or hiding search matches", async () => {
+    navigation.params = new URLSearchParams();
+    const catalog = Array.from({ length: 8 }, (_, index): Prompt => ({
+      ...prompts[0], id: "curation-" + index, title: "Curation prompt " + index,
+      featured: index === 0,
+    }));
+    vi.stubGlobal("fetch", vi.fn().mockImplementation((url: string) => {
+      if (url.startsWith("/api/featured?")) {
+        const type = new URL(url, "https://jeffreysprompts.test").searchParams.get("type");
+        const selected = type === "staff_pick" ? [catalog[6], catalog[2]] : [catalog[6], catalog[7]];
+        return Promise.resolve(Response.json({
+          success: true,
+          data: selected.map(prompt => ({ resourceType: "prompt", featureType: type, resourceId: prompt.id })),
+        }));
+      }
+      return Promise.resolve(Response.json({
+        schemaVersion: 1, version: "2.0.0", generatedAt: "2026-01-01T00:00:00.000Z",
+        prompts: catalog, meta: { promptCount: catalog.length },
+      }));
+    }));
+    const tree = () => <RegistryProvider><Home /></RegistryProvider>;
+    const { rerender } = render(tree());
+    await waitFor(() => expect(Array.from(
+      screen.getByRole("list", { name: "Featured prompts" }).children,
+      item => item.textContent,
+    )).toEqual([catalog[6].title, catalog[2].title, catalog[7].title]));
+    const browse = screen.getByRole("list", { name: "Browse results" });
+    expect(browse.children).toHaveLength(5);
+    expect(browse).not.toHaveTextContent(catalog[6].title);
+    expect(browse).not.toHaveTextContent(catalog[2].title);
+    expect(browse).not.toHaveTextContent(catalog[7].title);
+    expect(browse).toHaveTextContent(catalog[0].title);
+
+    navigation.params = new URLSearchParams("q=curation");
+    rerender(tree());
+    await waitFor(() => expect(screen.getByRole("list", { name: "Browse results" }).children).toHaveLength(8));
+    expect(screen.queryByRole("list", { name: "Featured prompts" })).not.toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Browse results" })).toHaveTextContent(catalog[6].title);
+  });
+
   it("updates an existing browse query and tag filters when the shared catalog arrives", async () => {
     let resolve!: (response: Response) => void;
     const pending = new Promise<Response>((done) => { resolve = done; });
