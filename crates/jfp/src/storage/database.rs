@@ -24,6 +24,18 @@ pub struct RegistryState {
     pub etag: Option<String>,
 }
 
+#[derive(serde::Serialize)]
+pub struct CatalogItem {
+    pub id: String,
+    pub title: String,
+}
+
+pub struct PromptImpact {
+    pub prompt: CatalogItem,
+    pub bundles: Vec<CatalogItem>,
+    pub workflows: Vec<CatalogItem>,
+}
+
 /// Database wrapper with connection management
 pub struct Database {
     conn: Connection,
@@ -449,6 +461,24 @@ impl Database {
         let prompts = self.list_prompts()?;
         tx.commit()?;
         Ok((prompts, bundles))
+    }
+
+    /// Read the prompt identity and downstream references from the same revision.
+    pub fn prompt_impact(&self, id: &str) -> Result<Option<PromptImpact>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let prompt = tx.query_row(
+            "SELECT id, title FROM prompts WHERE id = ?", [id],
+            |row| Ok(CatalogItem { id: row.get(0)?, title: row.get(1)? }),
+        ).optional()?;
+        let Some(prompt) = prompt else { return Ok(None) };
+        let bundles = self.catalog_bundle_definitions()?.into_iter()
+            .filter(|bundle| bundle.prompt_ids.iter().any(|member| member == id))
+            .map(|b| CatalogItem { id: b.id, title: b.title }).collect();
+        let workflows = Self::read_workflows(&tx)?.into_iter()
+            .filter(|workflow| workflow.steps.iter().any(|step| step.prompt_id == id))
+            .map(|w| CatalogItem { id: w.id, title: w.title }).collect();
+        tx.commit()?;
+        Ok(Some(PromptImpact { prompt, bundles, workflows }))
     }
 
     fn catalog_bundle_definitions(&self) -> Result<Vec<CatalogBundle>> {

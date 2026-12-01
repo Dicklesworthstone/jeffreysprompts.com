@@ -194,6 +194,9 @@ enum Commands {
     /// Read an ordered workflow with its handoff notes and complete prompts
     Workflow { id: String },
 
+    /// Show bundles and workflows that depend on a prompt
+    Impact { id: String },
+
     /// List available bundles
     Bundles,
 
@@ -477,6 +480,7 @@ fn main() -> ExitCode {
         }
         Commands::Workflows => commands::workflows::list(use_json),
         Commands::Workflow { id } => commands::workflows::show(&id, use_json),
+        Commands::Impact { id } => commands::impact::run(&id, use_json),
         Commands::Bundles => {
             commands::bundles::list_bundles(use_json)
         }

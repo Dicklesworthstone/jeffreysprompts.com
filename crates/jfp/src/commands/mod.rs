@@ -8,6 +8,7 @@ pub mod config;
 pub mod copy;
 pub mod doctor;
 pub mod export;
+pub mod impact;
 pub mod interactive;
 pub mod list;
 pub mod open;
