@@ -10,6 +10,7 @@ import boxen from "boxen";
 import {
   loadCredentials,
   clearCredentials,
+  isExpired,
   getAccessToken,
 } from "../lib/credentials";
 import { apiClient } from "../lib/api-client";
@@ -67,9 +68,22 @@ export async function whoamiCommand(options: AuthCommandOptions = {}): Promise<v
   }
 
   const token = await getAccessToken();
-  const creds = (await loadCredentials()) ?? storedCreds;
+  const creds = await loadCredentials();
+  if (!creds || (token && token !== creds.access_token)) {
+    const message = "The session changed while checking your identity. Run 'jfp whoami' again.";
+    if (shouldOutputJson(options)) writeJsonError("session_changed", message, { authenticated: false });
+    else console.log(chalk.yellow(message));
+    process.exit(1);
+  }
 
-  if (!token) {
+  if (!token && !isExpired(creds)) {
+    const message = "Could not validate the current session. Run 'jfp logout' and 'jfp login' to sign in again.";
+    if (shouldOutputJson(options)) writeJsonError("session_unavailable", message, { authenticated: false, expired: false });
+    else console.log(chalk.yellow(message));
+    process.exit(1);
+  }
+
+  if (!token || isExpired(creds)) {
     const expiresAt = new Date(creds.expires_at);
     if (shouldOutputJson(options)) {
       writeJsonError("session_expired", "Session expired. Please run 'jfp login' again.", {

@@ -76,31 +76,17 @@ export async function loadCredentials(env = process.env): Promise<Credentials | 
   }
 }
 
-/**
- * Check if credentials are expired
- * Uses 5-minute buffer for clock skew
- */
+/** Actual expiry. Keep the proactive refresh margin out of identity reporting. */
 export function isExpired(creds: Credentials): boolean {
   if (!creds.expires_at) return false;
-
-  const expiresAt = new Date(creds.expires_at);
-  const expiresMs = expiresAt.getTime();
-  if (!Number.isFinite(expiresMs)) {
-    return true;
-  }
-  const now = new Date();
-
-  // Consider expired 5 minutes before actual expiry (buffer for clock skew)
-  const bufferMs = 5 * 60 * 1000;
-  return now.getTime() > expiresMs - bufferMs;
+  return !hasFutureExpiry(creds);
 }
 
-/**
- * Check if credentials need refresh (alias for isExpired)
- * Returns true if token is expired or about to expire within 5 minutes
- */
+/** Try to rotate the access token in the five minutes preceding expiry. */
 export function needsRefresh(creds: Credentials): boolean {
-  return isExpired(creds);
+  if (!creds.expires_at) return false;
+  const expiry = Date.parse(creds.expires_at);
+  return !Number.isFinite(expiry) || Date.now() >= expiry - 5 * 60_000;
 }
 
 // Credential mutations in this process share a queue per file. A refresh's
@@ -197,11 +183,11 @@ function createTimedSignal(timeoutMs: number, upstream?: AbortSignal): {
   };
 }
 
-/**
- * Attempt to refresh the access token using the refresh token
- * Returns new credentials on success, null on failure
- */
-async function refreshAccessToken(refreshToken: string, env = process.env): Promise<Credentials | null> {
+// Keep a temporary outage distinct from a rejected token or invalid response.
+const refreshUnavailable = Symbol("refresh unavailable");
+type TokenRefresh = string | null | typeof refreshUnavailable;
+
+async function refreshAccessToken(refreshToken: string, env = process.env): Promise<Credentials | null | typeof refreshUnavailable> {
   debugLog("Refreshing access token...", env);
   const apiBase =
     env.JFP_PREMIUM_API_URL ??
@@ -222,7 +208,7 @@ async function refreshAccessToken(refreshToken: string, env = process.env): Prom
 
     if (!response.ok) {
       debugLog(`Refresh failed: ${response.status} ${response.statusText}`, env);
-      return null;
+      return response.status === 408 || response.status === 429 || response.status >= 500 ? refreshUnavailable : null;
     }
 
     const data = await response.json();
@@ -248,9 +234,8 @@ async function refreshAccessToken(refreshToken: string, env = process.env): Prom
       user_id: result.data.user_id,
     };
   } catch (err) {
-    // Network error - return null to fail gracefully
     debugLog(`Refresh error: ${err instanceof Error ? err.message : String(err)}`, env);
-    return null;
+    return err instanceof SyntaxError ? null : refreshUnavailable;
   } finally {
     cleanup();
   }
@@ -261,10 +246,10 @@ async function refreshAccessToken(refreshToken: string, env = process.env): Prom
 const pendingRefreshes = new Map<string, {
   accessToken: string;
   refreshToken: string;
-  promise: Promise<string | null>;
+  promise: Promise<TokenRefresh>;
 }>();
 
-function waitForRefresh(promise: Promise<string | null>, signal?: AbortSignal): Promise<string | null> {
+function waitForRefresh(promise: Promise<TokenRefresh>, signal?: AbortSignal): Promise<TokenRefresh> {
   if (!signal) return promise;
   if (signal.aborted) return Promise.resolve(null);
   return new Promise((resolve, reject) => {
@@ -292,7 +277,7 @@ async function refreshStoredCredentials(
   creds: Credentials,
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal
-): Promise<string | null> {
+): Promise<TokenRefresh> {
   const refreshToken = creds.refresh_token;
   if (!refreshToken || signal?.aborted) return null;
   // Keep the destination and API stable even if the caller changes its env
@@ -305,9 +290,10 @@ async function refreshStoredCredentials(
     return waitForRefresh(pending.promise, signal);
   }
 
-  const promise = (async () => {
+  const promise = (async (): Promise<TokenRefresh> => {
     // One cancelled caller must not cancel another caller's rotating-token refresh.
     const refreshed = await refreshAccessToken(refreshToken, refreshEnv);
+    if (refreshed === refreshUnavailable) return refreshUnavailable;
     if (!refreshed || refreshed.user_id !== creds.user_id || !hasFutureExpiry(refreshed)) {
       return null;
     }
@@ -349,7 +335,8 @@ export async function refreshRejectedAccessToken(
     // Without the original account identity, never switch to different credentials.
     return expectedUserId && hasFutureExpiry(creds) ? creds.access_token : null;
   }
-  return refreshStoredCredentials(creds, env, signal);
+  const refreshed = await refreshStoredCredentials(creds, env, signal);
+  return typeof refreshed === "string" ? refreshed : null;
 }
 
 /**
@@ -371,20 +358,20 @@ export async function getAccessToken(env = process.env, signal?: AbortSignal): P
     return null;
   }
 
-  // Return current token if not expired
-  if (!isExpired(creds)) {
-    return creds.access_token;
+  if (!creds.refresh_token || !needsRefresh(creds)) {
+    return hasFutureExpiry(creds) ? creds.access_token : null;
   }
 
-  // Token expired - try to refresh
-  if (creds.refresh_token) {
-    const token = await refreshStoredCredentials(creds, env, signal);
-    if (token) return token;
-  }
+  const refreshed = await refreshStoredCredentials(creds, env, signal);
+  if (refreshed !== refreshUnavailable) return refreshed;
+  if (signal?.aborted || !hasFutureExpiry(creds)) return null;
 
-  // No refresh token or refresh failed
-  debugLog("Session expired. Please run 'jfp login' to sign in again.", env);
-  return null;
+  // A temporary outage during proactive rotation leaves the old access token
+  // usable until expiry. Recheck the session after waiting for the network.
+  const current = await loadCredentials(env);
+  if (!current || current.user_id !== creds.user_id || current.access_token !== creds.access_token
+    || current.refresh_token !== creds.refresh_token || !hasFutureExpiry(current)) return null;
+  return current.access_token;
 }
 
 /**

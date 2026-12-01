@@ -126,7 +126,7 @@ async function getAuthStatus(): Promise<AuthStatus> {
   }
 
   // Trigger refresh if needed (updates credentials file on success)
-  await getAccessToken();
+  const token = await getAccessToken();
   const creds = await loadCredentials();
   if (!creds) {
     return {
@@ -142,7 +142,7 @@ async function getAuthStatus(): Promise<AuthStatus> {
     : undefined;
 
   return {
-    authenticated: !expired,
+    authenticated: !expired && token === creds.access_token,
     source: "credentials_file",
     email: creds.email,
     tier: creds.tier,
@@ -256,7 +256,7 @@ export async function statusCommand(options: StatusOptions) {
 
   content += "\n" + chalk.green("Auth:") + "\n";
   if (!authStatus.authenticated) {
-    const reason = authStatus.expired ? "Session expired" : "Not logged in";
+    const reason = authStatus.expired ? "Session expired" : authStatus.source === "credentials_file" ? "Session unavailable" : "Not logged in";
     content += `  Status: ${chalk.yellow(reason)}\n`;
   } else {
     content += `  Status: ${chalk.green("Authenticated")}\n`;

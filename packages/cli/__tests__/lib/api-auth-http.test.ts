@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ApiClient } from "../../src/lib/api-client";
 import {
   clearCredentials,
+  getAccessToken,
   getCredentialsPath,
   getCurrentUser,
   loadCredentials,
@@ -56,6 +57,49 @@ async function fixture(handler: (request: Request) => Response | Promise<Respons
 }
 
 describe("API authentication over HTTP", () => {
+  it("uses a still-valid token without a refresh token in API calls and CLI identity reporting", async () => {
+    const { client, env, credentials } = await fixture((request) => {
+      return json({ authorization: request.headers.get("authorization") });
+    });
+    await saveCredentials({
+      ...credentials, expires_at: new Date(Date.now() + 120_000).toISOString(), refresh_token: undefined,
+    }, env);
+    expect((await client.get("/cli/me")).data).toEqual({ authorization: "Bearer old-access" });
+    for (const command of ["status", "whoami"]) {
+      const child = Bun.spawn([process.execPath, new URL("../../../../jfp.ts", import.meta.url).pathname, command, "--json"], {
+        env: { ...env, HOME: env.JFP_HOME }, stdout: "pipe", stderr: "pipe",
+      });
+      const output = await new Response(child.stdout).json();
+      expect(await child.exited).toBe(0);
+      expect(command === "status" ? output.auth : output).toMatchObject({
+        authenticated: true, expired: false, email: credentials.email,
+      });
+    }
+  });
+
+  it("uses the original token during an early-refresh outage only while the same session is valid", async () => {
+    let refreshStatus = 503;
+    const { env, credentials } = await fixture(() => json({ error: "Cannot refresh" }, refreshStatus));
+    const expiring = { ...credentials, expires_at: new Date(Date.now() + 120_000).toISOString() };
+    await saveCredentials(expiring, env);
+    expect(await getAccessToken(env)).toBe("old-access");
+    refreshStatus = 401;
+    expect(await getAccessToken(env)).toBeNull();
+    refreshStatus = 503;
+    await saveCredentials({ ...expiring, expires_at: new Date(Date.now() - 1).toISOString() }, env);
+    expect(await getAccessToken(env)).toBeNull();
+  });
+
+  it("never restores a token after logout during a failed proactive refresh", async () => {
+    const { env, credentials } = await fixture(async () => {
+      await clearCredentials(env);
+      return json({ error: "Unavailable" }, 503);
+    });
+    await saveCredentials({ ...credentials, expires_at: new Date(Date.now() + 120_000).toISOString() }, env);
+    expect(await getAccessToken(env)).toBeNull();
+    expect(await loadCredentials(env)).toBeNull();
+  });
+
   it("refreshes a rejected unexpired token once and preserves request body and headers", async () => {
     const requests: { path: string; auth: string | null; body: string; custom: string | null }[] = [];
     const { client, env, credentials } = await fixture(async (request) => {

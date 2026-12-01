@@ -441,12 +441,12 @@ describe("isExpired", () => {
     expect(credentials.isExpired(creds)).toBe(true);
   });
 
-  it("returns true for token expiring within 5 minute buffer", () => {
+  it("keeps a token valid while it is due for proactive refresh", () => {
     const nearFuture = new Date(Date.now() + 2 * 60 * 1000); // 2 minutes from now
     const creds = { ...validCredentials, expires_at: nearFuture.toISOString() };
 
-    // Within 5-minute buffer, so should be considered expired
-    expect(credentials.isExpired(creds)).toBe(true);
+    expect(credentials.needsRefresh(creds)).toBe(true);
+    expect(credentials.isExpired(creds)).toBe(false);
   });
 
   it("returns false when expires_at is not set", () => {
@@ -464,7 +464,7 @@ describe("isExpired", () => {
 });
 
 describe("needsRefresh", () => {
-  it("returns same result as isExpired (alias)", () => {
+  it("refreshes expired tokens and leaves long-lived valid tokens alone", () => {
     const expiredCreds = {
       ...validCredentials,
       expires_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
