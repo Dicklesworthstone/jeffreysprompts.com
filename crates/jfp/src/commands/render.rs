@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::storage::Database;
-use crate::types::{Prompt, VariableType};
+use crate::types::{Prompt, PromptVariable, VariableType};
 
 pub const DEFAULT_MAX_CONTEXT: usize = 204_800;
 const MAX_CONTEXT: usize = 10_000_000;
@@ -38,6 +38,10 @@ impl RenderError {
 
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    pub fn missing(&self) -> &[String] {
+        &self.missing
     }
 
     pub fn report(&self, use_json: bool) -> ExitCode {
@@ -175,27 +179,7 @@ pub fn compile_prompt(
     supplied: &[String],
     fill: bool,
 ) -> Result<CompiledPrompt, RenderError> {
-    let mut values = BTreeMap::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        values.insert("CWD".to_string(), cwd.display().to_string());
-        if let Some(name) = cwd.file_name() {
-            values.insert(
-                "PROJECT_NAME".to_string(),
-                name.to_string_lossy().into_owned(),
-            );
-        }
-        if let Ok(output) = Command::new("git")
-            .args(["branch", "--show-current"])
-            .output()
-        {
-            if output.status.success() {
-                let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if !branch.is_empty() {
-                    values.insert("GIT_BRANCH".to_string(), branch);
-                }
-            }
-        }
-    }
+    let mut values = dynamic_defaults();
     for variable in &prompt.variables {
         if let Some(default) = &variable.default {
             values.insert(variable.name.clone(), default.clone());
@@ -261,7 +245,34 @@ pub fn compile_prompt(
             );
         }
     }
-    resolve_values(prompt, values)
+    compile_cli_values(prompt, values)
+}
+
+/// Compute environment defaults once when preparing a multi-step workflow.
+/// MCP callers use compile_text instead and never inspect the host environment.
+pub fn dynamic_defaults() -> BTreeMap<String, String> {
+    let mut values = BTreeMap::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        values.insert("CWD".to_string(), cwd.display().to_string());
+        if let Some(name) = cwd.file_name() {
+            values.insert(
+                "PROJECT_NAME".to_string(),
+                name.to_string_lossy().into_owned(),
+            );
+        }
+        if let Ok(output) = Command::new("git")
+            .args(["branch", "--show-current"])
+            .output()
+        {
+            if output.status.success() {
+                let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !branch.is_empty() {
+                    values.insert("GIT_BRANCH".to_string(), branch);
+                }
+            }
+        }
+    }
+    values
 }
 
 /// Compile strings supplied by an MCP client. File/path values and authored
@@ -282,7 +293,9 @@ pub fn compile_text(
     validate_and_render(prompt, values)
 }
 
-fn resolve_values(
+/// Compile values whose precedence has already been resolved by a CLI client.
+/// File variables are read once, after explicit empty values clear defaults.
+pub fn compile_cli_values(
     prompt: &Prompt,
     mut values: BTreeMap<String, String>,
 ) -> Result<CompiledPrompt, RenderError> {
@@ -364,6 +377,30 @@ fn placeholder_names(content: &str) -> Vec<String> {
         }
     });
     names
+}
+
+/// Preserve authored definitions and discover optional inputs in plain Markdown.
+pub fn prompt_variables(prompt: &Prompt) -> Vec<PromptVariable> {
+    let mut variables = Vec::new();
+    for variable in &prompt.variables {
+        if !variables.iter().any(|existing: &PromptVariable| existing.name == variable.name) {
+            variables.push(variable.clone());
+        }
+    }
+    for name in placeholder_names(&prompt.content) {
+        if !variables.iter().any(|variable| variable.name == name) {
+            variables.push(PromptVariable {
+                label: Some(name.replace('_', " ")),
+                name,
+                var_type: VariableType::Text,
+                required: false,
+                description: None,
+                default: None,
+                options: Vec::new(),
+            });
+        }
+    }
+    variables
 }
 
 fn visit_placeholders(content: &str, mut visit: impl FnMut(&str, std::ops::Range<usize>)) {

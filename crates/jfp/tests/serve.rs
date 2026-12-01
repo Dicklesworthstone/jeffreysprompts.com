@@ -218,7 +218,7 @@ fn discovers_one_catalog_through_tools_prompts_and_resources() {
             .iter()
             .map(|item| item["name"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["search_prompts", "render_prompt"]
+        ["search_prompts", "render_prompt", "render_workflow"]
     );
     let prompts = session.result("prompts/list", json!({}));
     let template = prompts["prompts"]
@@ -805,5 +805,113 @@ fn prompt_only_restores_do_not_advertise_embedded_bundle_resources() {
     assert!(resources["resources"].as_array().unwrap().iter()
         .all(|resource| resource["uri"].as_str().unwrap().starts_with("prompt://")));
     assert_eq!(session.request("resources/read", json!({"uri":"bundle://getting-started"}))["error"]["code"], -32002);
+    session.close();
+}
+
+fn write_compile_workflow(root: &Path) -> Value {
+    let local = root.join("home/.config/jfp/local");
+    fs::create_dir_all(&local).unwrap();
+    let workflow = json!({
+        "id":"two-reviews", "title":"Two reviews", "description":"Prepare then verify",
+        "whenToUse":["Before release"],
+        "steps":[
+            {"id":"draft", "promptId":"template", "note":"Prepare a draft"},
+            {"id":"verify", "promptId":"template", "note":"Verify the draft"}
+        ]
+    });
+    fs::write(local.join("compile.workflow.json"), workflow.to_string()).unwrap();
+    workflow
+}
+
+#[test]
+fn workflow_tool_compiles_distinct_steps_with_literal_files_and_observes_catalog_changes() {
+    let root = fixture();
+    let mut workflow = write_compile_workflow(root.path());
+    let mut session = Session::start(root.path());
+    let resource = session.result("resources/read", json!({"uri":"workflow://two-reviews"}));
+    let raw = resource["contents"][0]["text"].as_str().unwrap();
+    assert!(raw.contains("**Step ID:** `draft`"));
+    assert!(raw.contains("**Step ID:** `verify`"));
+    assert!(raw.contains("Review {{NAME}}"));
+
+    let arguments = json!({
+        "id":"two-reviews", "variables":{"NAME":"Shared", "STYLE":"full"},
+        "steps":{
+            "draft":{"variables":{"NAME":"{{STYLE}}", "STYLE":""}, "context":"Earlier {{NAME}} findings."},
+            "verify":{"variables":{"NAME":"Confirmed", "FILE":"Supplied {{NAME}} file contents"}}
+        }
+    });
+    let result = session.tool("render_workflow", arguments.clone());
+    assert_ne!(result["isError"], true, "{result}");
+    let output = &result["structuredContent"];
+    assert_eq!(output["id"], "two-reviews");
+    assert_eq!(output["steps"][0]["id"], "draft");
+    assert_eq!(output["steps"][1]["id"], "verify");
+    assert_eq!(output["steps"][0]["prompt"]["content"],
+        "Review {{STYLE}} in  style.\nprivate.txt\nsome/path\n{{CWD}}\n{{GIT_BRANCH}}\n\n---\n\n**Context:**\nEarlier {{NAME}} findings.");
+    assert_eq!(output["steps"][1]["prompt"]["content"],
+        "Review Confirmed in full style.\nSupplied {{NAME}} file contents\nsome/path\n{{CWD}}\n{{GIT_BRANCH}}");
+    assert_eq!(result["content"][0]["text"], output["rendered"]);
+    assert!(!output["rendered"].as_str().unwrap().contains("HOST_SECRET_MUST_NOT_APPEAR"));
+    assert!(output["steps"][0]["variables"].get("CWD").is_none());
+    assert!(output["steps"][0]["variables"].get("GIT_BRANCH").is_none());
+
+    workflow["steps"][0]["note"] = json!("Updated handoff");
+    let path = root.path().join("home/.config/jfp/local/compile.workflow.json");
+    fs::write(&path, workflow.to_string()).unwrap();
+    assert!(session.tool("render_workflow", arguments.clone())["structuredContent"]["rendered"]
+        .as_str().unwrap().contains("Updated handoff"));
+    import(root.path(), &[json!({"id":"template", "title":"New template", "content":"Updated {{NAME}}"})]);
+    let updated = session.tool("render_workflow", arguments.clone());
+    assert_eq!(updated["structuredContent"]["steps"][1]["prompt"]["content"], "Updated Confirmed");
+
+    workflow["steps"][1]["promptId"] = json!("withdrawn-prompt");
+    fs::write(path, workflow.to_string()).unwrap();
+    assert_eq!(error_payload(&session.tool("render_workflow", arguments))["error"], "not_found");
+    session.close();
+}
+
+#[test]
+fn workflow_tool_rejects_incomplete_invalid_or_oversized_inputs_without_partial_content() {
+    let root = fixture();
+    write_compile_workflow(root.path());
+    let mut session = Session::start(root.path());
+    let missing = error_payload(&session.tool("render_workflow", json!({"id":"two-reviews"})));
+    assert_eq!(missing["error"], "workflow_compilation_failed");
+    assert_eq!(missing["issues"].as_array().unwrap().len(), 2);
+    assert_eq!(missing["issues"][0]["stepId"], "draft");
+    assert_eq!(missing["issues"][1]["missing"], json!(["NAME"]));
+    assert!(missing.get("rendered").is_none());
+    assert!(missing.get("steps").is_none());
+    let unknown = error_payload(&session.tool("render_workflow", json!({
+        "id":"two-reviews", "variables":{"NAME":"Ready"}, "steps":{"mistyped":{}}
+    })));
+    assert_eq!(unknown["issues"][0]["code"], "unknown_step");
+    assert_eq!(unknown["issues"][0]["stepId"], "mistyped");
+
+    for arguments in [
+        json!({"id":"two-reviews", "variables":null}),
+        json!({"id":"two-reviews", "variables":{"NAME":3}}),
+        json!({"id":"two-reviews", "steps":{"draft":[]}}),
+        json!({"id":"two-reviews", "steps":{"draft":{"context":null}}}),
+        json!({"id":"two-reviews", "steps":{"draft":{"variables":[]}}}),
+        json!({"id":"two-reviews", "steps":{"draft":{"unrecognized":true}}}),
+        json!({"id":"two-reviews", "variables":{"BAD-NAME":"no"}}),
+        json!({"id":"two-reviews", "extra":true}),
+    ] {
+        assert_eq!(error_payload(&session.tool("render_workflow", arguments))["error"], "invalid_arguments");
+    }
+    for arguments in [
+        json!({"id":"two-reviews", "variables":{"NAME":"a".repeat(200 * 1024 + 1)}}),
+        json!({"id":"two-reviews", "variables":{"NAME":"a".repeat(140 * 1024), "EXTRA":"b".repeat(140 * 1024)}}),
+    ] {
+        let error = error_payload(&session.tool("render_workflow", arguments));
+        assert_eq!(error["error"], "workflow_compilation_failed");
+        assert_eq!(error["issues"][0]["code"], "inputs_too_large");
+    }
+    let invalid = error_payload(&session.tool("render_workflow", json!({"id":"two-reviews", "variables":{"NAME":"Ready", "STYLE":"unsupported"}})));
+    assert_eq!(invalid["issues"][0]["code"], "invalid_variables");
+    // A rejected call does not poison this session or alter the catalog.
+    assert_ne!(session.tool("render_workflow", json!({"id":"two-reviews", "variables":{"NAME":"Ready"}}))["isError"], true);
     session.close();
 }

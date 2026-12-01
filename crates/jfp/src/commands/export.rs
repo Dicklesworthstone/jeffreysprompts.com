@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use serde::Serialize;
 
-use crate::commands::workflows::markdown;
+use crate::commands::workflows::{compile_cli, markdown, missing_prompts};
 use crate::storage::Database;
 use crate::types::{CatalogBundle, Prompt, Workflow, MAX_WORKFLOW_FILE_BYTES};
 
@@ -153,12 +153,21 @@ pub fn run(
     ids: Vec<String>,
     all: bool,
     workflow_id: Option<String>,
+    inputs: Option<&Path>,
+    fill: bool,
     bundle_name: Option<String>,
     format: &str,
     output_dir: Option<String>,
     stdout: bool,
     use_json: bool,
 ) -> ExitCode {
+    let compile_workflow = inputs.is_some() || fill;
+    if compile_workflow && (workflow_id.is_none() || format != "md") {
+        return fail(use_json, serde_json::json!({
+            "error": true, "code": "invalid_options",
+            "message": "--inputs and --fill require --workflow with --format md. Definition JSON preserves the editable template.",
+        }));
+    }
     if format != "md" && format != "skill" && !(format == "json" && workflow_id.is_some()) {
         return fail(
             use_json,
@@ -238,7 +247,22 @@ pub fn run(
             }
             Err(error) => return db_error(error),
         };
-        let content = match markdown(&workflow, |id| prompts.get(id)) {
+        let missing = missing_prompts(&workflow, |prompt_id| prompts.contains_key(prompt_id));
+        if !missing.is_empty() {
+            return fail(use_json, serde_json::json!({
+                "error": "incomplete_workflow", "id": id, "missing": missing,
+                "message": format!("Workflow contains unavailable prompts: {}", missing.join(", ")),
+            }));
+        }
+        let document = if compile_workflow {
+            match compile_cli(&workflow, |id| prompts.get(id), inputs, fill) {
+                Ok(compiled) => compiled.markdown(&workflow),
+                Err(error) => return error.report(use_json),
+            }
+        } else {
+            markdown(&workflow, |step| prompts.get(&step.prompt_id))
+        };
+        let content = match document {
             Ok(content) => content,
             Err(error) => {
                 return fail(

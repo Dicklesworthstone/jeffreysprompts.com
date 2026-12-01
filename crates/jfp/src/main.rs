@@ -135,6 +135,14 @@ enum Commands {
         #[arg(long, conflicts_with_all = ["ids", "all", "bundle"])]
         workflow: Option<String>,
 
+        /// Compile --workflow using shared and per-step values from a JSON file
+        #[arg(long, value_name = "PATH")]
+        inputs: Option<PathBuf>,
+
+        /// Prompt for missing workflow inputs in a terminal
+        #[arg(long)]
+        fill: bool,
+
         /// Output format (md, skill, or json with --workflow)
         #[arg(long, short, default_value = "md")]
         format: String,
@@ -192,7 +200,18 @@ enum Commands {
     Workflows,
 
     /// Read an ordered workflow with its handoff notes and complete prompts
-    Workflow { id: String },
+    #[command(after_help = "Inputs example:\n  {\"variables\":{\"TARGET\":\"my-app\"},\"steps\":{\"review\":{\"variables\":{\"FILE\":\"./context.txt\"},\"context\":\"Earlier findings.\"}}}\n\nUse step IDs from jfp workflow <id> --json. Per-step values override shared\nvalues; CLI file variables are paths relative to the current directory.\nMCP render_workflow accepts literal file contents instead.")]
+    Workflow {
+        id: String,
+
+        /// Compile using shared and per-step values from a JSON file
+        #[arg(long, value_name = "PATH")]
+        inputs: Option<PathBuf>,
+
+        /// Prompt for missing inputs in a terminal
+        #[arg(long)]
+        fill: bool,
+    },
 
     /// Export prompt dependencies from the installed catalog
     Graph {
@@ -455,10 +474,10 @@ fn main() -> ExitCode {
         Commands::Copy { id, fill, variables } => {
             commands::copy::run(&id, fill, variables, use_json)
         }
-        Commands::Export { ids, all, workflow, bundle, format, output_dir, stdout } => {
+        Commands::Export { ids, all, workflow, inputs, fill, bundle, format, output_dir, stdout } => {
             // A redirected --stdout is a document stream unless JSON was explicitly requested.
             let json_output = cli.json || (use_json && !stdout);
-            commands::export::run(ids, all, workflow, bundle, &format, output_dir, stdout, json_output)
+            commands::export::run(ids, all, workflow, inputs.as_deref(), fill, bundle, &format, output_dir, stdout, json_output)
         }
         Commands::ExportJsonl { path } => {
             commands::recovery::run(
@@ -492,7 +511,7 @@ fn main() -> ExitCode {
             commands::suggest::run(&task, limit, semantic, use_json)
         }
         Commands::Workflows => commands::workflows::list(use_json),
-        Commands::Workflow { id } => commands::workflows::show(&id, use_json),
+        Commands::Workflow { id, inputs, fill } => commands::workflows::show(&id, inputs.as_deref(), fill, use_json),
         Commands::Graph { action, format, include_meta } => {
             commands::graph::run(&action, &format, include_meta, cli.json, use_json)
         }

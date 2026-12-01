@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 
 use crate::commands::export::format_bundle;
 use crate::commands::render::{DEFAULT_MAX_CONTEXT, compile_text};
-use crate::commands::workflows::markdown;
+use crate::commands::workflows::{compile_literal, markdown, parse_inputs};
 use crate::storage::{Database, db_path};
 use crate::types::{CatalogBundle, Prompt, Workflow};
 
@@ -229,6 +229,14 @@ struct RenderInput {
     context: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenderWorkflowInput {
+    id: String,
+    variables: Option<Value>,
+    steps: Option<Value>,
+}
+
 fn parse_arguments<T: DeserializeOwned>(
     arguments: Option<Map<String, Value>>,
 ) -> Result<T, CallToolResult> {
@@ -268,9 +276,33 @@ fn tool_definitions() -> Vec<Tool> {
         "required": ["id"],
         "additionalProperties": false
     });
+    let workflow = json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "minLength": 1, "description": "Workflow ID to compile" },
+            "variables": {
+                "type": "object", "additionalProperties": { "type": "string" },
+                "description": "Shared literal variable values. Per-step values take precedence. Supply file contents, never a filename to read."
+            },
+            "steps": {
+                "type": "object", "description": "Overrides keyed by Step ID from workflow:// resources. Combined inputs must be at most 256 KiB.",
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                        "variables": { "type": "object", "additionalProperties": { "type": "string" } },
+                        "context": { "type": "string", "description": "Literal context appended to this step, at most 200 KiB." }
+                    },
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    });
     [
         ("search_prompts", "Search the installed JeffreysPrompts catalog by query, category or tags.", search),
         ("render_prompt", "Render an installed prompt using supplied text and authored defaults. Does not access host files or execute commands.", render),
+        ("render_workflow", "Compile a complete ordered workflow with shared variables, per-step overrides and context. Repeated prompts keep independent inputs. No host file or environment access.", workflow),
     ].into_iter().map(|(name, description, schema)| {
         Tool::new(name, description, schema.as_object().expect("static object schema").clone())
             .with_annotations(ToolAnnotations::new().read_only(true).destructive(false).idempotent(true).open_world(false))
@@ -372,11 +404,53 @@ fn render_catalog(catalog: &Catalog, input: RenderInput) -> CallToolResult {
     result
 }
 
+fn render_workflow_catalog(catalog: &Catalog, input: RenderWorkflowInput) -> CallToolResult {
+    if input.id.trim().is_empty() {
+        return tool_error("invalid_arguments", "id must not be empty");
+    }
+    let mut raw = Map::new();
+    if let Some(variables) = input.variables {
+        raw.insert("variables".into(), variables);
+    }
+    if let Some(steps) = input.steps {
+        raw.insert("steps".into(), steps);
+    }
+    let inputs = match parse_inputs(Value::Object(raw)) {
+        Ok(inputs) => inputs,
+        Err(error) => {
+            return CallToolResult::structured_error(json!({
+                "error": if error.code == "invalid_inputs" { "invalid_arguments" } else { "workflow_compilation_failed" },
+                "message": error.message,
+                "issues": [{"stepId": "", "code": error.code, "message": error.message}],
+            }));
+        }
+    };
+    let Some(workflow) = catalog.workflows.iter().find(|workflow| workflow.id == input.id) else {
+        return tool_error("not_found", &format!("Workflow not found: {}", input.id));
+    };
+    let compiled = match compile_literal(workflow, |id| catalog.prompt(id), inputs) {
+        Ok(compiled) => compiled,
+        Err(error) => {
+            let mut payload = error.payload();
+            payload["error"] = json!(error.code);
+            return CallToolResult::structured_error(payload);
+        }
+    };
+    let rendered = match compiled.markdown(workflow) {
+        Ok(rendered) => rendered,
+        Err(error) => return tool_error("workflow_compilation_failed", &error.to_string()),
+    };
+    let output = json!({"id": input.id, "rendered": rendered, "steps": compiled.steps});
+    let mut result = CallToolResult::success(vec![ContentBlock::text(rendered)]);
+    result.structured_content = Some(output);
+    result
+}
+
 impl ServerHandler for PromptServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_prompts().enable_resources().build())
             .with_server_info(Implementation::new("jeffreysprompts", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Search and render installed prompts. Read ordered workflows from workflow:// resources. Run jfp refresh or import-jsonl outside MCP to update it; subsequent requests observe the new SQLite snapshot. File variables and context are literal text. No filesystem access is provided to MCP clients.")
+            .with_instructions("Search and render installed prompts. Read ordered workflows and Step IDs from workflow:// resources; prepare complete chains with render_workflow. Run jfp refresh or import-jsonl outside MCP to update it; subsequent requests observe the new SQLite snapshot. File variables and context are literal text. No filesystem access is provided to MCP clients.")
     }
 
     async fn list_tools(
@@ -411,6 +485,15 @@ impl ServerHandler for PromptServer {
                     Err(error) => return Ok(error.into()),
                 };
                 self.with_catalog(move |catalog| Ok(render_catalog(catalog, input)))
+                    .await
+                    .map(Into::into)
+            }
+            "render_workflow" => {
+                let input = match parse_arguments::<RenderWorkflowInput>(request.arguments) {
+                    Ok(input) => input,
+                    Err(error) => return Ok(error.into()),
+                };
+                self.with_catalog(move |catalog| Ok(render_workflow_catalog(catalog, input)))
                     .await
                     .map(Into::into)
             }
@@ -556,7 +639,7 @@ impl ServerHandler for PromptServer {
                     .iter()
                     .find(|workflow| resource_uri("workflow", &workflow.id) == request.uri)
                     .ok_or_else(missing)?;
-                let document = markdown(workflow, |id| catalog.prompt(id))
+                let document = markdown(workflow, |step| catalog.prompt(&step.prompt_id))
                     .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
                 ResourceContents::text(document, request.uri).with_mime_type("text/markdown")
             } else if kind == "bundle" {
