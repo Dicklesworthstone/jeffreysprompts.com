@@ -349,9 +349,9 @@ originalWrite(JSON.stringify({ code, payload: JSON.parse(chunks.join("")), quest
       expect(result.code).toBe(1);
       expect(JSON.parse(result.stdout).code).toBe("invalid_options");
     }
-    const withoutWorkflow = await run("export", "idea-wizard", "--inputs", inputs, "--json");
-    expect(withoutWorkflow.code).toBe(1);
-    expect(JSON.parse(withoutWorkflow.stdout).code).toBe("invalid_options");
+    const withoutWorkflow = await run("export", "custom-review", "--inputs", inputs, "--stdout", "--json");
+    expect(withoutWorkflow.code).toBe(0);
+    expect(JSON.parse(withoutWorkflow.stdout).exported[0].content).toContain("Review Atlas with these checks");
   });
 
   it("requires a terminal for missing workflow fields without creating output files", async () => {

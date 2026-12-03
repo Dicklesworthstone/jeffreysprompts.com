@@ -412,3 +412,169 @@ describe("bundle export through the Bun CLI", () => {
     }
   }, 30000);
 });
+
+describe("prepared prompt and bundle exports through the Bun CLI", () => {
+  const cliPath = new URL("../../../../jfp.ts", import.meta.url).pathname;
+  let directory: string;
+  let childEnv: NodeJS.ProcessEnv;
+
+  beforeEach(() => {
+    directory = mkdtempSync(join(testDir, "prepared-"));
+    const configDir = join(directory, "config", "jfp");
+    mkdirSync(configDir, { recursive: true });
+    const common = {
+      description: "A reusable template", category: "testing", tags: ["export"],
+      author: "Test", version: "1.0.0", created: "2026-01-01",
+    };
+    const variables = [
+      { name: "TARGET", type: "text", label: "Target", required: true },
+      { name: "MODE", type: "select", label: "Mode", options: ["quick", "thorough"], default: "quick" },
+    ];
+    writeFileSync(join(configDir, "registry.json"), JSON.stringify({
+      version: "prepared-export-test", workflows: [],
+      prompts: [{
+        ...common, id: "prepared-alpha", title: "Prepared Alpha",
+        content: "Alpha {{TARGET}} / {{MODE}}\nEvidence: {{DOC}}\nPath: {{LOCATION}}",
+        variables: [...variables,
+          { name: "DOC", type: "file", label: "Evidence file", required: true },
+          { name: "LOCATION", type: "path", label: "Destination", required: true },
+        ],
+      }, {
+        ...common, id: "prepared-beta", title: "Prepared Beta",
+        content: "Beta {{TARGET}} / {{MODE}}", variables,
+      }],
+      bundles: [{
+        id: "prepared-session", title: "Prepared session", description: "Review, write, then review again.",
+        author: "Test", version: "1.0.0", updatedAt: "2026-01-01",
+        promptIds: ["prepared-beta", "prepared-alpha", "prepared-beta"],
+        workflow: "Carry review findings into the next prompt.", whenToUse: ["Before release"],
+      }],
+    }));
+    writeFileSync(join(configDir, "config.json"), JSON.stringify({
+      registry: { autoRefresh: false, remote: "http://127.0.0.1:1/registry", timeoutMs: 100 },
+      updates: { autoCheck: false }, localPrompts: { enabled: false },
+    }));
+    writeFileSync(join(directory, "evidence.txt"), "Release evidence: café ✓");
+    childEnv = {
+      ...process.env, JFP_HOME: directory, XDG_CONFIG_HOME: join(directory, "config"),
+      XDG_DATA_HOME: join(directory, "data"), JFP_TOKEN: "", NO_COLOR: "1",
+    };
+  });
+
+  function writeInputs(value: unknown = {
+    variables: { TARGET: "Atlas", DOC: "evidence.txt", LOCATION: "./not-created/destination" },
+    steps: { "prepared-alpha": { variables: { TARGET: "Alpha override", MODE: "thorough" }, context: "Private review findings." } },
+  }): string {
+    const filename = join(directory, "inputs.json");
+    writeFileSync(filename, JSON.stringify(value));
+    return filename;
+  }
+
+  async function invoke(...args: string[]) {
+    const child = Bun.spawn([process.execPath, cliPath, "export", ...args], {
+      env: childEnv, cwd: directory, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+    ]);
+    return { stdout, stderr, code };
+  }
+
+  it("prepares typed prompt inputs, per-prompt overrides, and context without changing the template", async () => {
+    const result = await invoke("prepared-alpha", "--inputs", writeInputs(), "--stdout", "--json");
+    expect(result.code).toBe(0);
+    const content = JSON.parse(result.stdout).exported[0].content;
+    expect(content).toContain("Alpha Alpha override / thorough");
+    expect(content).toContain("Evidence: Release evidence: café ✓");
+    expect(content).toContain("Path: ./not-created/destination");
+    expect(content).toContain("**Context:**\nPrivate review findings.");
+    expect(content).not.toContain("{{");
+    const raw = await invoke("prepared-alpha", "--stdout");
+    expect(raw.code).toBe(0);
+    expect(raw.stdout).toContain("{{TARGET}}");
+    expect(raw.stdout).not.toContain("Private review findings.");
+  }, 15000);
+
+  it("preserves curated bundle guidance, order, and repeated members after preparation", async () => {
+    const result = await invoke("--bundle", "prepared-session", "--inputs", writeInputs(), "--stdout");
+    expect(result.code).toBe(0);
+    expect(result.stdout).toStartWith("# Prepared session");
+    expect(result.stdout).toContain("Carry review findings into the next prompt.");
+    expect(result.stdout).toContain("Before release");
+    expect(result.stdout.match(/Beta Atlas \/ quick/g)).toHaveLength(2);
+    const first = result.stdout.indexOf("Beta Atlas / quick");
+    const middle = result.stdout.indexOf("Alpha Alpha override / thorough");
+    const last = result.stdout.lastIndexOf("Beta Atlas / quick");
+    expect(first).toBeLessThan(middle);
+    expect(middle).toBeLessThan(last);
+    expect(result.stdout).not.toContain("{{");
+  }, 15000);
+
+  it("writes prepared named selections and --all exports with a complete input file in a non-TTY", async () => {
+    const inputs = writeInputs();
+    const bundle = await invoke("prepared-beta", "prepared-alpha", "--bundle", "assembled", "--inputs", inputs, "--fill", "--json");
+    expect(bundle.code).toBe(0);
+    expect(JSON.parse(bundle.stdout).exported).toEqual([{ id: "assembled", file: join(directory, "assembled.md") }]);
+    const markdown = readFileSync(join(directory, "assembled.md"), "utf8");
+    expect(markdown.indexOf("Beta Atlas / quick")).toBeLessThan(markdown.indexOf("Alpha Alpha override / thorough"));
+    const outputDir = join(directory, "all");
+    const all = await invoke("--all", "--inputs", inputs, "--output-dir", outputDir, "--json");
+    expect(all.code).toBe(0);
+    expect(JSON.parse(all.stdout).exported).toHaveLength(2);
+    expect(readFileSync(join(outputDir, "prepared-alpha.md"), "utf8")).toContain("Release evidence: café ✓");
+    expect(readFileSync(join(outputDir, "prepared-beta.md"), "utf8")).toContain("Beta Atlas / quick");
+  }, 15000);
+
+  it("prepares repeated explicit prompt IDs without losing their requested positions", async () => {
+    const result = await invoke("prepared-beta", "prepared-alpha", "prepared-beta", "--inputs", writeInputs(), "--stdout", "--json");
+    expect(result.code).toBe(0);
+    const documents = JSON.parse(result.stdout).exported;
+    expect(documents.map((entry: { id: string }) => entry.id)).toEqual(["prepared-beta", "prepared-alpha", "prepared-beta"]);
+    expect(documents[0].content).toBe(documents[2].content);
+    expect(documents[1].content).toContain("Alpha Alpha override / thorough");
+  }, 15000);
+
+  it("validates the whole selection before creating directories or overwriting previous exports", async () => {
+    const inputs = writeInputs({
+      variables: { TARGET: "Atlas", DOC: "evidence.txt", LOCATION: "./destination" },
+      steps: { "prepared-alpha": { variables: { MODE: "unsupported" } } },
+    });
+    const outputDir = join(directory, "invalid-selection");
+    const result = await invoke("prepared-beta", "prepared-alpha", "--inputs", inputs, "--output-dir", outputDir, "--json");
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      error: true, code: "workflow_compilation_failed",
+      issues: [{ stepId: "prepared-alpha", code: "invalid_variables" }],
+    });
+    expect(existsSync(outputDir)).toBe(false);
+    mkdirSync(outputDir);
+    const existing = join(outputDir, "prepared-beta.md");
+    writeFileSync(existing, "Previous successful export");
+    const again = await invoke("--all", "--inputs", inputs, "--output-dir", outputDir, "--json");
+    expect(again.code).toBe(1);
+    expect(readFileSync(existing, "utf8")).toBe("Previous successful export");
+    expect(existsSync(join(outputDir, "prepared-alpha.md"))).toBe(false);
+  }, 15000);
+
+  it("rejects unknown input keys and unreadable file values before emitting content", async () => {
+    for (const value of [
+      { variables: { TARGET: "Atlas" }, steps: { absent: {} } },
+      { variables: { TARGET: "Atlas", DOC: "missing.txt", LOCATION: "./destination" } },
+    ]) {
+      const result = await invoke("--bundle", "prepared-session", "--inputs", writeInputs(value), "--stdout", "--json");
+      expect(result.code).toBe(1);
+      const payload = JSON.parse(result.stdout);
+      expect(payload.error).toBe(true);
+      expect(payload.exported).toBeUndefined();
+    }
+  }, 15000);
+
+  it("requires a terminal for missing fields and reports the prompt ID without writing output", async () => {
+    const outputDir = join(directory, "needs-input");
+    const result = await invoke("--bundle", "prepared-session", "--fill", "--output-dir", outputDir, "--json");
+    expect(result.code).toBe(2);
+    expect(JSON.parse(result.stdout)).toMatchObject({ code: "interactive_required" });
+    expect(JSON.parse(result.stdout).message).toContain("prepared-beta");
+    expect(existsSync(outputDir)).toBe(false);
+  }, 15000);
+});

@@ -139,11 +139,14 @@ cli
   .option("--all", "Export all prompts")
   .option("--bundle <name>", "Export a curated bundle by ID, or combine selected prompts into one named Markdown file")
   .option("--workflow <id>", "Export a complete ordered workflow with its handoff notes")
-  .option("--inputs <path>", "Compile --workflow using shared and per-step values from a JSON file")
-  .option("--fill", "Prompt for missing inputs when exporting a workflow")
+  .option("--inputs <path>", "Prepare prompts, bundles, or workflows using values from a JSON file")
+  .option("--fill", "Prompt for missing inputs before exporting")
   .option("--stdout", "Print to stdout")
   .option("--json", "Output JSON")
-  .example("  $ jfp export --workflow <id> --inputs inputs.json --stdout\n" + workflowInputExample)
+  .example("  $ jfp export --workflow <id> --inputs inputs.json --stdout\n" + workflowInputExample
+    + '\n  $ jfp export --bundle <id> --inputs inputs.json --stdout'
+    + '\n  For prompts and bundles, keys under steps are prompt IDs.'
+    + '\n  Example: {"variables":{"TARGET":"my-app"},"steps":{"custom-review":{"context":"Review findings."}}}')
   .action(exportCommand);
 
 const renderCli = cli

@@ -66,9 +66,6 @@ export async function exportCommand(
   const bundleName = options.bundle;
   const workflowId = options.workflow;
   const compile = options.inputs !== undefined || options.fill === true;
-  if (compile && workflowId === undefined) {
-    return fail("invalid_options", "--inputs and --fill require --workflow.");
-  }
   if (compile && format === "json") {
     return fail("invalid_options", "Workflow definition JSON cannot be combined with --inputs or --fill. Use --format md for compiled output.");
   }
@@ -161,6 +158,38 @@ export async function exportCommand(
       foundPrompts.push(resolved.prompt);
     }
     promptsToExport = foundPrompts;
+  }
+
+  if (compile && !workflowDocument) {
+    // A prompt ID is the input key for selections and bundles. Prepare each
+    // prompt once, then restore the original order, including repeated members.
+    const selected = new Map(promptsToExport.map((prompt) => [prompt.id, prompt]));
+    if (!options.stdout && !bundleName) {
+      for (const id of selected.keys()) {
+        if (!isSafeSkillId(id)) failed.push({ id, error: "Unsafe prompt id for filename" });
+      }
+    }
+    if (failed.length) {
+      return fail("invalid_selection", "Cannot prepare an export containing unsafe output names.", { failed });
+    }
+    if (!selected.size) return fail("empty_selection", "No prompts selected for export.");
+
+    try {
+      const prepared = await compileCliWorkflow({
+        id: bundleName ?? "prompt-export",
+        title: bundle?.title ?? "Prompt export",
+        description: bundle?.description ?? "",
+        whenToUse: bundle?.whenToUse ?? [],
+        steps: [...selected.keys()].map((id) => ({ id, promptId: id, note: "" })),
+      }, selected, options);
+      const byId = new Map(prepared.steps.map((step) => [step.promptId, step.prompt]));
+      promptsToExport = promptsToExport.map((prompt) => byId.get(prompt.id)!);
+    } catch (error) {
+      if (error instanceof WorkflowPreparationError) {
+        return fail(error.code, error.message, { issues: error.issues }, error.exitCode);
+      }
+      throw error;
+    }
   }
 
   // Ensure output directory exists if we are writing files

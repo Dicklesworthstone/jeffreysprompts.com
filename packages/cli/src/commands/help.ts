@@ -62,7 +62,7 @@ function getHelpData() {
       copying_exporting: [
         { name: "copy <id>", description: "Copy prompt to clipboard", options: ["--fill", "--json"] },
         { name: "render <id>", description: "Render prompt with variables", options: ["--fill", "--context", "--stdin", "--json"] },
-        { name: "export [...ids]", description: "Export prompts, bundles, or workflows as markdown", options: ["--format", "--output-dir", "--all", "--bundle", "--workflow", "--stdout", "--json"] },
+        { name: "export [...ids]", description: "Export prompts, bundles, or workflows as markdown", options: ["--format", "--output-dir", "--all", "--bundle", "--workflow", "--inputs", "--fill", "--stdout", "--json"] },
       ],
       bundles: [
         { name: "bundles", description: "List available bundles", options: ["--json"] },
@@ -70,7 +70,7 @@ function getHelpData() {
       ],
       workflows: [
         { name: "workflows", description: "List available prompt workflows", options: ["--json"] },
-        { name: "workflow <id>", description: "Show ordered steps, prompt content, and handoff notes", options: ["--json"] },
+        { name: "workflow <id>", description: "Show ordered steps, prompt content, and handoff notes", options: ["--inputs", "--fill", "--json"] },
       ],
       registry: [
         { name: "status", description: "Show cache status", options: ["--json"] },
@@ -175,6 +175,7 @@ JeffreysPrompts CLI v${version}
   sections.push(formatCommand("render <id>", "Render prompt with variables"));
   sections.push(formatCommand("export [...ids]", "Export as markdown"));
   sections.push(chalk.dim("    Export a collection: --bundle <id> or --workflow <id>"));
+  sections.push(chalk.dim("    Prepare inputs: --inputs <json> or --fill. Prompt/bundle steps use prompt IDs."));
   sections.push("");
 
   // Bundles
