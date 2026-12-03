@@ -14,6 +14,18 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { ContributionPreparationPreview, ContributionVariableEditor } from "@/components/contribution-inputs";
+import { useLocalStorage } from "@/hooks/useLocalStorage";
+import {
+  CONTRIBUTION_DRAFT_KEY,
+  buildContributionVariables,
+  createContributionDraft,
+  getContributionVariables,
+  restoreContributionDraft,
+  validateContributionVariables,
+  type ContributionDraft,
+  type ContributionVariableDraft,
+} from "@/lib/contribution-draft";
 
 const REPOSITORY = "https://github.com/Dicklesworthstone/jeffreysprompts.com";
 // Leave room for GitHub's redirects and intermediary request-target limits.
@@ -54,28 +66,40 @@ function parseLineList(value: string): string[] {
 
 export default function ContributePage() {
   const { promptsMap } = useRegistry();
-  const [title, setTitle] = useState("");
-  const [id, setId] = useState("");
-  const [idTouched, setIdTouched] = useState(false);
-  const [description, setDescription] = useState("");
-  const [category, setCategory] = useState<PromptCategory>("ideation");
-  const [tagsInput, setTagsInput] = useState("");
-  const [author, setAuthor] = useState("Community");
-  const [twitter, setTwitter] = useState("");
-  const [content, setContent] = useState("");
-  const [whenToUseInput, setWhenToUseInput] = useState("");
-  const [tipsInput, setTipsInput] = useState("");
+  const emptyDraft = useMemo(() => createContributionDraft(new Date().toISOString().slice(0, 10)), []);
+  const [storedDraft, setStoredDraft, clearStoredDraft] = useLocalStorage<ContributionDraft>(CONTRIBUTION_DRAFT_KEY, emptyDraft);
+  const form = useMemo(() => restoreContributionDraft(storedDraft, emptyDraft), [storedDraft, emptyDraft]);
+  const { title, id, idTouched, description, category, tagsInput, author, twitter, content, whenToUseInput, tipsInput } = form;
+  const [previewGeneration, setPreviewGeneration] = useState(0);
+
+  function updateDraft(changes: Partial<ContributionDraft>) {
+    setStoredDraft((current) => ({ ...restoreContributionDraft(current, emptyDraft), ...changes }));
+  }
+
+  function updateVariable(variable: ContributionVariableDraft) {
+    setStoredDraft((current) => {
+      const restored = restoreContributionDraft(current, emptyDraft);
+      return { ...restored, variables: [...restored.variables.filter((item) => item.name !== variable.name), variable] };
+    });
+  }
+
+  function clearDraft() {
+    if (!window.confirm("Clear this saved prompt draft and its preview values?")) return;
+    clearStoredDraft();
+    setPreviewGeneration((current) => current + 1);
+  }
 
   const suggestedId = useMemo(() => slugify(title), [title]);
   const displayId = idTouched ? id : suggestedId;
 
-  const createdDate = useMemo(() => new Date().toISOString().slice(0, 10), []);
-
   const tags = useMemo(() => parseCommaList(tagsInput), [tagsInput]);
   const whenToUse = useMemo(() => parseLineList(whenToUseInput), [whenToUseInput]);
   const tips = useMemo(() => parseLineList(tipsInput), [tipsInput]);
+  const variableDrafts = useMemo(() => getContributionVariables(content, form.variables), [content, form.variables]);
+  const variables = useMemo(() => buildContributionVariables(variableDrafts), [variableDrafts]);
+  const variableIssues = useMemo(() => validateContributionVariables(variables), [variables]);
 
-  const draft = {
+  const draft = useMemo(() => ({
     id: displayId,
     title: title.trim(),
     description: description.trim(),
@@ -84,12 +108,13 @@ export default function ContributePage() {
     author: author.trim(),
     ...(twitter.trim() && { twitter: twitter.trim() }),
     version: "1.0.0",
-    created: createdDate,
+    created: form.created,
     content,
+    ...(variables.length ? { variables } : {}),
     whenToUse,
     tips,
-  };
-  const validation = PromptSchema.safeParse(draft);
+  }), [displayId, title, description, category, tags, author, twitter, form.created, content, variables, whenToUse, tips]);
+  const validation = useMemo(() => PromptSchema.safeParse(draft), [draft]);
   const errors = new Map<string, string>();
   if (!validation.success) {
     for (const issue of validation.error.issues) {
@@ -97,6 +122,7 @@ export default function ContributePage() {
       errors.set(field, fieldHints[field] ?? issue.message);
     }
   }
+  if (variableIssues.length) errors.set("variables", "Complete the variable definitions before exporting or submitting.");
   if (!content.trim()) errors.set("content", fieldHints.content);
   if (promptsMap.has(draft.id)) errors.set("id", "This ID is already in the catalog. Choose a unique ID.");
 
@@ -169,7 +195,11 @@ export default function ContributePage() {
         <div className="grid gap-8 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
           <Card>
             <CardHeader>
-              <CardTitle>Prompt details</CardTitle>
+              <div className="flex items-center justify-between gap-4">
+                <CardTitle>Prompt details</CardTitle>
+                <Button variant="ghost" size="sm" onClick={clearDraft}>Clear draft</Button>
+              </div>
+              <p className="text-sm text-muted-foreground">Your prompt definition is saved in this browser as you edit.</p>
             </CardHeader>
             <CardContent className="space-y-6">
               <div className="grid gap-4 md:grid-cols-2">
@@ -179,7 +209,7 @@ export default function ContributePage() {
                     id="prompt-title"
                     maxLength={100}
                     value={title}
-                    onChange={(event) => setTitle(event.target.value)}
+                    onChange={(event) => updateDraft({ title: event.target.value })}
                     placeholder="The Idea Wizard"
                   />
                 </div>
@@ -189,8 +219,7 @@ export default function ContributePage() {
                     id="prompt-id"
                     value={displayId}
                     onChange={(event) => {
-                      setIdTouched(true);
-                      setId(event.target.value.toLowerCase());
+                      updateDraft({ idTouched: true, id: event.target.value.toLowerCase() });
                     }}
                     placeholder="idea-wizard"
                   />
@@ -203,7 +232,7 @@ export default function ContributePage() {
                   id="prompt-description"
                   maxLength={200}
                   value={description}
-                  onChange={(event) => setDescription(event.target.value)}
+                  onChange={(event) => updateDraft({ description: event.target.value })}
                   placeholder="Generate and evaluate improvement ideas for any project"
                   rows={3}
                 />
@@ -214,7 +243,7 @@ export default function ContributePage() {
                   <Label htmlFor="prompt-category">Category</Label>
                   <Select
                     value={category}
-                    onValueChange={(value) => setCategory(value as PromptCategory)}
+                    onValueChange={(value) => updateDraft({ category: value as PromptCategory })}
                   >
                     <SelectTrigger id="prompt-category">
                       <SelectValue placeholder="Select a category" />
@@ -233,7 +262,7 @@ export default function ContributePage() {
                   <Input
                     id="prompt-tags"
                     value={tagsInput}
-                    onChange={(event) => setTagsInput(event.target.value)}
+                    onChange={(event) => updateDraft({ tagsInput: event.target.value })}
                     placeholder="brainstorming, improvement, ultrathink"
                   />
                 </div>
@@ -245,7 +274,7 @@ export default function ContributePage() {
                   <Input
                     id="prompt-author"
                     value={author}
-                    onChange={(event) => setAuthor(event.target.value)}
+                    onChange={(event) => updateDraft({ author: event.target.value })}
                     placeholder="Your name"
                   />
                 </div>
@@ -254,7 +283,7 @@ export default function ContributePage() {
                   <Input
                     id="prompt-twitter"
                     value={twitter}
-                    onChange={(event) => setTwitter(event.target.value)}
+                    onChange={(event) => updateDraft({ twitter: event.target.value })}
                     placeholder="@handle"
                   />
                 </div>
@@ -265,7 +294,7 @@ export default function ContributePage() {
                 <Textarea
                   id="prompt-content"
                   value={content}
-                  onChange={(event) => setContent(event.target.value)}
+                  onChange={(event) => updateDraft({ content: event.target.value })}
                   placeholder="Write the full prompt text here. Variables like {{PROJECT_NAME}} are allowed."
                   rows={8}
                 />
@@ -276,7 +305,7 @@ export default function ContributePage() {
                 <Textarea
                   id="prompt-when"
                   value={whenToUseInput}
-                  onChange={(event) => setWhenToUseInput(event.target.value)}
+                  onChange={(event) => updateDraft({ whenToUseInput: event.target.value })}
                   placeholder="When starting a new feature\nWhen reviewing a codebase"
                   rows={4}
                 />
@@ -287,11 +316,12 @@ export default function ContributePage() {
                 <Textarea
                   id="prompt-tips"
                   value={tipsInput}
-                  onChange={(event) => setTipsInput(event.target.value)}
+                  onChange={(event) => updateDraft({ tipsInput: event.target.value })}
                   placeholder="Run this at the start of a session\nFocus on the top 3 ideas"
                   rows={4}
                 />
               </div>
+              <ContributionVariableEditor variables={variableDrafts} issues={variableIssues} onChange={updateVariable} />
             </CardContent>
           </Card>
 
@@ -320,11 +350,13 @@ export default function ContributePage() {
                     </Badge>
                   ))}
                 </div>
-                <pre className="whitespace-pre-wrap rounded-lg bg-muted/60 p-4 text-xs font-mono text-neutral-700 dark:text-neutral-200">
+                <pre aria-label="Prompt definition" className="whitespace-pre-wrap rounded-lg bg-muted/60 p-4 text-xs font-mono text-neutral-700 dark:text-neutral-200">
                   {tsEntry}
                 </pre>
               </CardContent>
             </Card>
+
+            <ContributionPreparationPreview key={previewGeneration} prompt={validation.success && !variableIssues.length ? validation.data : null} />
 
             <Card>
               <CardHeader>
