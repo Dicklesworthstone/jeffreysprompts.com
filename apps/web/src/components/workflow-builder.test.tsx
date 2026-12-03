@@ -11,6 +11,7 @@ import { WorkflowDetails } from "./workflow-details";
 import WorkflowPage from "@/app/[locale]/workflows/[id]/page";
 import { RegistryProvider } from "@/contexts/registry-context";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
+import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 
 // ---------------------------------------------------------------------------
 // Mocks
@@ -183,6 +184,38 @@ describe("WorkflowBuilder", () => {
     expect(screen.getByText("No steps yet. Add prompts to build your workflow.")).toBeInTheDocument();
   });
 
+  it("starts a shared workflow draft with repeated steps and leaves the source untouched when edited or cleared", () => {
+    const initial: Workflow = {
+      id: "shared-review", title: "Shared review", description: "A two-pass review", whenToUse: ["Before release"],
+      steps: [
+        { id: "first", promptId: "prompt-alpha", note: "Initial review" },
+        { id: "second", promptId: "prompt-alpha", note: "Verify the fixes" },
+      ],
+    };
+    const { unmount } = render(<WorkflowBuilder initialWorkflow={initial} draftStorageKey="shared-review-draft" />);
+    expect(screen.getByPlaceholderText("Workflow title...")).toHaveValue("Shared review");
+    expect(screen.getByText("Steps (2)")).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Workflow title..."), { target: { value: "My edited review" } });
+    expect(initial.title).toBe("Shared review");
+    expect(initial.steps.map((step) => step.note)).toEqual(["Initial review", "Verify the fixes"]);
+    fireEvent.click(screen.getByText("Clear all"));
+    expect(screen.getByText("Steps (0)")).toBeInTheDocument();
+    unmount();
+    render(<WorkflowBuilder initialWorkflow={initial} draftStorageKey="shared-review-draft" />);
+    expect(screen.getByText("Steps (0)")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Workflow title...")).toHaveValue("");
+  });
+
+  it("restores a saved custom draft before using its shared workflow seed", () => {
+    storedDraft = JSON.stringify({ title: "My saved draft", description: "Keep my edits", steps: [] });
+    render(<WorkflowBuilder draftStorageKey="shared-review-draft" initialWorkflow={{
+      id: "shared-review", title: "Original shared title", description: "Original", whenToUse: [],
+      steps: [{ id: "first", promptId: "prompt-alpha", note: "Review" }],
+    }} />);
+    expect(screen.getByPlaceholderText("Workflow title...")).toHaveValue("My saved draft");
+    expect(screen.getByText("Steps (0)")).toBeInTheDocument();
+  });
+
   it("has title input", () => {
     render(<WorkflowBuilder />);
     expect(screen.getByPlaceholderText("Workflow title...")).toBeInTheDocument();
@@ -307,6 +340,92 @@ describe("WorkflowBuilder", () => {
     const titleInput = screen.getByPlaceholderText("Workflow title...");
     fireEvent.change(titleInput, { target: { value: "My Workflow" } });
     expect(titleInput).toHaveValue("My Workflow");
+  });
+
+  it("edits and compiles shared prompt snapshots missing from the browser catalog without persisting them", async () => {
+    const shared: Prompt = {
+      id: "authorized-shared-prompt", title: "Shared Project Review", description: "A newly shared prompt",
+      category: "testing", tags: ["review"], author: "Test", version: "1.0.0", created: "2026-01-01",
+      content: "Review the authorized snapshot for {{PROJECT}}.",
+      variables: [{ name: "PROJECT", label: "Project", type: "text", required: true }],
+    };
+    const seed: Workflow = {
+      id: "new-shared-workflow", title: "New shared workflow", description: "A workflow from a share", whenToUse: [],
+      steps: [{ id: "review", promptId: shared.id, note: "Retain the review findings" }],
+    };
+    const key = "jfp-shared-workflow-draft:new-shared-workflow";
+    const additionalPrompts = new Map([[shared.id, shared]]);
+    render(<WorkflowBuilder initialWorkflow={seed} draftStorageKey={key} additionalPrompts={additionalPrompts} />);
+    expect(screen.getByText(shared.title)).toBeInTheDocument();
+    expect(screen.queryByText("Unavailable in this catalog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy as Markdown" })).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "Step 1 Project" }), { target: { value: "First private project" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add Step" }));
+    fireEvent.change(screen.getByPlaceholderText("Search prompts..."), { target: { value: "shared project" } });
+    fireEvent.click(screen.getByRole("button", { name: shared.title + " " + shared.description }));
+    expect(screen.getByText("Steps (2)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy as Markdown" })).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "Step 2 Project" }), { target: { value: "Second private project" } });
+    expect(screen.getByLabelText("Prepared prompt for step 1")).toHaveTextContent("Review the authorized snapshot for First private project.");
+    expect(screen.getByLabelText("Prepared prompt for step 2")).toHaveTextContent("Review the authorized snapshot for Second private project.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy as Markdown" }));
+    await waitFor(() => expect(mockCopy).toHaveBeenCalledOnce());
+    expect(mockCopy.mock.calls[0][0]).toContain("Review the authorized snapshot for First private project.");
+    expect(mockCopy.mock.calls[0][0]).toContain("Review the authorized snapshot for Second private project.");
+    expect(mockCopy.mock.calls[0][0]).toContain("Retain the review findings");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Download SKILL.md" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Download SKILL.md" }));
+    await waitFor(() => expect(mockDownload).toHaveBeenCalledOnce());
+    expect(mockDownload.mock.calls[0][2].get(shared.id)).toEqual(shared);
+    expect(mockDownload.mock.calls[0][3]).toMatchObject({
+      steps: { review: { variables: { PROJECT: "First private project" } } },
+    });
+    const saved = storedDraft!;
+    expect(JSON.parse(saved).steps).toHaveLength(2);
+    expect(saved).not.toContain(shared.content);
+    expect(saved).not.toContain("First private project");
+    expect(saved).not.toContain("Second private project");
+    expect(additionalPrompts.size).toBe(1);
+    expect(additionalPrompts.get(shared.id)).toBe(shared);
+    expect(mockError).not.toHaveBeenCalled();
+  });
+
+  it("uses explicit shared snapshots ahead of same-ID catalog entries without changing the registry", async () => {
+    const snapshot: Prompt = {
+      id: "prompt-alpha", title: "Shared Alpha Revision", description: "The authorized shared revision",
+      category: "testing", tags: ["shared"], author: "Test", version: "2.0.0", created: "2026-01-01",
+      content: "Shared revision for {{PROJECT}}.",
+      variables: [{ name: "PROJECT", label: "Shared project", type: "text", required: true }],
+    };
+    const seed: Workflow = {
+      id: "shared-override", title: "Shared override", description: "Use the supplied revision", whenToUse: [],
+      steps: [{ id: "review", promptId: snapshot.id, note: "" }],
+    };
+    const key = "jfp-shared-workflow-draft:shared-override";
+    const additionalPrompts = new Map([[snapshot.id, snapshot]]);
+    const view = render(<WorkflowBuilder initialWorkflow={seed} draftStorageKey={key} additionalPrompts={additionalPrompts} />);
+    expect(screen.getByText(snapshot.title)).toBeInTheDocument();
+    expect(screen.queryByText("Alpha Prompt")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy as Markdown" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Add Step" }));
+    fireEvent.change(screen.getByPlaceholderText("Search prompts..."), { target: { value: "alpha" } });
+    expect(screen.getAllByRole("button", { name: snapshot.title + " " + snapshot.description })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Alpha Prompt An alpha prompt for testing" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Search prompts..."), { target: { value: "beta" } });
+    expect(screen.getByRole("button", { name: "Beta Prompt A beta prompt for testing" })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "Step 1 Shared project" }), { target: { value: "Updated project" } });
+    fireEvent.click(screen.getByRole("button", { name: "Copy as Markdown" }));
+    await waitFor(() => expect(mockCopy).toHaveBeenCalledOnce());
+    expect(mockCopy.mock.calls[0][0]).toContain("Shared revision for Updated project.");
+
+    view.rerender(<WorkflowBuilder initialWorkflow={seed} draftStorageKey={key} />);
+    expect(screen.getByText("Alpha Prompt")).toBeInTheDocument();
+    expect(screen.queryByText(snapshot.title)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Prepared prompt for step 1")).toHaveTextContent("test");
+    fireEvent.change(screen.getByPlaceholderText("Search prompts..."), { target: { value: "alpha" } });
+    expect(screen.getByRole("button", { name: "Alpha Prompt An alpha prompt for testing" })).toBeInTheDocument();
+    expect(additionalPrompts.get(snapshot.id)).toBe(snapshot);
   });
 
   it("loads a curated template with its ordered steps, handoff notes, and usage guidance", async () => {

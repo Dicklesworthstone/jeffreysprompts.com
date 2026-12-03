@@ -30,6 +30,9 @@ import { WorkflowStepInputs, useWorkflowPreparation } from "@/components/workflo
 interface WorkflowBuilderProps {
   className?: string;
   onExport?: (workflow: Workflow) => void;
+  initialWorkflow?: Workflow;
+  draftStorageKey?: string;
+  additionalPrompts?: ReadonlyMap<string, Prompt>;
 }
 
 interface DraftStep {
@@ -65,11 +68,22 @@ const emptyDraft: DraftWorkflow = {
  * - Start from a curated workflow template
  * - Auto-saves to localStorage
  */
-export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
-  const { prompts, promptsMap, workflows } = useRegistry();
+export function WorkflowBuilder({ className, onExport, initialWorkflow, draftStorageKey = STORAGE_KEY, additionalPrompts }: WorkflowBuilderProps) {
+  const { promptsMap: registryPromptsMap, workflows } = useRegistry();
+  const promptsMap = useMemo(() => {
+    if (!additionalPrompts?.size) return registryPromptsMap;
+    // Shared snapshots are authorized by their caller and take precedence in
+    // this editor only. Never write them into the registry or saved draft.
+    return new Map([...registryPromptsMap, ...additionalPrompts]);
+  }, [registryPromptsMap, additionalPrompts]);
+  const prompts = useMemo(() => Array.from(promptsMap.values()), [promptsMap]);
   const [draft, setDraft, clearDraft] = useLocalStorage<DraftWorkflow>(
-    STORAGE_KEY,
-    emptyDraft,
+    draftStorageKey,
+    initialWorkflow ? {
+      ...initialWorkflow,
+      steps: initialWorkflow.steps.map((step) => ({ ...step })),
+      whenToUse: [...initialWorkflow.whenToUse],
+    } : emptyDraft,
     { debounceMs: 500 }
   );
 
@@ -239,8 +253,10 @@ export function WorkflowBuilder({ className, onExport }: WorkflowBuilderProps) {
   // Clear and start fresh
   const handleClear = useCallback(() => {
     preparation.reset();
-    clearDraft();
-  }, [clearDraft, preparation.reset]);
+    // A seeded draft must stay empty after clearing, including on the next visit.
+    if (initialWorkflow) setDraft(emptyDraft);
+    else clearDraft();
+  }, [clearDraft, setDraft, initialWorkflow, preparation.reset]);
 
   return (
     <div className={cn("space-y-6", className)}>

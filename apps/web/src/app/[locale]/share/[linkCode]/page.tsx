@@ -9,11 +9,13 @@
  * - View tracking
  * - Add shared prompts to the local basket
  * - Download Markdown and Claude skills
+ * - Customize a separate local workflow draft
  */
 
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { motion } from "framer-motion";
 import {
   Copy,
@@ -25,6 +27,7 @@ import {
   ShoppingBasket,
   FileText,
   Package,
+  GitFork,
   ArrowLeft,
   Sparkles,
   AlertCircle,
@@ -46,10 +49,13 @@ import type { SharedCollection } from "@/lib/share-links/share-content";
 import { defaultLocale, localizeHref } from "@/i18n/config";
 import type { Prompt } from "@jeffreysprompts/core/prompts";
 import { generateBundleMarkdown, generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
+import { safeExportId } from "@/lib/export-request";
 import type { Bundle } from "@jeffreysprompts/core/prompts/bundles";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 
 type ShareContent = Prompt | Bundle | Workflow | SharedCollection;
+
+const WorkflowBuilder = dynamic(() => import("@/components/workflow-builder").then((module) => module.WorkflowBuilder));
 
 // API response types
 interface ShareLinkInfo {
@@ -110,6 +116,27 @@ function isCollectionContent(content: ShareContent): content is SharedCollection
 
 function isWorkflowContent(content: ShareContent): content is Workflow {
   return "steps" in content;
+}
+
+function sharedPromptIds(content: ShareContent): string[] {
+  if (isPromptContent(content)) return [content.id];
+  if (isBundleContent(content) || isCollectionContent(content)) return content.promptIds;
+  return content.steps.map((step) => step.promptId);
+}
+
+function sharedWorkflowDraft(content: ShareContent): Workflow {
+  return {
+    id: `shared-${content.id}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 100).replace(/-+$/, ""),
+    title: `My ${content.title}`.slice(0, 200),
+    description: content.description,
+    whenToUse: "whenToUse" in content ? [...(content.whenToUse ?? [])] : [],
+    steps: isWorkflowContent(content)
+      ? content.steps.map((step) => ({ ...step }))
+      : sharedPromptIds(content).map((promptId, index) => ({
+        id: `step-${index + 1}`, promptId,
+        note: index === 0 && isBundleContent(content) ? content.workflow ?? "" : "",
+      })),
+  };
 }
 
 function getContentTypeLabel(contentType: ShareLinkInfo["contentType"]): string {
@@ -229,6 +256,8 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
   const [shareData, setShareData] = useState<ShareData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [isCustomizing, setIsCustomizing] = useState(false);
+  const [editorMounted, setEditorMounted] = useState(false);
   const verification = useRef<AbortController | null>(null);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -248,6 +277,8 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
     if (isBundleContent(content)) return { ids: content.promptIds, prompts: promptsMap };
     return { ids: [...new Set(content.steps.map((step) => step.promptId))], prompts: promptsMap };
   }, [shareData, promptsMap]);
+  const workflowDraft = useMemo(() => shareData?.content
+    ? sharedWorkflowDraft(shareData.content) : null, [shareData]);
 
   // Load share data from API
   useEffect(() => {
@@ -435,14 +466,26 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
     if (!selection || presentation?.missingPromptIds.length || exporting) return;
     setExporting(true);
     try {
-      const { blob, filename } = await exportPromptCollection(selection.ids, format, selection.prompts);
+      const content = shareData?.content;
+      // Bundles and workflows carry ordering and handoff notes that separate
+      // prompt files cannot preserve. Export their complete shared document.
+      const { blob, filename } = format === "md" && content && presentation?.copyText &&
+        (isBundleContent(content) || isWorkflowContent(content))
+        ? {
+          blob: new Blob([presentation.copyText], { type: "text/markdown; charset=utf-8" }),
+          filename: `${await safeExportId(content.id)}.md`,
+        }
+        : await exportPromptCollection(selection.ids, format, selection.prompts);
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
       anchor.download = filename;
       document.body.appendChild(anchor);
-      anchor.click();
-      setTimeout(() => { anchor.remove(); URL.revokeObjectURL(url); }, 100);
+      try { anchor.click(); }
+      finally {
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 100);
+      }
       success("Downloaded", format === "skill" ? "Skills are ready to install" : "Markdown files are ready");
       trackEvent("export", { format, count: selection.ids.length, source: "share_page" });
     } catch {
@@ -450,7 +493,7 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
     } finally {
       setExporting(false);
     }
-  }, [selection, presentation, exporting, success, toastError]);
+  }, [selection, presentation, shareData, exporting, success, toastError]);
 
   // Loading state
   if (isLoading) {
@@ -735,7 +778,32 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
               <Package className="mr-2 h-5 w-5" />
               Skills ZIP
             </Button>
+            <Button variant="outline" size="lg" onClick={() => {
+              setEditorMounted(true);
+              setIsCustomizing((value) => !value);
+            }} aria-expanded={isCustomizing} aria-controls="shared-workflow-builder">
+              <GitFork className="mr-2 h-5 w-5" />
+              {isCustomizing ? "Hide workflow editor" : "Customize workflow"}
+            </Button>
           </div>
+
+          {editorMounted && workflowDraft && (
+            <Card id="shared-workflow-builder" className="mb-8" hidden={!isCustomizing} role="region" aria-label="Your workflow draft">
+              <CardContent className="space-y-6 p-6">
+                <div>
+                  <h2 className="text-xl font-semibold">Your workflow draft</h2>
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    Customize the steps, fill in prompt inputs, and export your workflow. The title, steps and handoff notes are saved as a separate draft in this browser. Prompt inputs stay in memory for this visit.
+                  </p>
+                </div>
+                <WorkflowBuilder
+                  initialWorkflow={workflowDraft}
+                  draftStorageKey={`jfp-workflow-draft:shared:${linkCode}`}
+                  additionalPrompts={selection?.prompts}
+                />
+              </CardContent>
+            </Card>
+          )}
 
           {/* CTA for non-authenticated users */}
           <Card className="bg-gradient-to-br from-violet-50 to-purple-50 dark:from-violet-950/50 dark:to-purple-950/50 border-violet-200 dark:border-violet-800">
@@ -746,7 +814,7 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
                     Discover More Prompts
                   </h3>
                   <p className="mt-1 text-sm text-neutral-600 dark:text-neutral-400">
-                    Explore thousands of curated prompts for coding, writing,
+                    Explore curated prompts for coding, writing,
                     and more.
                   </p>
                 </div>

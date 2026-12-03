@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render as renderView, screen, fireEvent, waitFor } from "@testing-library/react";
 import { prompts } from "@jeffreysprompts/core/prompts/registry";
 import { bundles, type Bundle } from "@jeffreysprompts/core/prompts/bundles";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
@@ -9,17 +9,28 @@ import { RegistryProvider } from "@/contexts/registry-context";
 import { BasketProvider } from "@/contexts/basket-context";
 import type { SharedCollection } from "@/lib/share-links/share-content";
 import JSZip from "jszip";
-import SharePageContent from "./page";
-
-function SharePage() {
-  return <BasketProvider><SharePageContent /></BasketProvider>;
-}
+import SharePage from "./page";
 
 const mockPush = vi.fn();
 const mockSuccess = vi.fn();
 const mockError = vi.fn();
 const mockCopy = vi.fn();
 const mockParams = { locale: "es", linkCode: "abc123" };
+
+function render(view: ReactElement) {
+  return renderView(view, { wrapper: BasketProvider });
+}
+
+vi.mock("@/components/workflow-builder", () => ({
+  WorkflowBuilder: ({ initialWorkflow, draftStorageKey, additionalPrompts }: {
+    initialWorkflow: Workflow;
+    draftStorageKey: string;
+    additionalPrompts: ReadonlyMap<string, Prompt>;
+  }) => (
+    <pre data-testid="shared-workflow-draft" data-storage-key={draftStorageKey}
+      data-prompt-ids={JSON.stringify([...additionalPrompts.keys()])}>{JSON.stringify(initialWorkflow)}</pre>
+  ),
+}));
 
 vi.mock("next/navigation", () => ({
   useParams: () => mockParams,
@@ -206,6 +217,7 @@ describe("SharePage", () => {
     expect(screen.getByRole("button", { name: "Add to Basket" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Markdown Files" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Skills ZIP" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Customize workflow" })).toBeEnabled();
     expect(screen.queryByText(prompts[0].content, { exact: false })).not.toBeInTheDocument();
     expect(screen.queryByText(freshPrompt.content, { exact: false })).not.toBeInTheDocument();
     expect(mockCopy).not.toHaveBeenCalled();
@@ -289,6 +301,177 @@ describe("SharePage", () => {
     await waitFor(() => expect(screen.getByRole("heading", { name: sharedCollection.title })).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "Copy Collection" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Skills ZIP" })).toBeEnabled();
+  });
+
+  it("adds every unique workflow prompt to the persisted basket without replacing existing selections", async () => {
+    window.localStorage.setItem("jfp-basket", JSON.stringify(["existing-selection"]));
+    const workflow: Workflow = {
+      id: "shared-review", title: "Shared review", description: "Review twice", whenToUse: [],
+      steps: [
+        { id: "first", promptId: prompts[0].id, note: "Review" },
+        { id: "second", promptId: freshPrompt.id, note: "Improve" },
+        { id: "third", promptId: prompts[0].id, note: "Review again" },
+      ],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/prompts"
+      ? catalogResponse([prompts[0], freshPrompt]) : shareResponse(workflow, "workflow")));
+    render(<RegistryProvider><SharePage /></RegistryProvider>);
+    const button = await screen.findByRole("button", { name: "Add to Basket" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(JSON.parse(window.localStorage.getItem("jfp-basket")!))
+      .toEqual(["existing-selection", prompts[0].id, freshPrompt.id]));
+    expect(mockSuccess).toHaveBeenCalledWith("Added to basket", "2 prompts added");
+  });
+
+  it("creates an isolated editable workflow with the shared step order, repeated prompts, notes and usage guidance", async () => {
+    const workflow: Workflow = {
+      id: "shared-review", title: "Shared review", description: "Review twice", whenToUse: ["Before release"],
+      steps: [
+        { id: "first", promptId: prompts[0].id, note: "Review" },
+        { id: "second", promptId: freshPrompt.id, note: "Improve" },
+        { id: "third", promptId: prompts[0].id, note: "Review again" },
+      ],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/prompts"
+      ? catalogResponse([prompts[0], freshPrompt]) : shareResponse(workflow, "workflow")));
+    render(<RegistryProvider><SharePage /></RegistryProvider>);
+    const button = await screen.findByRole("button", { name: "Customize workflow" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    const draft = await screen.findByTestId("shared-workflow-draft");
+    expect(draft).toHaveAttribute("data-storage-key", "jfp-workflow-draft:shared:abc123");
+    expect(JSON.parse(draft.textContent!)).toEqual({ ...workflow, id: "shared-shared-review", title: "My Shared review" });
+    expect(workflow.title).toBe("Shared review");
+    expect(screen.getByRole("button", { name: "Hide workflow editor" })).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Hide workflow editor" }));
+    expect(screen.getByTestId("shared-workflow-draft")).not.toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Customize workflow" }));
+    expect(screen.getByTestId("shared-workflow-draft")).toBe(draft);
+  });
+
+  it("downloads a complete bundle locally with its metadata and workflow guidance", async () => {
+    const bundle = { ...bundles[0], id: "shared-download", promptIds: [prompts[0].id, freshPrompt.id], workflow: "Use both prompts in order." };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/prompts"
+      ? catalogResponse([prompts[0], freshPrompt]) : shareResponse(bundle, "bundle")));
+    const downloads: Blob[] = [];
+    const revoke = vi.fn();
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL(blob: Blob) { downloads.push(blob); return "blob:shared-download"; }
+      static revokeObjectURL(url: string) { revoke(url); }
+    });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe("shared-download.md");
+      expect(this.href).toBe("blob:shared-download");
+    });
+    const fetch = vi.mocked(globalThis.fetch);
+    render(<RegistryProvider><SharePage /></RegistryProvider>);
+    const button = await screen.findByRole("button", { name: "Markdown Files" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    const markdown = await downloads[0].text();
+    expect(markdown).toContain(prompts[0].content);
+    expect(markdown).toContain(freshPrompt.content);
+    expect(markdown).toContain(bundle.workflow);
+    expect(markdown).toContain(bundle.description);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('a[download="shared-download.md"]')).toBeNull();
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:shared-download"), { timeout: 2000 });
+  });
+
+  it("customizes a collection in selection order using its authorized prompts even with an empty catalog", async () => {
+    const collection = { ...sharedCollection, id: "Shared Collection / 2026" };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/prompts"
+      ? catalogResponse([]) : shareResponse(collection, "collection")));
+    render(<RegistryProvider><SharePage /></RegistryProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Customize workflow" }));
+    const draft = await screen.findByTestId("shared-workflow-draft");
+    expect(JSON.parse(draft.textContent!)).toEqual({
+      id: "shared-shared-collection-2026", title: `My ${collection.title}`,
+      description: collection.description, whenToUse: [],
+      steps: [
+        { id: "step-1", promptId: freshPrompt.id, note: "" },
+        { id: "step-2", promptId: secondPrompt.id, note: "" },
+      ],
+    });
+    expect(JSON.parse(draft.getAttribute("data-prompt-ids")!)).toEqual([secondPrompt.id, freshPrompt.id]);
+    expect(draft).toHaveAttribute("data-storage-key", "jfp-workflow-draft:shared:abc123");
+  });
+
+  it("preserves bundle instructions and usage guidance in an editable draft even when a member needs replacing", async () => {
+    const bundle = {
+      ...bundles[0], promptIds: [prompts[0].id, freshPrompt.id],
+      workflow: "Use the first findings when running the second prompt.",
+      whenToUse: ["Before releasing a change"],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/prompts"
+      ? catalogResponse([freshPrompt]) : shareResponse(bundle, "bundle")));
+    render(<RegistryProvider><SharePage /></RegistryProvider>);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(`Unavailable: ${prompts[0].id}`));
+    fireEvent.click(screen.getByRole("button", { name: "Customize workflow" }));
+    const draft = JSON.parse((await screen.findByTestId("shared-workflow-draft")).textContent!);
+    expect(draft.steps).toEqual([
+      { id: "step-1", promptId: prompts[0].id, note: bundle.workflow },
+      { id: "step-2", promptId: freshPrompt.id, note: "" },
+    ]);
+    expect(draft.whenToUse).toEqual(bundle.whenToUse);
+  });
+
+  it("downloads a workflow document with repeated steps and handoff notes instead of flattening the selection", async () => {
+    const workflow: Workflow = {
+      id: "review-again", title: "Review again", description: "A complete handoff", whenToUse: ["Before release"],
+      steps: [
+        { id: "first", promptId: freshPrompt.id, note: "Identify the issues" },
+        { id: "second", promptId: secondPrompt.id, note: "Apply the findings" },
+        { id: "third", promptId: freshPrompt.id, note: "Verify the fixes" },
+      ],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/prompts"
+      ? catalogResponse([freshPrompt, secondPrompt]) : shareResponse(workflow, "workflow")));
+    const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:workflow-export");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const downloads: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.download);
+    });
+    render(<RegistryProvider><SharePage /></RegistryProvider>);
+    const button = await screen.findByRole("button", { name: "Markdown Files" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    await waitFor(() => expect(createUrl).toHaveBeenCalledOnce());
+    const markdown = await (createUrl.mock.calls[0][0] as Blob).text();
+    expect(downloads).toEqual(["review-again.md"]);
+    expect(markdown).toContain("### Step 1: New Shared Prompt");
+    expect(markdown).toContain("### Step 2: Second Shared Prompt");
+    expect(markdown).toContain("### Step 3: New Shared Prompt");
+    expect(markdown.split(freshPrompt.content)).toHaveLength(3);
+    expect(markdown).toContain("Verify the fixes");
+    expect(markdown).toContain("Before release");
+  });
+
+  it("unmounts the previous editor before navigating to a protected share and uses a separate draft after unlocking", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/share/abc123") return shareResponse(sharedCollection, "collection");
+      if (url.endsWith("/verify")) return shareResponse(secondPrompt, "prompt", "protected-next");
+      return Response.json({ requiresPassword: true }, { status: 401 });
+    }));
+    const { rerender } = render(<SharePage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Customize workflow" }));
+    const previous = await screen.findByTestId("shared-workflow-draft");
+    mockParams.linkCode = "protected-next";
+    rerender(<SharePage />);
+    await waitFor(() => expect(screen.getByText("Password Protected")).toBeInTheDocument());
+    expect(previous).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Customize workflow" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Enter password"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "View Content" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Customize workflow" }));
+    const next = await screen.findByTestId("shared-workflow-draft");
+    expect(next).toHaveAttribute("data-storage-key", "jfp-workflow-draft:shared:protected-next");
+    expect(JSON.parse(next.textContent!).steps).toEqual([{ id: "step-1", promptId: secondPrompt.id, note: "" }]);
+    expect(JSON.parse(next.getAttribute("data-prompt-ids")!)).toEqual([secondPrompt.id]);
   });
 
   it("authorizes protected workflows before showing them and refuses missing members", async () => {
