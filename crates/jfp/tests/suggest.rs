@@ -122,3 +122,43 @@ fn search_validation_and_filesystem_errors_are_single_json_documents() {
     assert_eq!(error["error"], "database_error");
     assert!(error["message"].as_str().unwrap().contains(component));
 }
+
+#[test]
+fn native_discovery_recovers_prefixes_aliases_and_typos_from_imported_catalogs() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let prompts = [
+        json!({"id":"z-exact", "title":"Review", "content":"Inspect changes"}),
+        json!({"id":"a-prefix", "title":"Reviewer", "content":"Inspect a proposal"}),
+        json!({"id":"documentation", "title":"Documentation", "content":"Write a README"}),
+        json!({"id":"speed", "title":"Performance", "content":"Optimize latency"}),
+        json!({"id":"ideas", "title":"Brainstorm", "content":"Explore alternatives"}),
+        json!({"id":"unrelated", "title":"Recipes", "content":"Bake bread"}),
+    ];
+    fs::write(root.join("prompts.jsonl"), prompts.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    run(root, &["import-jsonl", "prompts.jsonl"], true);
+    for (query, expected) in [
+        ("brainst", "ideas"), ("docs", "documentation"),
+        ("perf", "speed"), ("reviwe", "z-exact"),
+        ("xeview", "z-exact"), ("eview", "z-exact"),
+        ("documntation", "documentation"),
+    ] {
+        let search = run(root, &["search", query, "--limit", "10"], true);
+        let suggest = run(root, &["suggest", query, "--limit", "10"], true);
+        let ids = |items: &Value| items.as_array().unwrap().iter()
+            .map(|item| item["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(&search["results"]), ids(&suggest["suggestions"]), "{query}");
+        assert!(ids(&search["results"]).contains(&expected.to_string()), "{query}: {search}");
+        assert!(search["results"].as_array().unwrap().iter().all(|item| item["score"].as_f64().is_some_and(|score| score.is_finite() && score > 0.0)));
+    }
+    let ranked = run(root, &["search", "review", "--limit", "2"], true);
+    assert_eq!(ranked["results"][0]["id"], "z-exact");
+    assert_eq!(ranked["results"][1]["id"], "a-prefix");
+    assert!(ranked["results"][0]["score"].as_f64().unwrap() > ranked["results"][1]["score"].as_f64().unwrap());
+    assert_eq!(run(root, &["search", "review", "--limit", "1"], true)["count"], 1);
+    assert_eq!(run(root, &["search", "qqq"], true)["count"], 0);
+    assert_eq!(run(root, &["search", "--", "---(((\"*"], true)["count"], 0);
+    let semantic = run(root, &["suggest", "documntation", "--semantic"], true);
+    assert_eq!(semantic["suggestions"][0]["id"], "documentation");
+    assert!(semantic["suggestions"][0]["relevance"].as_f64().is_some_and(|score| (0.0..=1.0).contains(&score)));
+}

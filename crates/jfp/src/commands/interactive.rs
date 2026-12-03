@@ -3,6 +3,7 @@
 //! This provides a simple searchable terminal picker for the active catalog
 //! without requiring the full Phase-5 TUI stack.
 
+use std::collections::{HashMap, HashSet};
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
@@ -17,31 +18,29 @@ fn prompt_line(prompt: &str) -> io::Result<String> {
     Ok(input.trim().to_string())
 }
 
-fn filter_prompts<'a>(prompts: &'a [Prompt], query: &str) -> Vec<&'a Prompt> {
+fn filter_prompts<'a>(
+    db: &Database,
+    prompts: &'a [Prompt],
+    query: &str,
+) -> anyhow::Result<Vec<&'a Prompt>> {
     let normalized = query.trim().to_lowercase();
     if normalized.is_empty() {
-        return prompts.iter().collect();
+        return Ok(prompts.iter().collect());
     }
 
-    prompts
+    let by_id: HashMap<_, _> = prompts.iter().map(|prompt| (prompt.id.as_str(), prompt)).collect();
+    let mut matches: Vec<_> = db.search_text(query, prompts.len())?
         .iter()
-        .filter(|prompt| {
-            prompt.id.to_lowercase().contains(&normalized)
-                || prompt.title.to_lowercase().contains(&normalized)
-                || prompt
-                    .description
-                    .as_ref()
-                    .is_some_and(|description| description.to_lowercase().contains(&normalized))
-                || prompt
-                    .category
-                    .as_ref()
-                    .is_some_and(|category| category.to_lowercase().contains(&normalized))
-                || prompt
-                    .tags
-                    .iter()
-                    .any(|tag| tag.to_lowercase().contains(&normalized))
-        })
-        .collect()
+        .filter_map(|(prompt, _)| by_id.get(prompt.id.as_str()).copied())
+        .collect();
+    let mut seen: HashSet<_> = matches.iter().map(|prompt| prompt.id.as_str()).collect();
+    // Keep category browsing available alongside the same ranked content,
+    // prefix, alias and typo search used by the CLI and MCP.
+    matches.extend(prompts.iter().filter(|prompt| {
+        prompt.category.as_ref().is_some_and(|category| category.to_lowercase().contains(&normalized))
+            && seen.insert(prompt.id.as_str())
+    }));
+    Ok(matches)
 }
 
 fn render_prompt_details(prompt: &Prompt) -> String {
@@ -85,8 +84,11 @@ pub fn run(use_json: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let mut prompts = match Database::open_catalog().and_then(|db| db.list_prompts()) {
-        Ok(prompts) => prompts,
+    let (db, mut prompts) = match Database::open_catalog().and_then(|db| {
+        let prompts = db.list_prompts()?;
+        Ok((db, prompts))
+    }) {
+        Ok(catalog) => catalog,
         Err(error) => {
             eprintln!("Could not load the prompt catalog: {error}");
             return ExitCode::FAILURE;
@@ -116,7 +118,13 @@ pub fn run(use_json: bool) -> ExitCode {
             return ExitCode::SUCCESS;
         }
 
-        let matches = filter_prompts(&prompts, &query);
+        let matches = match filter_prompts(&db, &prompts, &query) {
+            Ok(matches) => matches,
+            Err(error) => {
+                eprintln!("Could not search the prompt catalog: {error:#}");
+                return ExitCode::FAILURE;
+            }
+        };
         if matches.is_empty() {
             println!("No prompts matched \"{}\".\n", query);
             continue;
@@ -176,6 +184,7 @@ pub fn run(use_json: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{filter_prompts, render_prompt_details};
+    use crate::storage::Database;
     use crate::types::Prompt;
 
     fn sample_prompts() -> Vec<Prompt> {
@@ -192,19 +201,55 @@ mod tests {
         vec![prompt_a, prompt_b]
     }
 
+    fn sample_catalog() -> (Database, Vec<Prompt>) {
+        let db = Database::in_memory().unwrap();
+        let prompts = sample_prompts();
+        for prompt in &prompts {
+            db.upsert_prompt(prompt).unwrap();
+        }
+        (db, prompts)
+    }
+
     #[test]
     fn filter_prompts_returns_all_for_blank_query() {
-        let prompts = sample_prompts();
-        let matches = filter_prompts(&prompts, "");
+        let (db, prompts) = sample_catalog();
+        let matches = filter_prompts(&db, &prompts, "").unwrap();
         assert_eq!(matches.len(), 2);
     }
 
     #[test]
     fn filter_prompts_matches_tags_case_insensitively() {
-        let prompts = sample_prompts();
-        let matches = filter_prompts(&prompts, "BUGFIX");
+        let (db, prompts) = sample_catalog();
+        let matches = filter_prompts(&db, &prompts, "BUGFIX").unwrap();
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].id, "debug-helper");
+    }
+
+    #[test]
+    fn picker_uses_ranked_content_prefix_alias_and_typo_search() {
+        let (db, prompts) = sample_catalog();
+        for (query, expected) in [
+            ("issues", "debug-helper"),
+            ("brainst", "idea-wizard"),
+            ("brainstrm", "idea-wizard"),
+            ("fix", "debug-helper"),
+            ("brainstorm unrelatedword", "idea-wizard"),
+        ] {
+            let matches = filter_prompts(&db, &prompts, query).unwrap();
+            let ranked = db.search_text(query, prompts.len()).unwrap();
+            assert_eq!(matches[0].id, expected, "{query}");
+            assert_eq!(matches.iter().map(|prompt| &prompt.id).collect::<Vec<_>>(),
+                ranked.iter().map(|(prompt, _)| &prompt.id).collect::<Vec<_>>(), "{query}");
+        }
+    }
+
+    #[test]
+    fn picker_preserves_category_browsing_and_empty_results() {
+        let (db, prompts) = sample_catalog();
+        let matches = filter_prompts(&db, &prompts, "IDEATION").unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].id, "idea-wizard");
+        assert!(filter_prompts(&db, &prompts, "nevermatchingword").unwrap().is_empty());
     }
 
     #[test]

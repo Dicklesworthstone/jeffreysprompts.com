@@ -207,6 +207,28 @@ fn error_payload(result: &Value) -> Value {
 }
 
 #[test]
+fn mcp_search_recovers_aliases_typos_and_filtered_prefixes_without_reordering_exact_hits() {
+    let root = tempdir().unwrap();
+    import(root.path(), &[
+        json!({"id":"z-exact", "title":"Review", "content":"Inspect changes", "category":"testing"}),
+        json!({"id":"a-prefix", "title":"Reviewer", "content":"Inspect proposals", "category":"documentation", "tags":["manuals"]}),
+        json!({"id":"docs", "title":"Documentation", "content":"Write a README", "category":"documentation"}),
+    ]);
+    let mut session = Session::start(root.path());
+    let exact = session.tool("search_prompts", json!({"query":"review", "limit":2}));
+    assert_eq!(exact["structuredContent"]["results"][0]["id"], "z-exact");
+    assert_eq!(exact["structuredContent"]["results"][1]["id"], "a-prefix");
+    let filtered = session.tool("search_prompts", json!({"query":"review", "category":"documentation", "tags":["manuals"], "limit":1}));
+    assert_eq!(filtered["structuredContent"]["results"][0]["id"], "a-prefix");
+    for (query, expected) in [("reviwe", "z-exact"), ("guide", "docs"), ("documntation", "docs")] {
+        let result = session.tool("search_prompts", json!({"query":query, "limit":1}));
+        assert_eq!(result["isError"], false, "{query}: {result}");
+        assert_eq!(result["structuredContent"]["results"][0]["id"], expected, "{query}");
+    }
+    session.close();
+}
+
+#[test]
 fn discovers_one_catalog_through_tools_prompts_and_resources() {
     let root = fixture();
     let mut session = Session::start(root.path());

@@ -984,24 +984,10 @@ impl Database {
         Ok(count as usize)
     }
 
-    /// Search user-supplied prose. Match any literal term, treating punctuation and
-    /// FTS operators as text. An input containing only punctuation has no hits.
+    /// Search literal prose with prefix, synonym and bounded typo recovery.
+    /// Exact FTS matches retain their scores and rank above every fallback.
     pub fn search_text(&self, text: &str, limit: usize) -> Result<Vec<(Prompt, f64)>> {
-        // Split punctuation as the FTS tokenizer does, rather than accidentally
-        // turning e.g. "storage/review" into a required adjacent phrase.
-        let mut seen = HashSet::new();
-        let terms = text
-            .split(|character: char| !character.is_alphanumeric())
-            .filter(|term| !term.is_empty())
-            .map(str::to_lowercase)
-            .filter(|term| seen.insert(term.clone()))
-            .map(|term| format!("\"{term}\""))
-            .collect::<Vec<_>>()
-            .join(" OR ");
-        if terms.is_empty() {
-            return Ok(Vec::new());
-        }
-        self.search(&terms, limit)
+        super::search::search_text(&self.conn, text, limit, |query, limit| self.search(query, limit))
     }
 
     /// Full-text search using FTS5

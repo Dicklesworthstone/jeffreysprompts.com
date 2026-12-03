@@ -9,6 +9,7 @@
 mod database;
 mod jsonl;
 mod schema;
+mod search;
 
 pub use database::*;
 pub use jsonl::{export_jsonl, import_jsonl};
