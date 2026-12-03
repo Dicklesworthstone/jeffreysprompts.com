@@ -46,7 +46,7 @@ import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 import { copyToClipboard } from "@/lib/clipboard";
 import { exportPromptCollection } from "@/lib/prompt-export";
-import type { SharedCollection, SharedWorkflow } from "@/lib/share-links/share-content";
+import type { SharedBundle, SharedCollection, SharedWorkflow } from "@/lib/share-links/share-content";
 import { defaultLocale, localizeHref } from "@/i18n/config";
 import type { Prompt } from "@jeffreysprompts/core/prompts";
 import { generateBundleMarkdown, generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
@@ -54,7 +54,7 @@ import { safeExportId } from "@/lib/export-request";
 import type { Bundle } from "@jeffreysprompts/core/prompts/bundles";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 
-type ShareContent = Prompt | Bundle | Workflow | SharedCollection | SharedWorkflow;
+type ShareContent = Prompt | Bundle | Workflow | SharedBundle | SharedCollection | SharedWorkflow;
 
 const WorkflowBuilder = dynamic(() => import("@/components/workflow-builder").then((module) => module.WorkflowBuilder));
 
@@ -107,24 +107,24 @@ function isPromptContent(content: ShareContent): content is Prompt {
   return "content" in content;
 }
 
-function isBundleContent(content: ShareContent): content is Bundle {
-  return "promptIds" in content && !("prompts" in content);
+function isBundleContent(content: ShareContent): content is Bundle | SharedBundle {
+  return "promptIds" in content && "version" in content;
 }
 
 function isCollectionContent(content: ShareContent): content is SharedCollection {
-  return "promptIds" in content && "prompts" in content;
+  return "promptIds" in content && "prompts" in content && !isBundleContent(content);
 }
 
 function isWorkflowContent(content: ShareContent): content is Workflow | SharedWorkflow {
   return "steps" in content;
 }
 
-function getWorkflowPrompts(
-  workflow: Workflow | SharedWorkflow,
+function getSharedPrompts(
+  content: Bundle | SharedBundle | Workflow | SharedWorkflow,
   fallback: ReadonlyMap<string, Prompt>
 ): ReadonlyMap<string, Prompt> {
-  return "prompts" in workflow
-    ? new Map(workflow.prompts.map((prompt) => [prompt.id, prompt]))
+  return "prompts" in content
+    ? new Map(content.prompts.map((prompt) => [prompt.id, prompt]))
     : fallback;
 }
 
@@ -192,8 +192,9 @@ function getSharePresentation(
   }
 
   if (isBundleContent(content)) {
-    const members = content.promptIds.map((id) => promptsMap.get(id));
-    const missingPromptIds = [...new Set(content.promptIds.filter((id) => !promptsMap.has(id)))];
+    const authorizedPrompts = getSharedPrompts(content, promptsMap);
+    const members = content.promptIds.map((id) => authorizedPrompts.get(id));
+    const missingPromptIds = [...new Set(content.promptIds.filter((id) => !authorizedPrompts.has(id)))];
     return {
       kindLabel,
       bodyHeading: "Bundle Contents",
@@ -209,7 +210,7 @@ function getSharePresentation(
   }
 
   if (isWorkflowContent(content)) {
-    const members = getWorkflowPrompts(content, promptsMap);
+    const members = getSharedPrompts(content, promptsMap);
     const missingPromptIds = [...new Set(content.steps
       .filter((step) => !members.has(step.promptId))
       .map((step) => step.promptId))];
@@ -285,8 +286,8 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
     if (isCollectionContent(content)) {
       return { ids: content.promptIds, prompts: new Map(content.prompts.map((prompt) => [prompt.id, prompt])) };
     }
-    if (isBundleContent(content)) return { ids: content.promptIds, prompts: promptsMap };
-    return { ids: [...new Set(content.steps.map((step) => step.promptId))], prompts: getWorkflowPrompts(content, promptsMap) };
+    if (isBundleContent(content)) return { ids: content.promptIds, prompts: getSharedPrompts(content, promptsMap) };
+    return { ids: [...new Set(content.steps.map((step) => step.promptId))], prompts: getSharedPrompts(content, promptsMap) };
   }, [shareData, promptsMap]);
   const workflowDefinition = useMemo<Workflow | null>(() => {
     const content = shareData?.content;

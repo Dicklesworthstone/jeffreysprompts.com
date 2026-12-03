@@ -366,6 +366,22 @@ describe("/api/share POST", () => {
     );
   });
 
+  it.each([
+    { promptIds: [] },
+    { promptIds: [REAL_PROMPT_ID, "removed-bundle-member"] },
+  ])("rejects an incomplete bundle without creating a link: %j", async ({ promptIds }) => {
+    const bundle = { ...bundles[0], id: "incomplete-share-bundle", promptIds };
+    bundles.push(bundle);
+    try {
+      const response = await POST(makeRequest({ contentType: "bundle", contentId: bundle.id }));
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: "Content not found." });
+      expect(mockCreateShareLink).not.toHaveBeenCalled();
+    } finally {
+      bundles.splice(bundles.indexOf(bundle), 1);
+    }
+  });
+
   it("creates share link for a workflow", async () => {
     const res = await POST(makeRequest({
       contentType: "workflow",

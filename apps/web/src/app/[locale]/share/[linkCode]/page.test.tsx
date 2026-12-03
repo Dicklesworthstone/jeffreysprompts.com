@@ -7,7 +7,7 @@ import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { RegistryProvider } from "@/contexts/registry-context";
 import { BasketProvider } from "@/contexts/basket-context";
-import type { SharedCollection, SharedWorkflow } from "@/lib/share-links/share-content";
+import type { SharedBundle, SharedCollection, SharedWorkflow } from "@/lib/share-links/share-content";
 import { readWorkflowDefinition } from "@/lib/workflow-export";
 import { trackHistoryView } from "@/lib/history/client";
 import JSZip from "jszip";
@@ -202,6 +202,43 @@ describe("SharePage", () => {
     expect(markdown).toContain(bundle.description);
     expect(markdown).toContain(`**Version:** ${bundle.version}`);
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])("uses authorized bundle members instead of a different browser catalog (protected=%s)", async (protectedLink) => {
+    const bundle: SharedBundle = {
+      ...bundles[0], id: "authorized-bundle", title: "Authorized bundle",
+      promptIds: [freshPrompt.id, secondPrompt.id, freshPrompt.id],
+      workflow: "Return to the first prompt after implementing the findings.",
+      whenToUse: ["Before sharing a release"], prompts: [secondPrompt, freshPrompt],
+    };
+    const stalePrompt = { ...freshPrompt, content: "Unrelated client catalog revision" };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/prompts") return catalogResponse([stalePrompt]);
+      if (protectedLink && !url.endsWith("/verify")) return Response.json({ requiresPassword: true }, { status: 401 });
+      return shareResponse(bundle, "bundle");
+    }));
+    render(<RegistryProvider><SharePage /></RegistryProvider>);
+    if (protectedLink) {
+      await screen.findByText("Password Protected");
+      expect(screen.queryByText(bundle.title)).not.toBeInTheDocument();
+      fireEvent.change(screen.getByPlaceholderText("Enter password"), { target: { value: "bundle-secret" } });
+      fireEvent.click(screen.getByRole("button", { name: "View Content" }));
+    }
+    const copy = await screen.findByRole("button", { name: "Copy Bundle" });
+    await waitFor(() => expect(copy).toBeEnabled());
+    fireEvent.click(copy);
+    await waitFor(() => expect(mockCopy).toHaveBeenCalledOnce());
+    const markdown = mockCopy.mock.calls[0][0] as string;
+    expect(markdown).toContain(bundle.workflow);
+    expect(markdown).toContain(`**Version:** ${bundle.version}`);
+    expect(markdown).toContain(secondPrompt.content);
+    expect(markdown.split(freshPrompt.content)).toHaveLength(3);
+    expect(markdown).not.toContain(stalePrompt.content);
+    fireEvent.click(screen.getByRole("button", { name: "Customize workflow" }));
+    const draft = JSON.parse((await screen.findByTestId("shared-workflow-draft")).textContent!);
+    expect(draft.steps.map((step: { promptId: string }) => step.promptId)).toEqual(bundle.promptIds);
+    expect(draft.steps[0].note).toBe(bundle.workflow);
+    expect(draft.whenToUse).toEqual(bundle.whenToUse);
   });
 
   it("copies refreshed workflow revisions in order with repeated steps and notes", async () => {

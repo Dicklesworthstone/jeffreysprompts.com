@@ -8,6 +8,7 @@ import { POST as createLink } from "../route";
 import { POST as verifyLink } from "./verify/route";
 import { GET as listOwnedLinks } from "../mine/route";
 import { prompts } from "@jeffreysprompts/core/prompts/registry";
+import { bundles } from "@jeffreysprompts/core/prompts/bundles";
 import { workflows } from "@jeffreysprompts/core/prompts/workflows";
 import { createShareLink, getShareLinkByCode } from "@/lib/share-links/share-link-store";
 import { USER_ID_COOKIE_NAME, createUserIdCookieValue } from "@/lib/user-id";
@@ -208,6 +209,64 @@ describe("/api/share/[code]", () => {
     expect(response.status).toBe(404);
     expect(await response.json()).not.toHaveProperty("content");
     expect((await getShareLinkByCode(link.linkCode))?.viewCount).toBe(0);
+  });
+
+  it.each([false, true])("resolves a complete bundle for preparation after authorization (protected=%s)", async protectedLink => {
+    const selected = [prompts[1], prompts[0]];
+    const bundle = {
+      ...bundles[0], id: "shared-preparation-bundle",
+      title: "Plan, document, and revisit",
+      promptIds: [selected[0].id, selected[1].id, selected[0].id],
+      workflow: "Revisit the first prompt after documenting the decision.",
+      whenToUse: ["Before a substantial release."],
+    };
+    bundles.push(bundle);
+    try {
+      const request = (path: string, method = "GET", body?: unknown) => new NextRequest(
+        `http://localhost/api/share${path}`, {
+          method, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          headers: { "Content-Type": "application/json", "x-forwarded-for": "198.51.100.224" },
+        },
+      );
+      const created = await createLink(request("", "POST", {
+        contentType: "bundle", contentId: bundle.id, password: protectedLink ? "bundle-secret" : null,
+      }));
+      expect(created.status).toBe(200);
+      const { linkCode } = await created.json();
+      const path = `/${linkCode}`;
+      const context = makeContext(linkCode);
+
+      if (protectedLink) {
+        const locked = await GET(request(path), context);
+        expect(locked.status).toBe(401);
+        expect(await locked.json()).toEqual({ requiresPassword: true });
+        const denied = await verifyLink(request(path + "/verify", "POST", { password: "wrong" }), context);
+        expect(denied.status).toBe(401);
+        expect(await denied.json()).not.toHaveProperty("content");
+        expect((await getShareLinkByCode(linkCode))?.viewCount).toBe(0);
+      }
+
+      const read = () => protectedLink
+        ? verifyLink(request(path + "/verify", "POST", { password: "bundle-secret" }), context)
+        : GET(request(path), context);
+      const response = await read();
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      const payload = await response.json();
+      expect(payload.link.contentType).toBe("bundle");
+      expect(payload.content).toEqual({ ...bundle, prompts: selected });
+      expect((await getShareLinkByCode(linkCode))?.viewCount).toBe(1);
+
+      // A later catalog change must not produce a partial document or count
+      // an unsuccessful visit, even when the visitor knows the password.
+      bundle.promptIds = [selected[0].id, "removed-bundle-member", selected[0].id];
+      const unavailable = await read();
+      expect(unavailable.status).toBe(404);
+      expect(await unavailable.json()).not.toHaveProperty("content");
+      expect((await getShareLinkByCode(linkCode))?.viewCount).toBe(1);
+    } finally {
+      bundles.splice(bundles.indexOf(bundle), 1);
+    }
   });
 
   it("shares the exact custom workflow through verification, owner settings and revocation", async () => {

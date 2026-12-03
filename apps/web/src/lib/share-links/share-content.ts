@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { MAX_WORKFLOW_FILE_BYTES, workflowDefinitionSchema, getPrompt, type Prompt } from "@jeffreysprompts/core/prompts";
-import { getBundle } from "@jeffreysprompts/core/prompts/bundles";
+import { getBundle, type Bundle } from "@jeffreysprompts/core/prompts/bundles";
 import { getWorkflow, type Workflow } from "@jeffreysprompts/core/prompts/workflows";
 
 export const MAX_COLLECTION_PROMPTS = 50;
@@ -38,6 +38,10 @@ export interface SharedWorkflow extends Workflow {
   prompts: Prompt[];
 }
 
+export interface SharedBundle extends Bundle {
+  prompts: Prompt[];
+}
+
 /** Resolve identical content for both public and password-protected share links. */
 export function resolveShareContent(link: {
   contentType: string;
@@ -46,7 +50,19 @@ export function resolveShareContent(link: {
   workflow?: ShareWorkflow | null;
 }) {
   if (link.contentType === "prompt") return getPrompt(link.contentId) ?? null;
-  if (link.contentType === "bundle") return getBundle(link.contentId) ?? null;
+  if (link.contentType === "bundle") {
+    const bundle = getBundle(link.contentId);
+    if (!bundle?.promptIds.length) return null;
+    const prompts: Prompt[] = [];
+    for (const id of new Set(bundle.promptIds)) {
+      const prompt = getPrompt(id);
+      if (!prompt) return null;
+      prompts.push(prompt);
+    }
+    // Resolve the complete authorized catalog together. Keep promptIds intact
+    // so repeated members and authored order survive recipient preparation.
+    return { ...bundle, prompts } satisfies SharedBundle;
+  }
   if (link.contentType === "workflow") {
     const parsed = shareWorkflowSchema.safeParse(link.workflow ?? getWorkflow(link.contentId));
     if (!parsed.success) return null;
