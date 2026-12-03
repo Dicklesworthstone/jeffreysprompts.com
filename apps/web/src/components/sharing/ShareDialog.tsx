@@ -51,6 +51,11 @@ import { ClientDate } from "@/components/ClientDate";
 import { cn } from "@/lib/utils";
 import { copyToClipboard } from "@/lib/clipboard";
 import { trackEvent } from "@/lib/analytics";
+import {
+  MAX_COLLECTION_TITLE_LENGTH,
+  shareCollectionSchema,
+  type ShareCollection,
+} from "@/lib/share-links/share-content";
 
 // Types
 export type ShareableContentType =
@@ -64,6 +69,8 @@ export type ShareableContentType =
 export interface ShareLink {
   linkCode: string;
   url: string;
+  contentId?: string;
+  contentTitle?: string;
   password: string | null;
   isPasswordProtected?: boolean;
   isActive?: boolean;
@@ -79,6 +86,8 @@ export interface ShareDialogProps {
   contentType: ShareableContentType;
   contentId: string;
   contentTitle: string;
+  /** Ordered basket selection. The server assigns its collection ID. */
+  collection?: ShareCollection;
   /** Existing share link if one already exists */
   existingShare?: ShareLink | null;
   /** Whether the content is currently public (in Swap Meet) */
@@ -149,6 +158,7 @@ export function ShareDialog({
   contentType,
   contentId,
   contentTitle,
+  collection,
   existingShare,
   isPublic = false,
   onShareCreated,
@@ -165,6 +175,7 @@ export function ShareDialog({
   const [passwordEnabled, setPasswordEnabled] = useState(hasPassword(existingShare));
   const [password, setPassword] = useState("");
   const [expiration, setExpiration] = useState<string>(getExpirationValue(existingShare));
+  const [collectionTitle, setCollectionTitle] = useState(collection?.title ?? contentTitle);
 
   // Derived state
   const shareUrl = existingShare?.url || null;
@@ -173,6 +184,11 @@ export function ShareDialog({
     existingShare?.isPasswordProtected || existingShare?.password
   );
   const contentTypeLabel = getContentTypeLabel(contentType);
+  const displayTitle = existingShare?.contentTitle ??
+    (contentType === "collection" ? collectionTitle.trim() || contentTitle : contentTitle);
+  const validCollection = contentType !== "collection" || shareCollectionSchema.safeParse({
+    title: collectionTitle.trim(), promptIds: collection?.promptIds,
+  }).success;
 
   useEffect(() => {
     if (!isDialogOpen) return;
@@ -180,7 +196,8 @@ export function ShareDialog({
     setPasswordEnabled(hasPassword(existingShare));
     setPassword("");
     setExpiration(getExpirationValue(existingShare));
-  }, [isDialogOpen, existingShare]);
+    setCollectionTitle(existingShare?.contentTitle ?? collection?.title ?? contentTitle);
+  }, [isDialogOpen, existingShare, collection?.title, contentTitle]);
 
   const handleCopyLink = useCallback(async () => {
     if (!shareUrl) return;
@@ -198,6 +215,7 @@ export function ShareDialog({
   }, [shareUrl, contentType, contentId, success, toastError]);
 
   const handleCreateShare = useCallback(async () => {
+    if (isCreating || !validCollection) return;
     setIsCreating(true);
     try {
       const response = await fetch("/api/share", {
@@ -207,6 +225,9 @@ export function ShareDialog({
         body: JSON.stringify({
           contentType,
           contentId,
+          ...(contentType === "collection" && collection ? {
+            collection: { title: collectionTitle.trim(), promptIds: collection.promptIds },
+          } : {}),
           password: passwordEnabled ? password : null,
           expiresIn: expiration !== "never" ? parseInt(expiration, 10) : null,
         }),
@@ -221,6 +242,8 @@ export function ShareDialog({
       const newShare: ShareLink = {
         linkCode: data.linkCode,
         url: data.url,
+        contentId: data.contentId ?? contentId,
+        contentTitle: displayTitle,
         password: passwordEnabled ? password : null,
         isPasswordProtected: passwordEnabled,
         expiresAt: data.expiresAt,
@@ -239,6 +262,11 @@ export function ShareDialog({
   }, [
     contentType,
     contentId,
+    collection,
+    collectionTitle,
+    displayTitle,
+    isCreating,
+    validCollection,
     passwordEnabled,
     password,
     expiration,
@@ -276,7 +304,7 @@ export function ShareDialog({
     (platform: "twitter" | "linkedin") => {
       if (!shareUrl) return;
 
-      const text = `Check out "${contentTitle}" on JeffreysPrompts`;
+      const text = `Check out "${displayTitle}" on JeffreysPrompts`;
       let url: string;
 
       if (platform === "twitter") {
@@ -288,7 +316,7 @@ export function ShareDialog({
       window.open(url, "_blank", "noopener,noreferrer,width=600,height=400");
       trackEvent("share_social", { platform, contentType, contentId });
     },
-    [shareUrl, contentTitle, contentType, contentId]
+    [shareUrl, displayTitle, contentType, contentId]
   );
 
   const handleVisibilityToggle = useCallback(
@@ -322,11 +350,27 @@ export function ShareDialog({
             Share {contentTypeLabel}
           </DialogTitle>
           <DialogDescription>
-            Create a shareable link for &quot;{contentTitle}&quot;
+            Create a shareable link for &quot;{displayTitle}&quot;
           </DialogDescription>
         </DialogHeader>
 
         <DialogBody className="space-y-6">
+          {contentType === "collection" && !hasExistingShare && (
+            <div className="space-y-2">
+              <Label htmlFor="share-collection-title">Collection name</Label>
+              <Input
+                id="share-collection-title"
+                value={collectionTitle}
+                onChange={(event) => setCollectionTitle(event.target.value)}
+                maxLength={MAX_COLLECTION_TITLE_LENGTH}
+                disabled={isCreating}
+              />
+              <p className="text-sm text-neutral-500">
+                Share these {collection?.promptIds.length ?? 0} prompts in their current order.
+                Changing your basket later will not change this selection.
+              </p>
+            </div>
+          )}
           {/* Make Public Section (for prompts only) */}
           {contentType === "prompt" && (
             <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-4 dark:border-neutral-800 dark:bg-neutral-900/50">
@@ -488,7 +532,7 @@ export function ShareDialog({
                 {/* Create button */}
                 <Button
                   onClick={handleCreateShare}
-                  disabled={isCreating || (passwordEnabled && !password)}
+                  disabled={isCreating || !validCollection || (passwordEnabled && !password.trim())}
                   className="w-full"
                 >
                   <Link2 className="mr-2 h-4 w-4" />

@@ -4,25 +4,14 @@
  * Covers: create flow, existing share display, copy, revoke,
  * social share, password toggle, visibility toggle.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render as renderWithProviders, screen, fireEvent, waitFor } from "@testing-library/react";
+import { ToastProvider } from "@/components/ui/toast";
 import { ShareDialog, type ShareLink } from "./ShareDialog";
 
 // ---------------------------------------------------------------------------
 // Mocks
 // ---------------------------------------------------------------------------
-
-vi.mock("framer-motion", () => ({
-  motion: { div: (p: Record<string, unknown>) => <div {...p} /> },
-  AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  useReducedMotion: () => false,
-}));
-
-const mockSuccess = vi.fn();
-const mockError = vi.fn();
-vi.mock("@/components/ui/toast", () => ({
-  useToast: () => ({ success: mockSuccess, error: mockError }),
-}));
 
 const mockCopy = vi.fn().mockResolvedValue({ success: true });
 vi.mock("@/lib/clipboard", () => ({
@@ -55,6 +44,18 @@ const defaultProps = {
   contentTitle: "The Idea Wizard",
 };
 
+function render(ui: React.ReactElement) {
+  return renderWithProviders(ui, { wrapper: ToastProvider });
+}
+
+const collectionProps = {
+  ...defaultProps,
+  contentType: "collection" as const,
+  contentId: "basket",
+  contentTitle: "My prompt collection",
+  collection: { title: "My prompt collection", promptIds: ["robot-mode-maker", "idea-wizard"] },
+};
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -64,6 +65,8 @@ describe("ShareDialog", () => {
     vi.clearAllMocks();
     vi.stubGlobal("fetch", vi.fn());
   });
+
+  afterEach(() => vi.unstubAllGlobals());
 
   // --- Create flow (no existing share) ---
 
@@ -103,6 +106,85 @@ describe("ShareDialog", () => {
 
     await waitFor(() => {
       expect(mockFetch).toHaveBeenCalledWith("/api/share", expect.objectContaining({ method: "POST" }));
+    });
+  });
+
+  it("requires a collection name and enabled password before creating the ordered selection", async () => {
+    const onShareCreated = vi.fn();
+    const fetch = vi.fn().mockResolvedValue(Response.json({
+      linkCode: "collection12",
+      url: "https://jeffreysprompts.com/share/collection12",
+      contentId: "e5585443-8c23-4bd1-9f15-6456791d914f",
+      expiresAt: null,
+    }));
+    vi.stubGlobal("fetch", fetch);
+    render(<ShareDialog {...collectionProps} onShareCreated={onShareCreated} />);
+
+    const title = screen.getByRole("textbox", { name: "Collection name" });
+    const create = screen.getByRole("button", { name: "Create Share Link" });
+    fireEvent.change(title, { target: { value: "   " } });
+    expect(create).toBeDisabled();
+    fireEvent.click(create);
+    expect(fetch).not.toHaveBeenCalled();
+
+    fireEvent.change(title, { target: { value: "  Release preparation  " } });
+    fireEvent.click(screen.getByRole("switch", { name: "Password protection" }));
+    expect(create).toBeDisabled();
+    fireEvent.change(screen.getByPlaceholderText("Enter a password"), { target: { value: "   " } });
+    expect(create).toBeDisabled();
+    fireEvent.click(create);
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByPlaceholderText("Enter a password"), { target: { value: "release-passphrase" } });
+    expect(create).not.toBeDisabled();
+    fireEvent.click(create);
+
+    await waitFor(() => expect(onShareCreated).toHaveBeenCalledWith(expect.objectContaining({
+      linkCode: "collection12",
+      contentId: "e5585443-8c23-4bd1-9f15-6456791d914f",
+      contentTitle: "Release preparation",
+      isPasswordProtected: true,
+    })));
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][0]).toBe("/api/share");
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+      contentType: "collection", contentId: "basket",
+      collection: { title: "Release preparation", promptIds: ["robot-mode-maker", "idea-wizard"] },
+      password: "release-passphrase", expiresIn: null,
+    });
+  });
+
+  it("preserves collection details, password, and expiration when creation fails and is retried", async () => {
+    const onShareCreated = vi.fn();
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: "Sharing temporarily unavailable" }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({
+        linkCode: "retriedShare", url: "https://jeffreysprompts.com/share/retriedShare",
+        contentId: "e5585443-8c23-4bd1-9f15-6456791d914f", expiresAt: "2026-12-10T00:00:00.000Z",
+      }));
+    vi.stubGlobal("fetch", fetch);
+    render(<ShareDialog {...collectionProps} onShareCreated={onShareCreated} />);
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Collection name" }), { target: { value: "Review checklist" } });
+    fireEvent.click(screen.getByRole("switch", { name: "Password protection" }));
+    fireEvent.change(screen.getByPlaceholderText("Enter a password"), { target: { value: "review-passphrase" } });
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "ArrowDown" });
+    fireEvent.keyDown(await screen.findByRole("option", { name: "7 days" }), { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "Create Share Link" }));
+
+    await screen.findByText("Sharing temporarily unavailable");
+    expect(onShareCreated).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Collection name" })).toHaveValue("Review checklist");
+    expect(screen.getByPlaceholderText("Enter a password")).toHaveValue("review-passphrase");
+    expect(screen.getByRole("combobox")).toHaveTextContent("7 days");
+    expect(screen.getByRole("button", { name: "Create Share Link" })).not.toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Create Share Link" }));
+
+    await waitFor(() => expect(onShareCreated).toHaveBeenCalledOnce());
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][1].body).toBe(fetch.mock.calls[0][1].body);
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({
+      collection: { title: "Review checklist", promptIds: ["robot-mode-maker", "idea-wizard"] },
+      password: "review-passphrase", expiresIn: 7,
     });
   });
 

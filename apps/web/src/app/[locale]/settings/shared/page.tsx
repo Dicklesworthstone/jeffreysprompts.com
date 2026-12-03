@@ -24,7 +24,10 @@ import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
 import { getBundle } from "@jeffreysprompts/core/prompts/bundles";
 import { getWorkflow } from "@jeffreysprompts/core/prompts/workflows";
 
-function resolveContentTitle(contentType: string, contentId: string): string {
+function resolveContentTitle(contentType: string, contentId: string, serverTitle?: string | null): string {
+  // Collections have no global catalog entry. The owner-only API also knows
+  // newer titles than the catalog bundled with this client.
+  if (typeof serverTitle === "string" && serverTitle.trim()) return serverTitle;
   switch (contentType) {
     case "prompt": {
       const prompt = getPrompt(contentId);
@@ -47,6 +50,7 @@ interface ApiShareLink {
   code: string;
   contentType: "prompt" | "bundle" | "workflow" | "collection";
   contentId: string;
+  contentTitle?: string | null;
   viewCount: number;
   isPasswordProtected: boolean;
   expiresAt: string | null;
@@ -91,7 +95,7 @@ export default function SharedLinksPage() {
           viewCount: link.viewCount,
           createdAt: link.createdAt,
           contentType: link.contentType,
-          contentTitle: resolveContentTitle(link.contentType, link.contentId),
+          contentTitle: resolveContentTitle(link.contentType, link.contentId, link.contentTitle),
           contentId: link.contentId,
         }));
 
@@ -156,8 +160,8 @@ export default function SharedLinksPage() {
             My Shared Links
           </h1>
           <p className="mt-2 text-neutral-600 dark:text-neutral-400 max-w-2xl">
-            Manage share links you&apos;ve created for prompts, bundles, and
-            workflows. Revoke links anytime to stop sharing.
+            Manage share links you&apos;ve created for prompts, collections,
+            bundles, and workflows. Revoke links anytime to stop sharing.
           </p>
         </div>
       </div>
@@ -218,7 +222,7 @@ export default function SharedLinksPage() {
           </CardHeader>
           <CardContent className="text-sm text-muted-foreground space-y-3">
             <p>
-              Share links allow you to share prompts, bundles, and workflows
+              Share links allow you to share prompts, collections, bundles, and workflows
               with others without making them public in the Swap Meet.
             </p>
             <ul className="list-disc list-inside space-y-1.5 ml-1">

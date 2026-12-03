@@ -3,13 +3,12 @@
 /**
  * Public Share Page
  *
- * Shows shared content (prompt, bundle, workflow) with public access.
+ * Shows shared prompts, bundles, workflows, and collections with public access.
  * Features:
  * - Password protection support
  * - View tracking
- * - Save to library CTA (requires login)
- * - Fork/clone option
- * - Sign up CTA for non-authenticated users
+ * - Add shared prompts to the local basket
+ * - Download Markdown and Claude skills
  */
 
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
@@ -23,8 +22,9 @@ import {
   User,
   Calendar,
   Eye,
-  BookmarkPlus,
-  GitFork,
+  ShoppingBasket,
+  FileText,
+  Package,
   ArrowLeft,
   Sparkles,
   AlertCircle,
@@ -37,16 +37,19 @@ import { Card, CardContent } from "@/components/ui/card";
 import { useToast } from "@/components/ui/toast";
 import { HistoryTracker } from "@/components/history/HistoryTracker";
 import { useRegistry } from "@/contexts/registry-context";
+import { useBasket } from "@/hooks/use-basket";
 import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 import { copyToClipboard } from "@/lib/clipboard";
+import { exportPromptCollection } from "@/lib/prompt-export";
+import type { SharedCollection } from "@/lib/share-links/share-content";
 import { defaultLocale, localizeHref } from "@/i18n/config";
 import type { Prompt } from "@jeffreysprompts/core/prompts";
 import { generateBundleMarkdown, generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
 import type { Bundle } from "@jeffreysprompts/core/prompts/bundles";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 
-type ShareContent = Prompt | Bundle | Workflow;
+type ShareContent = Prompt | Bundle | Workflow | SharedCollection;
 
 // API response types
 interface ShareLinkInfo {
@@ -98,7 +101,11 @@ function isPromptContent(content: ShareContent): content is Prompt {
 }
 
 function isBundleContent(content: ShareContent): content is Bundle {
-  return "promptIds" in content;
+  return "promptIds" in content && !("prompts" in content);
+}
+
+function isCollectionContent(content: ShareContent): content is SharedCollection {
+  return "promptIds" in content && "prompts" in content;
 }
 
 function isWorkflowContent(content: ShareContent): content is Workflow {
@@ -126,6 +133,24 @@ function getSharePresentation(
       date: content.created,
       badges: [content.category, ...content.tags],
       missingPromptIds: [],
+    };
+  }
+
+  if (isCollectionContent(content)) {
+    // Use the authorized share response, even if this browser has an older catalog.
+    const members = new Map(content.prompts.map((prompt) => [prompt.id, prompt]));
+    const missingPromptIds = content.promptIds.filter((id) => !members.has(id));
+    return {
+      kindLabel,
+      bodyHeading: "Collection Contents",
+      copyLabel: "Copy Collection",
+      copyText: missingPromptIds.length ? "" : generateBundleMarkdown(
+        content.promptIds.map((id) => members.get(id)!), content.title
+      ),
+      author: null,
+      date: null,
+      badges: [`${content.promptIds.length} prompts`],
+      missingPromptIds,
     };
   }
 
@@ -195,6 +220,7 @@ export default function SharePage() {
 function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string }) {
   const router = useRouter();
   const { promptsMap } = useRegistry();
+  const { addItem, isInBasket } = useBasket();
   const { success, error: toastError } = useToast();
   const [copied, setCopied] = useState(false);
   const [password, setPassword] = useState("");
@@ -202,6 +228,7 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
   const [isVerifying, setIsVerifying] = useState(false);
   const [shareData, setShareData] = useState<ShareData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
   const verification = useRef<AbortController | null>(null);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -209,6 +236,18 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
   const presentation = useMemo(() => shareData?.content
     ? getSharePresentation(shareData.contentType, shareData.content, promptsMap)
     : null, [shareData, promptsMap]);
+  const selection = useMemo(() => {
+    const content = shareData?.content;
+    if (!content) return null;
+    if (isPromptContent(content)) {
+      return { ids: [content.id], prompts: new Map([[content.id, content]]) };
+    }
+    if (isCollectionContent(content)) {
+      return { ids: content.promptIds, prompts: new Map(content.prompts.map((prompt) => [prompt.id, prompt])) };
+    }
+    if (isBundleContent(content)) return { ids: content.promptIds, prompts: promptsMap };
+    return { ids: [...new Set(content.steps.map((step) => step.promptId))], prompts: promptsMap };
+  }, [shareData, promptsMap]);
 
   // Load share data from API
   useEffect(() => {
@@ -383,19 +422,35 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
     [password, linkCode, isVerifying]
   );
 
-  const handleSaveToLibrary = useCallback(() => {
-    toastError(
-      "Unavailable",
-      "Saving directly from public share links is not wired up yet."
-    );
-  }, [toastError]);
+  const handleAddToBasket = useCallback(() => {
+    if (!selection || presentation?.missingPromptIds.length) return;
+    const newIds = [...new Set(selection.ids)].filter((id) => !isInBasket(id));
+    newIds.forEach(addItem);
+    success(newIds.length ? "Added to basket" : "Already in your basket",
+      newIds.length ? `${newIds.length} ${newIds.length === 1 ? "prompt" : "prompts"} added` : "Every prompt in this selection is already saved.");
+    trackEvent("basket_add", { count: newIds.length, source: "share_page" });
+  }, [selection, presentation, isInBasket, addItem, success]);
 
-  const handleFork = useCallback(() => {
-    toastError(
-      "Unavailable",
-      "Forking directly from public share links is not wired up yet."
-    );
-  }, [toastError]);
+  const handleDownload = useCallback(async (format: "md" | "skill") => {
+    if (!selection || presentation?.missingPromptIds.length || exporting) return;
+    setExporting(true);
+    try {
+      const { blob, filename } = await exportPromptCollection(selection.ids, format, selection.prompts);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      setTimeout(() => { anchor.remove(); URL.revokeObjectURL(url); }, 100);
+      success("Downloaded", format === "skill" ? "Skills are ready to install" : "Markdown files are ready");
+      trackEvent("export", { format, count: selection.ids.length, source: "share_page" });
+    } catch {
+      toastError("Export failed", "Could not prepare this selection. Please try again.");
+    } finally {
+      setExporting(false);
+    }
+  }, [selection, presentation, exporting, success, toastError]);
 
   // Loading state
   if (isLoading) {
@@ -668,13 +723,17 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
                 </>
               )}
             </Button>
-            <Button variant="outline" size="lg" onClick={handleSaveToLibrary}>
-              <BookmarkPlus className="mr-2 h-5 w-5" />
-              Save to Library
+            <Button variant="outline" size="lg" onClick={handleAddToBasket} disabled={!selection || presentation.missingPromptIds.length > 0}>
+              <ShoppingBasket className="mr-2 h-5 w-5" />
+              Add to Basket
             </Button>
-            <Button variant="outline" size="lg" onClick={handleFork}>
-              <GitFork className="mr-2 h-5 w-5" />
-              Fork
+            <Button variant="outline" size="lg" onClick={() => void handleDownload("md")} disabled={exporting || !selection || presentation.missingPromptIds.length > 0}>
+              <FileText className="mr-2 h-5 w-5" />
+              Markdown Files
+            </Button>
+            <Button variant="outline" size="lg" onClick={() => void handleDownload("skill")} disabled={exporting || !selection || presentation.missingPromptIds.length > 0}>
+              <Package className="mr-2 h-5 w-5" />
+              Skills ZIP
             </Button>
           </div>
 

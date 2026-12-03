@@ -117,9 +117,19 @@ Builds what the agent would want to use, because it WILL be using it. JSON outpu
 Visit **[jeffreysprompts.com](https://jeffreysprompts.com)** to:
 
 1. Browse all prompts with search and filtering
-2. Click any prompt to copy it to your clipboard
+2. Copy a prompt, or fill its required variables in the preparation editor
 3. Add prompts to your basket for bulk export
-4. Download as markdown
+4. Download Markdown files or Claude skills
+5. Use **Share Collection** in the basket to name and share an ordered selection of up to 50 prompts
+
+Collection links support optional passwords and expiration dates. Recipients can copy the
+complete selection, add it to their own basket, or download its Markdown and skills.
+Manage and revoke your links at `/settings/shared`. A shared collection keeps its original
+membership and order while using the current catalog's prompt text; later basket changes
+do not alter an existing link.
+
+Quick copy uses saved template values and authored defaults. Missing or invalid inputs
+open the preparation editor, and drafts are rendered locally in the browser.
 
 ### CLI Tool
 

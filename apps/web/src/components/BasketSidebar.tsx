@@ -12,6 +12,7 @@ import {
   ShoppingBasket,
   Sparkles,
   Terminal,
+  Share2,
 } from "lucide-react";
 import { useBasket } from "@/hooks/use-basket";
 import { Button } from "./ui/button";
@@ -23,6 +24,8 @@ import { useRegistry } from "@/contexts/registry-context";
 import { generateInstallScript } from "@jeffreysprompts/core/export/skill-document";
 import { exportPromptCollection } from "@/lib/prompt-export";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
+import { ShareDialog, type ShareLink } from "./sharing/ShareDialog";
+import { MAX_COLLECTION_PROMPTS } from "@/lib/share-links/share-content";
 
 interface BasketSidebarProps {
   isOpen: boolean;
@@ -52,6 +55,8 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
   const [, setCopyFlash] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [isMounted, setIsMounted] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [basketShare, setBasketShare] = useState<{ selection: string; link: ShareLink } | null>(null);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prefersReducedMotion = useReducedMotion();
@@ -69,6 +74,12 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
   // A saved selection may be newer than the embedded/offline catalog. Keep its
   // IDs until the user removes them, so a background refresh can resolve them.
   const hasUnavailableItems = basketPrompts.length !== items.length;
+  const selection = JSON.stringify(items);
+  const currentSelection = useRef(selection);
+  const collection = useMemo(() => ({ title: "My prompt collection", promptIds: items }), [items]);
+  const existingShare = basketShare?.selection === selection ? basketShare.link : null;
+
+  useEffect(() => { currentSelection.current = selection; }, [selection]);
 
   useEffect(() => {
     return () => {
@@ -185,8 +196,9 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
   if (!isMounted) return null;
 
   return createPortal(
+    <>
     <AnimatePresence>
-      {isOpen && (
+      {isOpen && !sharing && (
         <>
           {/* Backdrop */}
           <motion.div
@@ -381,6 +393,21 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
                   </div>
 
                   <Button
+                    variant="outline"
+                    className="w-full h-11 rounded-xl font-bold border-2"
+                    onClick={() => setSharing(true)}
+                    disabled={hasUnavailableItems || items.length > MAX_COLLECTION_PROMPTS}
+                  >
+                    <Share2 className="h-4 w-4 mr-2" />
+                    Share Collection
+                  </Button>
+                  {items.length > MAX_COLLECTION_PROMPTS && (
+                    <p className="text-xs text-neutral-500">
+                      Choose up to {MAX_COLLECTION_PROMPTS} prompts to share as one collection.
+                    </p>
+                  )}
+
+                  <Button
                     variant="ghost"
                     className="w-full h-11 rounded-xl font-bold text-neutral-400 hover:text-rose-500 transition-colors"
                     onClick={handleClearBasket}
@@ -394,7 +421,24 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
           </motion.aside>
         </>
       )}
-    </AnimatePresence>,
+    </AnimatePresence>
+    <ShareDialog
+      key={selection}
+      open={isOpen && sharing}
+      onOpenChange={setSharing}
+      contentType="collection"
+      contentId="basket"
+      contentTitle={collection.title}
+      collection={collection}
+      existingShare={existingShare}
+      onShareCreated={(link) => {
+        if (currentSelection.current === selection) setBasketShare({ selection, link });
+      }}
+      onShareRevoked={() => setBasketShare((current) =>
+        current?.selection === selection && current.link.linkCode === existingShare?.linkCode ? null : current
+      )}
+    />
+    </>,
     document.body
   );
 }

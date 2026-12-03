@@ -8,7 +8,7 @@
  * @see @/components/BasketSidebar.tsx
  */
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BasketProvider } from "@/contexts/basket-context";
@@ -38,6 +38,30 @@ function TestWrapper({ children }: { children: React.ReactNode }) {
 // Helper to seed localStorage with basket items before render
 function seedBasket(promptIds: string[]) {
   localStorage.setItem("jfp-basket", JSON.stringify(promptIds));
+}
+
+function updateBasketFromAnotherTab(promptIds: string[]) {
+  const newValue = JSON.stringify(promptIds);
+  act(() => {
+    localStorage.setItem("jfp-basket", newValue);
+    window.dispatchEvent(new StorageEvent("storage", { key: "jfp-basket", newValue }));
+  });
+}
+
+function deferredResponse() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function createdCollection(linkCode: string) {
+  return Response.json({
+    linkCode,
+    url: `https://jeffreysprompts.com/share/${linkCode}`,
+    contentId: "e5585443-8c23-4bd1-9f15-6456791d914f",
+    expiresAt: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
 }
 
 describe("BasketSidebar", () => {
@@ -323,6 +347,164 @@ describe("BasketSidebar", () => {
 
       const copyButton = screen.getByText("Copy Install Command").closest("button");
       expect(copyButton).toBeInTheDocument();
+    });
+  });
+
+  describe("collection sharing", () => {
+    it("creates a named protected selection, reopens the same link, and recreates after revocation", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const ids = [REAL_PROMPT_IDS[2], REAL_PROMPT_IDS[0]];
+      const fetch = vi.fn()
+        .mockResolvedValueOnce(createdCollection("firstShare12"))
+        .mockResolvedValueOnce(Response.json({ success: true }))
+        .mockResolvedValueOnce(createdCollection("replacement1"));
+      vi.stubGlobal("fetch", fetch);
+      seedBasket(ids);
+      render(<TestWrapper><BasketSidebar isOpen onClose={mockOnClose} /></TestWrapper>);
+
+      await user.click(screen.getByRole("button", { name: "Share Collection" }));
+      expect(screen.getByRole("dialog", { name: "Share Collection" })).toBeInTheDocument();
+      await user.clear(screen.getByRole("textbox", { name: "Collection name" }));
+      await user.type(screen.getByRole("textbox", { name: "Collection name" }), "  Release planning  ");
+      await user.click(screen.getByRole("switch", { name: "Password protection" }));
+      await user.type(screen.getByPlaceholderText("Enter a password"), "team-passphrase");
+      fireEvent.keyDown(screen.getByRole("combobox"), { key: "ArrowDown" });
+      fireEvent.keyDown(await screen.findByRole("option", { name: "7 days" }), { key: "Enter" });
+      await user.click(screen.getByRole("button", { name: "Create Share Link" }));
+
+      await screen.findByDisplayValue("https://jeffreysprompts.com/share/firstShare12");
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(fetch.mock.calls[0][0]).toBe("/api/share");
+      expect(fetch.mock.calls[0][1].method).toBe("POST");
+      expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+        contentType: "collection", contentId: "basket",
+        collection: { title: "Release planning", promptIds: ids },
+        password: "team-passphrase", expiresIn: 7,
+      });
+      expect(screen.getByText("Password protected")).toBeInTheDocument();
+      expect(screen.getByText('Create a shareable link for "Release planning"')).toBeInTheDocument();
+
+      await user.click(screen.getByText("Close", { selector: "button" }));
+      await user.click(screen.getByRole("button", { name: "Share Collection" }));
+      expect(screen.getByDisplayValue("https://jeffreysprompts.com/share/firstShare12")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Create Share Link" })).not.toBeInTheDocument();
+      expect(fetch).toHaveBeenCalledOnce();
+
+      await user.click(screen.getByRole("button", { name: "Revoke Link" }));
+      await screen.findByRole("button", { name: "Create Share Link" });
+      expect(fetch).toHaveBeenNthCalledWith(2, "/api/share/firstShare12", expect.objectContaining({ method: "DELETE" }));
+      expect(screen.queryByDisplayValue("https://jeffreysprompts.com/share/firstShare12")).not.toBeInTheDocument();
+      expect(screen.queryByPlaceholderText("Enter a password")).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Create Share Link" }));
+      await screen.findByDisplayValue("https://jeffreysprompts.com/share/replacement1");
+      expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({
+        collection: { promptIds: ids }, password: null, expiresIn: null,
+      });
+    });
+
+    it("keeps the newer selection's link when an earlier creation completes late", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const earlier = deferredResponse();
+      const fetch = vi.fn()
+        .mockReturnValueOnce(earlier.promise)
+        .mockResolvedValueOnce(createdCollection("newSelection"));
+      vi.stubGlobal("fetch", fetch);
+      seedBasket([REAL_PROMPT_IDS[0]]);
+      render(<TestWrapper><BasketSidebar isOpen onClose={mockOnClose} /></TestWrapper>);
+
+      await user.click(screen.getByRole("button", { name: "Share Collection" }));
+      await user.click(screen.getByRole("button", { name: "Create Share Link" }));
+      expect(screen.getByRole("button", { name: "Creating..." })).toBeDisabled();
+
+      updateBasketFromAnotherTab([REAL_PROMPT_IDS[1], REAL_PROMPT_IDS[2]]);
+      await user.click(screen.getByRole("button", { name: "Create Share Link" }));
+      await screen.findByDisplayValue("https://jeffreysprompts.com/share/newSelection");
+      expect(JSON.parse(fetch.mock.calls[1][1].body).collection.promptIds).toEqual([REAL_PROMPT_IDS[1], REAL_PROMPT_IDS[2]]);
+
+      await act(async () => { earlier.resolve(createdCollection("oldSelection")); });
+
+      expect(screen.getByDisplayValue("https://jeffreysprompts.com/share/newSelection")).toBeInTheDocument();
+      expect(screen.queryByDisplayValue("https://jeffreysprompts.com/share/oldSelection")).not.toBeInTheDocument();
+      await user.click(screen.getByText("Close", { selector: "button" }));
+      await user.click(screen.getByRole("button", { name: "Share Collection" }));
+      expect(screen.getByDisplayValue("https://jeffreysprompts.com/share/newSelection")).toBeInTheDocument();
+    });
+
+    it("keeps the newer selection's link when an earlier revocation completes late", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const revocation = deferredResponse();
+      const fetch = vi.fn()
+        .mockResolvedValueOnce(createdCollection("oldSelection"))
+        .mockReturnValueOnce(revocation.promise)
+        .mockResolvedValueOnce(createdCollection("newSelection"));
+      vi.stubGlobal("fetch", fetch);
+      seedBasket([REAL_PROMPT_IDS[0]]);
+      render(<TestWrapper><BasketSidebar isOpen onClose={mockOnClose} /></TestWrapper>);
+
+      await user.click(screen.getByRole("button", { name: "Share Collection" }));
+      await user.click(screen.getByRole("button", { name: "Create Share Link" }));
+      await screen.findByDisplayValue("https://jeffreysprompts.com/share/oldSelection");
+      await user.click(screen.getByRole("button", { name: "Revoke Link" }));
+      expect(fetch).toHaveBeenNthCalledWith(2, "/api/share/oldSelection", expect.objectContaining({ method: "DELETE" }));
+
+      updateBasketFromAnotherTab([REAL_PROMPT_IDS[1]]);
+      await user.click(screen.getByRole("button", { name: "Create Share Link" }));
+      await screen.findByDisplayValue("https://jeffreysprompts.com/share/newSelection");
+      await act(async () => { revocation.resolve(Response.json({ success: true })); });
+
+      expect(screen.getByDisplayValue("https://jeffreysprompts.com/share/newSelection")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Create Share Link" })).not.toBeInTheDocument();
+      await user.click(screen.getByText("Close", { selector: "button" }));
+      await user.click(screen.getByRole("button", { name: "Share Collection" }));
+      expect(screen.getByDisplayValue("https://jeffreysprompts.com/share/newSelection")).toBeInTheDocument();
+    });
+
+    it("requires unavailable basket members to be removed before sharing", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+      seedBasket([REAL_PROMPT_IDS[0], "unavailable-selection-member"]);
+      render(<TestWrapper><BasketSidebar isOpen onClose={mockOnClose} /></TestWrapper>);
+
+      const share = screen.getByRole("button", { name: "Share Collection" });
+      expect(share).toBeDisabled();
+      await user.click(share);
+      expect(screen.queryByRole("dialog", { name: "Share Collection" })).not.toBeInTheDocument();
+      expect(fetch).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "Remove unavailable-selection-member from basket" }));
+      expect(screen.getByRole("button", { name: "Share Collection" })).not.toBeDisabled();
+    });
+
+    it("blocks 51 available prompts and allows sharing after reducing the selection to 50", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const catalog = Array.from({ length: 51 }, (_, index) => ({
+        ...prompts[0], id: `selection-prompt-${index}`, title: `Selection prompt ${index}`,
+      }));
+      const fetch = vi.fn()
+        .mockResolvedValueOnce(Response.json({
+          schemaVersion: 1, version: "2.0.0", generatedAt: "2026-01-01T00:00:00.000Z",
+          prompts: catalog, meta: { promptCount: catalog.length },
+        }))
+        .mockResolvedValueOnce(createdCollection("maxSelection"));
+      vi.stubGlobal("fetch", fetch);
+      seedBasket(catalog.map((prompt) => prompt.id));
+      render(
+        <RegistryProvider>
+          <TestWrapper><BasketSidebar isOpen onClose={mockOnClose} /></TestWrapper>
+        </RegistryProvider>
+      );
+      await screen.findByText("Selection prompt 50");
+      expect(screen.queryByText("Unavailable in this catalog")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Share Collection" })).toBeDisabled();
+      expect(screen.getByText("Choose up to 50 prompts to share as one collection.")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Share Collection" }));
+      expect(fetch).toHaveBeenCalledOnce();
+
+      await user.click(screen.getByRole("button", { name: "Remove Selection prompt 50 from basket" }));
+      await user.click(screen.getByRole("button", { name: "Share Collection" }));
+      await user.click(screen.getByRole("button", { name: "Create Share Link" }));
+      await screen.findByDisplayValue("https://jeffreysprompts.com/share/maxSelection");
+      expect(JSON.parse(fetch.mock.calls[1][1].body).collection.promptIds).toEqual(catalog.slice(0, 50).map((prompt) => prompt.id));
     });
   });
 
