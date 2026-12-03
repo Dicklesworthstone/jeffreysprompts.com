@@ -229,7 +229,7 @@ describe("BundleCard", () => {
     const detail = within(screen.getByRole("region", { name: "Bundle details" }));
     await waitFor(() => expect(detail.getByRole("heading", { level: 1 })).toHaveTextContent(current.title));
     expect(grid.getByText(current.title)).toBeInTheDocument();
-    const download = detail.getByRole("link", { name: "Download as SKILL.md" });
+    const download = detail.getByRole("link", { name: "Download original SKILL.md" });
     const content = decodeURIComponent(download.getAttribute("href")!.split(",").slice(1).join(","));
     expect(content).toContain(alpha.content);
     expect(content).toContain(beta.content);
@@ -237,8 +237,9 @@ describe("BundleCard", () => {
 
     act(() => { window.dispatchEvent(new Event("online")); });
     await waitFor(() => expect(grid.getByRole("button", { name: "Install" })).toBeDisabled());
-    expect(detail.getByRole("status")).toHaveTextContent("unavailable-member");
-    expect(detail.queryByRole("link", { name: "Download as SKILL.md" })).not.toBeInTheDocument();
+    expect(detail.getAllByRole("status").some((status) => status.textContent?.includes("unavailable-member"))).toBe(true);
+    expect(detail.getByRole("button", { name: "Copy prepared bundle" })).toBeDisabled();
+    expect(detail.queryByRole("link", { name: "Download original SKILL.md" })).not.toBeInTheDocument();
 
     act(() => { window.dispatchEvent(new Event("online")); });
     await waitFor(() => expect(grid.getByText("No bundles available yet.")).toBeInTheDocument());

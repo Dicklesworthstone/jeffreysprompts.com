@@ -274,10 +274,10 @@ describe("SharePage", () => {
 
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(`Unavailable: ${prompts[0].id}`));
     expect(screen.getByRole("button", { name: "Copy Bundle" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Copy" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Copy template" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Add to Basket" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Markdown Files" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Skills ZIP" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Template Markdown" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Template skills ZIP" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Customize workflow" })).toBeEnabled();
     expect(screen.queryByText(prompts[0].content, { exact: false })).not.toBeInTheDocument();
     expect(screen.queryByText(freshPrompt.content, { exact: false })).not.toBeInTheDocument();
@@ -325,7 +325,7 @@ describe("SharePage", () => {
     vi.stubGlobal("fetch", fetch);
     render(<RegistryProvider><SharePage /></RegistryProvider>);
 
-    const buttonName = format === "md" ? "Markdown Files" : "Skills ZIP";
+    const buttonName = format === "md" ? "Template Markdown" : "Template skills ZIP";
     await waitFor(() => expect(screen.getByRole("button", { name: buttonName })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: buttonName }));
     await waitFor(() => expect(createUrl).toHaveBeenCalledOnce());
@@ -361,7 +361,7 @@ describe("SharePage", () => {
     fireEvent.click(screen.getByRole("button", { name: "View Content" }));
     await waitFor(() => expect(screen.getByRole("heading", { name: sharedCollection.title })).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "Copy Collection" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Skills ZIP" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Template skills ZIP" })).toBeEnabled();
   });
 
   it("adds every unique workflow prompt to the persisted basket without replacing existing selections", async () => {
@@ -428,7 +428,7 @@ describe("SharePage", () => {
     });
     const fetch = vi.mocked(globalThis.fetch);
     render(<RegistryProvider><SharePage /></RegistryProvider>);
-    const button = await screen.findByRole("button", { name: "Markdown Files" });
+    const button = await screen.findByRole("button", { name: "Template Markdown" });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
     await waitFor(() => expect(click).toHaveBeenCalledOnce());
@@ -559,6 +559,55 @@ describe("SharePage", () => {
     expect(screen.getByText(`${prompts[0].id} — Unavailable in this catalog`)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy Workflow" })).toBeDisabled();
     expect(screen.queryByText(prompts[0].content, { exact: false })).not.toBeInTheDocument();
+  });
+
+  it("prepares an authorized single prompt locally while retaining its reusable template", async () => {
+    const fetch = vi.fn(async () => shareResponse(preparedPrompt, "prompt"));
+    vi.stubGlobal("fetch", fetch);
+    render(<SharePage />);
+    const copy = await screen.findByRole("button", { name: "Copy Prompt" });
+    expect(copy).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Download prepared Markdown" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Template Markdown" })).toBeEnabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "Step 1 Project" }), { target: { value: "Private project" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Step 1 Style" }), { target: { value: "full" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Step 1 additional context" }), { target: { value: "Private source material" } });
+    expect(copy).toBeEnabled();
+    fireEvent.click(copy);
+    await waitFor(() => expect(mockCopy).toHaveBeenCalledWith("Review Private project in full mode.\n\n---\n\n**Context:**\nPrivate source material"));
+    fireEvent.click(screen.getByRole("button", { name: "Copy template" }));
+    await waitFor(() => expect(mockCopy).toHaveBeenLastCalledWith(preparedPrompt.content));
+    expect(fetch).toHaveBeenCalledOnce();
+    const stored = Array.from({ length: localStorage.length }, (_, index) =>
+      localStorage.getItem(localStorage.key(index)!)).join("\n");
+    expect(stored).not.toContain("Private project");
+    expect(stored).not.toContain("Private source material");
+  });
+
+  it("requires authorization before collection preparation and clears inputs when navigating to another link", async () => {
+    const collection: SharedCollection = { ...sharedCollection, prompts: [preparedPrompt, secondPrompt] };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/verify")
+      ? shareResponse(collection, "collection", mockParams.linkCode)
+      : Response.json({ requiresPassword: true }, { status: 401 })));
+    const view = render(<SharePage />);
+    await screen.findByText("Password Protected");
+    expect(screen.queryByRole("textbox", { name: "Step 1 Project" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Enter password"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "View Content" }));
+    const input = await screen.findByRole("textbox", { name: "Step 1 Project" });
+    expect(screen.getByRole("button", { name: "Copy Collection" })).toBeDisabled();
+    fireEvent.change(input, { target: { value: "Only for the first link" } });
+    expect(screen.getByRole("button", { name: "Copy Collection" })).toBeEnabled();
+
+    mockParams.linkCode = "second-collection";
+    view.rerender(<SharePage />);
+    await screen.findByText("Password Protected");
+    expect(screen.queryByRole("textbox", { name: "Step 1 Project" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Only for the first link/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Enter password"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "View Content" }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Step 1 Project" })).toHaveValue(""));
+    expect(screen.getByRole("button", { name: "Copy Collection" })).toBeDisabled();
   });
 
   it("prepares repeated shared workflow steps from the authorized prompts despite an empty local catalog", async () => {

@@ -26,6 +26,9 @@ import { exportPromptCollection } from "@/lib/prompt-export";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { ShareDialog, type ShareLink } from "./sharing/ShareDialog";
 import { MAX_COLLECTION_PROMPTS } from "@/lib/share-links/share-content";
+import { MAX_EXPORT_IDS } from "@/lib/export-request";
+import { PromptCollectionPreparation } from "./PromptCollectionPreparation";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 
 interface BasketSidebarProps {
   isOpen: boolean;
@@ -56,6 +59,8 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
   const [exporting, setExporting] = useState(false);
   const [isMounted, setIsMounted] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const prepareButtonRef = useRef<HTMLButtonElement>(null);
   const [basketShare, setBasketShare] = useState<{ selection: string; link: ShareLink } | null>(null);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -198,7 +203,7 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
   return createPortal(
     <>
     <AnimatePresence>
-      {isOpen && !sharing && (
+      {isOpen && !sharing && !preparing && (
         <>
           {/* Backdrop */}
           <motion.div
@@ -339,9 +344,22 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
                 >
                   {hasUnavailableItems && (
                     <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                      Unavailable items stay in your basket. Exports include the {basketPrompts.length} available {basketPrompts.length === 1 ? "prompt" : "prompts"}.
+                      Unavailable items stay in your basket. Template exports include the {basketPrompts.length} available {basketPrompts.length === 1 ? "prompt" : "prompts"}. Remove unavailable items to prepare the complete collection.
                     </p>
                   )}
+                  <Button
+                    ref={prepareButtonRef}
+                    variant="outline"
+                    className="w-full h-11 rounded-xl font-bold border-2"
+                    onClick={() => setPreparing(true)}
+                    disabled={hasUnavailableItems || items.length > MAX_EXPORT_IDS}
+                  >
+                    <FileText className="h-4 w-4 mr-2" />
+                    Prepare Prompts
+                  </Button>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    Fill inputs and add context before copying or downloading. The options below export reusable templates.
+                  </p>
                   <Button
                     onClick={handleCopyInstallCommand}
                     disabled={basketPrompts.length === 0}
@@ -422,6 +440,28 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
         </>
       )}
     </AnimatePresence>
+    <Dialog open={isOpen && preparing} onOpenChange={setPreparing}>
+      <DialogContent
+        size="xl"
+        className="max-h-[90vh] overflow-y-auto"
+        closeButtonLabel="Back to basket"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          requestAnimationFrame(() => prepareButtonRef.current?.focus());
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>Prepare your basket</DialogTitle>
+          <DialogDescription>Fill each prompt locally, then copy or download the complete prepared collection.</DialogDescription>
+        </DialogHeader>
+        <PromptCollectionPreparation
+          promptIds={items}
+          promptsMap={promptsMap}
+          title="My prompt collection"
+          exportId="basket"
+        />
+      </DialogContent>
+    </Dialog>
     <ShareDialog
       key={selection}
       open={isOpen && sharing}

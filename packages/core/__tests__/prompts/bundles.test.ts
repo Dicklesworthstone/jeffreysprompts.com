@@ -163,6 +163,23 @@ describe("getBundlePrompts", () => {
       expect(resolvedIds).toEqual(bundle.promptIds);
     }
   });
+
+  it("resolves each repeated member independently in bundle order", () => {
+    const prompt = prompts[0];
+    const bundle = { ...bundles[0], promptIds: [prompt.id, prompt.id] };
+    const prepared = [
+      { ...prompt, content: "First prepared use" },
+      { ...prompt, content: "Second prepared use" },
+    ];
+    const lookups: Array<[string, number]> = [];
+    const resolved = getBundlePrompts(bundle, (id, index) => {
+      lookups.push([id, index]);
+      return prepared[index];
+    });
+    expect(lookups).toEqual([[prompt.id, 0], [prompt.id, 1]]);
+    expect(resolved).toEqual(prepared);
+  });
+
 });
 
 // ---------------------------------------------------------------------------
@@ -250,4 +267,24 @@ describe("generateBundleSkillMd", () => {
       expect(md).toContain(`### ${prompt.title}`);
     }
   });
+
+  it("exports distinct prepared values for repeated members without changing their provenance", () => {
+    const prompt = prompts[0];
+    const bundle = { ...bundles[0], promptIds: [prompt.id, prompt.id] };
+    const prepared = [
+      { ...prompt, content: "Prepare the first release." },
+      { ...prompt, content: "Review the second release." },
+    ];
+    const md = generateBundleSkillMd(bundle, (_id, index) => prepared[index]);
+    expect(md).toContain(`prompts: ["${prompt.id}", "${prompt.id}"]`);
+    expect(md.indexOf(prepared[0].content)).toBeLessThan(md.indexOf(prepared[1].content));
+    expect(md).not.toContain(prompt.content);
+    expect(md).toContain(bundle.workflow!);
+    expect(md).toContain(`version: ${bundle.version}`);
+    expect(md).toContain(`author: ${bundle.author}`);
+    expect(md).toContain(`source: https://jeffreysprompts.com/bundles/${bundle.id}`);
+    expect(getPrompt(prompt.id)).toBe(prompt);
+    expect(prompt.content).not.toBe(prepared[0].content);
+  });
+
 });

@@ -103,9 +103,13 @@ export function getBundle(id: string): Bundle | undefined {
 /**
  * Get all prompts in a bundle
  */
-export function getBundlePrompts(bundle: Bundle, promptsMap?: Map<string, Prompt>): Prompt[] {
+export type BundlePromptSource = ReadonlyMap<string, Prompt>
+  | ((id: string, index: number) => Prompt | undefined);
+
+export function getBundlePrompts(bundle: Bundle, source?: BundlePromptSource): Prompt[] {
   return bundle.promptIds
-    .map((id) => promptsMap ? promptsMap.get(id) : getPrompt(id))
+    .map((id, index) => typeof source === "function" ? source(id, index)
+      : source ? source.get(id) : getPrompt(id))
     .filter((p): p is Prompt => p !== undefined);
 }
 
@@ -113,8 +117,8 @@ export function getBundlePrompts(bundle: Bundle, promptsMap?: Map<string, Prompt
  * Generate SKILL.md content for a bundle (combined skill)
  * Creates a single skill file containing all prompts in the bundle
  */
-export function generateBundleSkillMd(bundle: Bundle, promptsMap?: Map<string, Prompt>): string {
-  const prompts = getBundlePrompts(bundle, promptsMap);
+export function generateBundleSkillMd(bundle: Bundle, source?: BundlePromptSource): string {
+  const prompts = getBundlePrompts(bundle, source);
 
   const frontmatter = [
     "---",

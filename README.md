@@ -402,6 +402,52 @@ The Bun CLI's `search` and `suggest` commands combine `--category` with any requ
 Search keeps these filters for local prompts, current-account library scopes, and offline
 fallback; semantic suggestions rerank only matching candidates.
 
+### Prepare Prompts, Collections, and Bundles
+
+Choose **Prepare Prompts** in the basket to fill required inputs, select options,
+load text files, and add context before copying or downloading a complete collection.
+Bundle pages and shared prompt, bundle, and collection pages expose the same preparation
+controls. Repeated uses in a bundle can have different inputs. Preparation runs locally
+and works with the catalog already loaded in the browser; filled values are kept in
+the current preparation session.
+
+Prepared downloads include complete Markdown documents, individual Markdown or skill
+ZIPs for collections, and a combined SKILL.md for bundles. Bundle exports retain their
+author, version, instructions, and prompt order. Original template downloads remain
+available separately and preserve reusable placeholders.
+
+The Bun CLI also accepts `--inputs <file>` and `--fill` for individual prompts,
+multiple IDs, `--all`, and curated or named bundles:
+
+```bash
+jfp export idea-wizard readme-reviser --inputs inputs.json --output-dir ./prepared
+jfp export --bundle getting-started --inputs inputs.json --stdout
+jfp export idea-wizard --fill --stdout
+```
+
+For prompt selections and bundles, keys under `steps` are prompt IDs. Shared variables
+apply to every selected prompt; per-prompt variables override them, and context is
+appended literally:
+
+```json
+{
+  "variables": { "PROJECT_NAME": "My project" },
+  "steps": {
+    "idea-wizard": {
+      "context": "Focus on the first release and the deployment constraints."
+    },
+    "readme-reviser": {
+      "variables": { "PROJECT_NAME": "Public documentation" }
+    }
+  }
+}
+```
+
+File-type variable values in CLI input JSON are local file paths; path-type values remain
+literal strings. Workflow exports continue to use their authored step IDs. The complete
+selection is validated before output files are written. Omit both preparation flags to
+export the original reusable templates.
+
 ### Robot Mode
 
 The CLI is designed **agent-first**. When an AI coding agent uses `jfp`:

@@ -11,6 +11,7 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { ReportDialog } from "@/components/reporting/ReportDialog";
 import { HistoryTracker } from "@/components/history/HistoryTracker";
 import { ReviewList } from "@/components/reviews";
+import { PromptCollectionPreparation } from "@/components/PromptCollectionPreparation";
 
 const iconMap: Record<BundleIcon, ComponentType<{ className?: string }>> = {
   sparkles: Sparkles,
@@ -136,15 +137,28 @@ export function BundleDetails({
               </section>
             )}
 
+            <section aria-labelledby="bundle-preparation-heading">
+              <h2 id="bundle-preparation-heading" className="text-xl font-semibold text-neutral-900 dark:text-white mb-4">
+                Prepare this bundle
+              </h2>
+              <PromptCollectionPreparation
+                promptIds={bundle.promptIds}
+                promptsMap={promptsMap}
+                title={bundle.title}
+                exportId={bundle.id}
+                bundle={bundle}
+              />
+            </section>
+
             {/* Included Prompts */}
             <section>
               <h2 className="text-xl font-semibold text-neutral-900 dark:text-white mb-4">
                 Included Prompts
               </h2>
               <div className="space-y-4">
-                {prompts.map((prompt) => (
+                {prompts.map((prompt, index) => (
                   <div
-                    key={prompt.id}
+                    key={`${index}-${prompt.id}`}
                     className="bg-white dark:bg-neutral-900/50 border dark:border-neutral-800 rounded-lg p-4 hover:border-violet-200 dark:hover:border-violet-800 transition-colors"
                   >
                     <div className="flex items-start justify-between gap-4 mb-2">
@@ -198,7 +212,7 @@ export function BundleDetails({
             {/* Install card */}
             <div className="sticky top-20 bg-white dark:bg-neutral-900/50 border dark:border-neutral-800 rounded-lg p-6">
               <h3 className="font-semibold text-neutral-900 dark:text-white mb-4">
-                Install this Bundle
+                Install original templates
               </h3>
 
               {missingPromptIds.length > 0 ? (
@@ -225,12 +239,15 @@ export function BundleDetails({
               {/* Download as SKILL.md */}
               <div className="mb-4">
                 <label className="text-xs text-neutral-500 dark:text-neutral-400 mb-2 block">
-                  Claude Code Skill
+                  Original bundle template
                 </label>
                 <DownloadSkillButton
                   bundleId={bundle.id}
                   skillContent={skillMdContent ?? ""}
                 />
+                <p className="mt-2 text-xs text-neutral-500 dark:text-neutral-400">
+                  Original templates keep their placeholders. Use the prepared downloads after filling inputs for this session.
+                </p>
               </div>
 
                 </>
@@ -300,7 +317,7 @@ function DownloadSkillButton({
       className="inline-flex items-center justify-center gap-2 w-full px-4 py-2 bg-violet-600 hover:bg-violet-700 text-white rounded-lg text-sm font-medium transition-colors"
     >
       <Download className="w-4 h-4" />
-      Download as SKILL.md
+      Download original SKILL.md
     </a>
   );
 }

@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BasketProvider } from "@/contexts/basket-context";
 import { RegistryProvider } from "@/contexts/registry-context";
 import { prompts } from "@jeffreysprompts/core/prompts/registry";
+import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { ToastProvider } from "@/components/ui/toast";
 import { BasketSidebar } from "./BasketSidebar";
 
@@ -574,6 +575,82 @@ describe("BasketSidebar", () => {
       const skillsButton = screen.getByText("Skills ZIP").closest("button")!;
       expect(skillsButton).toBeInTheDocument();
       expect(skillsButton).not.toBeDisabled();
+    });
+  });
+
+  describe("prepared basket exports", () => {
+    const template: Prompt = {
+      ...prompts[0], id: "basket-preparation", title: "Basket preparation",
+      content: "Prepare {{PROJECT}} carefully before releasing.",
+      variables: [{ name: "PROJECT", label: "Project", type: "text", required: true }],
+    };
+    const another: Prompt = { ...template, id: "basket-follow-up", title: "Follow-up preparation" };
+
+    function loadCatalog() {
+      const fetch = vi.fn().mockResolvedValueOnce(Response.json({
+        schemaVersion: 1, version: "2.0.0", generatedAt: "2026-01-01T00:00:00.000Z",
+        prompts: [template, another], meta: { promptCount: 2 },
+      })).mockRejectedValue(new TypeError("offline"));
+      vi.stubGlobal("fetch", fetch);
+      return fetch;
+    }
+
+    it("prepares the current basket offline while retaining original template downloads", async () => {
+      const fetch = loadCatalog();
+      seedBasket([template.id]);
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+      render(<RegistryProvider><TestWrapper>
+        <BasketSidebar isOpen onClose={mockOnClose} />
+      </TestWrapper></RegistryProvider>);
+      const prepare = screen.getByRole("button", { name: "Prepare Prompts" });
+      await waitFor(() => expect(prepare).toBeEnabled());
+      fireEvent.click(prepare);
+      await screen.findByRole("dialog", { name: "Prepare your basket" });
+      const download = screen.getByRole("button", { name: "Download prepared Markdown" });
+      expect(download).toBeDisabled();
+      fireEvent.change(screen.getByRole("textbox", { name: "Step 1 Project" }), { target: { value: "Private release" } });
+      fireEvent.change(screen.getByRole("textbox", { name: "Step 1 additional context" }), { target: { value: "Local review notes" } });
+      expect(download).toBeEnabled();
+      fireEvent.click(download);
+      await waitFor(() => expect(mockCreateObjectURL).toHaveBeenCalledOnce());
+      const prepared = await (mockCreateObjectURL.mock.calls[0][0] as Blob).text();
+      expect(prepared).toContain("Prepare Private release carefully before releasing.");
+      expect(prepared).toContain("Local review notes");
+      expect(localStorage.getItem("jfp-basket")).toBe(JSON.stringify([template.id]));
+      expect(fetch).toHaveBeenCalledOnce();
+
+      fireEvent.click(screen.getByRole("button", { name: "Back to basket" }));
+      fireEvent.click(await screen.findByRole("button", { name: "MD Files" }));
+      await waitFor(() => expect(mockCreateObjectURL).toHaveBeenCalledTimes(2));
+      const original = await (mockCreateObjectURL.mock.calls[1][0] as Blob).text();
+      expect(original).toContain(template.content);
+      expect(original).not.toContain("Private release");
+      expect(original).not.toContain("Local review notes");
+    });
+
+    it("discards prepared values when another tab replaces the basket selection", async () => {
+      loadCatalog();
+      seedBasket([template.id]);
+      render(<RegistryProvider><TestWrapper>
+        <BasketSidebar isOpen onClose={mockOnClose} />
+      </TestWrapper></RegistryProvider>);
+      const prepare = screen.getByRole("button", { name: "Prepare Prompts" });
+      await waitFor(() => expect(prepare).toBeEnabled());
+      fireEvent.click(prepare);
+      const input = await screen.findByRole("textbox", { name: "Step 1 Project" });
+      fireEvent.change(input, { target: { value: "Previous selection only" } });
+      updateBasketFromAnotherTab([another.id]);
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Step 1 Project" })).toHaveValue(""));
+      expect(screen.getByRole("button", { name: "Download prepared Markdown" })).toBeDisabled();
+      expect(screen.queryByText(/Previous selection only/)).not.toBeInTheDocument();
+    });
+
+    it("requires the complete selection before opening preparation", () => {
+      seedBasket([REAL_PROMPT_IDS[0], "unavailable-basket-prompt"]);
+      render(<TestWrapper><BasketSidebar isOpen onClose={mockOnClose} /></TestWrapper>);
+      expect(screen.getByRole("button", { name: "Prepare Prompts" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "MD Files" })).toBeEnabled();
+      expect(screen.queryByRole("dialog", { name: "Prepare your basket" })).not.toBeInTheDocument();
     });
   });
 

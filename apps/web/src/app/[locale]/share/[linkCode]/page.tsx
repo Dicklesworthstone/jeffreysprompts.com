@@ -40,6 +40,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { useToast } from "@/components/ui/toast";
 import { HistoryTracker } from "@/components/history/HistoryTracker";
 import { WorkflowDetails } from "@/components/workflow-details";
+import { PromptCollectionPreparation } from "@/components/PromptCollectionPreparation";
 import { useRegistry } from "@/contexts/registry-context";
 import { useBasket } from "@/hooks/use-basket";
 import { cn } from "@/lib/utils";
@@ -403,7 +404,7 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
     if (result.success) {
       setCopied(true);
       if ("vibrate" in navigator) navigator.vibrate(50);
-      success("Copied to clipboard", `${presentation.kindLabel} copied`, { duration: 3000 });
+      success("Copied to clipboard", `${presentation.kindLabel} template copied`, { duration: 3000 });
       trackEvent("share_copy", { linkCode });
       if (copiedTimer.current) clearTimeout(copiedTimer.current);
       copiedTimer.current = setTimeout(() => setCopied(false), 2000);
@@ -752,7 +753,7 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
                   ) : (
                     <>
                       <Copy className="mr-2 h-4 w-4" />
-                      Copy
+                      Copy template
                     </>
                   )}
                 </Button>}
@@ -766,6 +767,15 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
                     <p className="mt-2">Unavailable: {presentation.missingPromptIds.join(", ")}</p>
                     <p className="mt-2">Copying will be available when every prompt is available.</p>
                   </div>
+                ) : selection ? (
+                  <PromptCollectionPreparation
+                    promptIds={selection.ids}
+                    promptsMap={selection.prompts}
+                    title={content.title}
+                    exportId={content.id}
+                    bundle={isBundleContent(content) ? content : undefined}
+                    copyLabel={presentation.copyLabel}
+                  />
                 ) : (
                   <pre className="whitespace-pre-wrap font-mono text-sm leading-relaxed text-neutral-700 dark:text-neutral-300">
                     {presentation.copyText}
@@ -775,32 +785,30 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
             </CardContent>
           </Card>
 
+          {!workflowDefinition && (
+            <p className="mb-4 text-sm text-muted-foreground">
+              Template downloads keep the original placeholders. Use the preparation controls above to export your filled values.
+            </p>
+          )}
           {/* Action Buttons */}
           <div className="mb-8 flex flex-wrap items-center gap-3">
-            {!workflowDefinition && <Button size="lg" onClick={handleCopy} disabled={!presentation.copyText || presentation.missingPromptIds.length > 0}>
-              {copied ? (
-                <>
-                  <Check className="mr-2 h-5 w-5" />
-                  Copied!
-                </>
-              ) : (
-                <>
-                  <Copy className="mr-2 h-5 w-5" />
-                  {presentation.copyLabel}
-                </>
-              )}
-            </Button>}
+            {!workflowDefinition && presentation.missingPromptIds.length > 0 && (
+              <Button size="lg" disabled>
+                <Copy className="mr-2 h-5 w-5" />
+                {presentation.copyLabel}
+              </Button>
+            )}
             <Button variant="outline" size="lg" onClick={handleAddToBasket} disabled={!selection || presentation.missingPromptIds.length > 0}>
               <ShoppingBasket className="mr-2 h-5 w-5" />
               Add to Basket
             </Button>
             {!workflowDefinition && <Button variant="outline" size="lg" onClick={() => void handleDownload("md")} disabled={exporting || !selection || presentation.missingPromptIds.length > 0}>
               <FileText className="mr-2 h-5 w-5" />
-              Markdown Files
+              Template Markdown
             </Button>}
             {!workflowDefinition && <Button variant="outline" size="lg" onClick={() => void handleDownload("skill")} disabled={exporting || !selection || presentation.missingPromptIds.length > 0}>
               <Package className="mr-2 h-5 w-5" />
-              Skills ZIP
+              Template skills ZIP
             </Button>}
             <Button variant="outline" size="lg" onClick={() => {
               setEditorMounted(true);
