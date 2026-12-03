@@ -829,4 +829,100 @@ describe("WorkflowBuilder", () => {
     expect(screen.getByRole("textbox", { name: "Step 1 Source code" })).toHaveValue(large);
   });
 
+  it("shares repeated steps and handoff notes without session context, and manages the same link after reopening", async () => {
+    const workflow = {
+      id: "review-repeat", title: "Review Repeat", description: "Review twice", whenToUse: [],
+      steps: [
+        { id: "first", promptId: "prompt-alpha", note: "Start the review" },
+        { id: "again", promptId: "prompt-alpha", note: "Recheck the revised work" },
+      ],
+    };
+    storedDraft = JSON.stringify(workflow);
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ linkCode: "workflow-first", url: "https://jeffreysprompts.com/share/workflow-first", contentId: "snapshot-one", expiresAt: null }))
+      .mockResolvedValueOnce(Response.json({ success: true }));
+    vi.stubGlobal("fetch", fetch);
+    render(<WorkflowBuilder />);
+    fireEvent.change(screen.getByLabelText("Step 1 additional context"), { target: { value: "PRIVATE_SESSION_CONTEXT" } });
+    fireEvent.click(screen.getByRole("button", { name: "Share Workflow" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Share Workflow" }));
+    fireEvent.click(dialog.getByRole("switch", { name: "Password protection" }));
+    fireEvent.change(dialog.getByPlaceholderText("Enter a password"), { target: { value: "team-password" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Create Share Link" }));
+    await screen.findByDisplayValue("https://jeffreysprompts.com/share/workflow-first");
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+      contentType: "workflow", contentId: "review-repeat", workflow, password: "team-password", expiresIn: null,
+    });
+    expect(fetch.mock.calls[0][1].body).not.toContain("PRIVATE_SESSION_CONTEXT");
+    fireEvent.click(dialog.getByText("Close", { selector: "button" }));
+    fireEvent.click(screen.getByRole("button", { name: "Share Workflow" }));
+    expect(screen.getByDisplayValue("https://jeffreysprompts.com/share/workflow-first")).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Revoke Link" }));
+    await screen.findByRole("button", { name: "Create Share Link" });
+    expect(fetch).toHaveBeenNthCalledWith(2, "/api/share/workflow-first", expect.objectContaining({ method: "DELETE" }));
+    expect(screen.queryByDisplayValue("https://jeffreysprompts.com/share/workflow-first")).not.toBeInTheDocument();
+  });
+
+  it("keeps the current workflow link when an earlier definition finishes sharing late", async () => {
+    storedDraft = JSON.stringify({
+      id: "first-draft", title: "First Draft", description: "First version", whenToUse: [],
+      steps: [{ id: "first", promptId: "prompt-alpha", note: "Review" }],
+    });
+    let finishEarlier!: (response: Response) => void;
+    const earlier = new Promise<Response>((resolve) => { finishEarlier = resolve; });
+    const fetch = vi.fn().mockReturnValueOnce(earlier).mockResolvedValueOnce(Response.json({
+      linkCode: "new-workflow", url: "https://jeffreysprompts.com/share/new-workflow", contentId: "snapshot-new", expiresAt: null,
+    }));
+    vi.stubGlobal("fetch", fetch);
+    render(<WorkflowBuilder />);
+    fireEvent.click(screen.getByRole("button", { name: "Share Workflow" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create Share Link" }));
+    fireEvent.click(screen.getByText("Close", { selector: "button" }));
+    fireEvent.change(screen.getByPlaceholderText("Workflow title..."), { target: { value: "New Draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Share Workflow" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create Share Link" }));
+    await screen.findByDisplayValue("https://jeffreysprompts.com/share/new-workflow");
+    await act(async () => finishEarlier(Response.json({
+      linkCode: "old-workflow", url: "https://jeffreysprompts.com/share/old-workflow", contentId: "snapshot-old", expiresAt: null,
+    })));
+    expect(screen.getByDisplayValue("https://jeffreysprompts.com/share/new-workflow")).toBeInTheDocument();
+    expect(screen.queryByDisplayValue("https://jeffreysprompts.com/share/old-workflow")).not.toBeInTheDocument();
+    expect(JSON.parse(fetch.mock.calls[0][1].body).workflow.title).toBe("First Draft");
+    expect(JSON.parse(fetch.mock.calls[1][1].body).workflow.title).toBe("New Draft");
+  });
+
+  it("allows sharing a reusable workflow before its required session inputs are filled", async () => {
+    const prompt: Prompt = {
+      id: "required-share", title: "Required share", description: "Fill before running", category: "testing",
+      tags: ["testing"], author: "Test", version: "1.0.0", created: "2026-01-01", content: "Review {{PROJECT}} carefully.",
+      variables: [{ name: "PROJECT", label: "Project", type: "text", required: true }],
+    };
+    storedDraft = JSON.stringify({
+      title: "Reusable review", description: "A team template", whenToUse: [],
+      steps: [{ id: "first", promptId: prompt.id, note: "Fill in your own project" }],
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      schemaVersion: 1, version: "1.0.0", generatedAt: "2026-01-01T00:00:00.000Z", prompts: [prompt],
+      meta: { promptCount: 1 },
+    })));
+    render(<RegistryProvider><WorkflowBuilder /></RegistryProvider>);
+    await waitFor(() => expect(screen.getByLabelText("Step 1 Project")).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Copy as Markdown" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Share Workflow" })).toBeEnabled();
+    fireEvent.change(screen.getByPlaceholderText("Workflow title..."), { target: { value: "x".repeat(201) } });
+    expect(screen.getByRole("button", { name: "Share Workflow" })).toBeDisabled();
+    expect(screen.getByText(/Before sharing:/)).toBeInTheDocument();
+  });
+
+  it("does not share a workflow containing unavailable prompts", () => {
+    storedDraft = JSON.stringify({
+      title: "Unavailable review", description: "Keep this definition", whenToUse: [],
+      steps: [{ id: "first", promptId: "withdrawn-prompt", note: "Keep this note" }],
+    });
+    render(<WorkflowBuilder />);
+    expect(screen.getByRole("button", { name: "Share Workflow" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Download editable JSON" })).toBeEnabled();
+  });
+
 });

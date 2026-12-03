@@ -39,13 +39,14 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { useToast } from "@/components/ui/toast";
 import { HistoryTracker } from "@/components/history/HistoryTracker";
+import { WorkflowDetails } from "@/components/workflow-details";
 import { useRegistry } from "@/contexts/registry-context";
 import { useBasket } from "@/hooks/use-basket";
 import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 import { copyToClipboard } from "@/lib/clipboard";
 import { exportPromptCollection } from "@/lib/prompt-export";
-import type { SharedCollection } from "@/lib/share-links/share-content";
+import type { SharedCollection, SharedWorkflow } from "@/lib/share-links/share-content";
 import { defaultLocale, localizeHref } from "@/i18n/config";
 import type { Prompt } from "@jeffreysprompts/core/prompts";
 import { generateBundleMarkdown, generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
@@ -53,7 +54,7 @@ import { safeExportId } from "@/lib/export-request";
 import type { Bundle } from "@jeffreysprompts/core/prompts/bundles";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 
-type ShareContent = Prompt | Bundle | Workflow | SharedCollection;
+type ShareContent = Prompt | Bundle | Workflow | SharedCollection | SharedWorkflow;
 
 const WorkflowBuilder = dynamic(() => import("@/components/workflow-builder").then((module) => module.WorkflowBuilder));
 
@@ -114,8 +115,17 @@ function isCollectionContent(content: ShareContent): content is SharedCollection
   return "promptIds" in content && "prompts" in content;
 }
 
-function isWorkflowContent(content: ShareContent): content is Workflow {
+function isWorkflowContent(content: ShareContent): content is Workflow | SharedWorkflow {
   return "steps" in content;
+}
+
+function getWorkflowPrompts(
+  workflow: Workflow | SharedWorkflow,
+  fallback: ReadonlyMap<string, Prompt>
+): ReadonlyMap<string, Prompt> {
+  return "prompts" in workflow
+    ? new Map(workflow.prompts.map((prompt) => [prompt.id, prompt]))
+    : fallback;
 }
 
 function sharedPromptIds(content: ShareContent): string[] {
@@ -199,15 +209,16 @@ function getSharePresentation(
   }
 
   if (isWorkflowContent(content)) {
+    const members = getWorkflowPrompts(content, promptsMap);
     const missingPromptIds = [...new Set(content.steps
-      .filter((step) => !promptsMap.has(step.promptId))
+      .filter((step) => !members.has(step.promptId))
       .map((step) => step.promptId))];
     return {
       kindLabel,
       bodyHeading: "Workflow",
       copyLabel: "Copy Workflow",
       copyText: missingPromptIds.length ? ""
-        : generateWorkflowMarkdown(content, (id) => promptsMap.get(id)),
+        : generateWorkflowMarkdown(content, (id) => members.get(id)),
       author: null,
       date: null,
       badges: [`${content.steps.length} steps`],
@@ -275,8 +286,18 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
       return { ids: content.promptIds, prompts: new Map(content.prompts.map((prompt) => [prompt.id, prompt])) };
     }
     if (isBundleContent(content)) return { ids: content.promptIds, prompts: promptsMap };
-    return { ids: [...new Set(content.steps.map((step) => step.promptId))], prompts: promptsMap };
+    return { ids: [...new Set(content.steps.map((step) => step.promptId))], prompts: getWorkflowPrompts(content, promptsMap) };
   }, [shareData, promptsMap]);
+  const workflowDefinition = useMemo<Workflow | null>(() => {
+    const content = shareData?.content;
+    if (!content || !isWorkflowContent(content)) return null;
+    // Resolved prompt bodies are separate from the portable, editable definition.
+    return {
+      id: content.id, title: content.title, description: content.description,
+      steps: content.steps.map(({ id, promptId, note }) => ({ id, promptId, note })),
+      whenToUse: content.whenToUse,
+    };
+  }, [shareData]);
   const workflowDraft = useMemo(() => shareData?.content
     ? sharedWorkflowDraft(shareData.content) : null, [shareData]);
 
@@ -467,10 +488,10 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
     setExporting(true);
     try {
       const content = shareData?.content;
-      // Bundles and workflows carry ordering and handoff notes that separate
-      // prompt files cannot preserve. Export their complete shared document.
+      // Preserve the bundle's guidance in one document. Workflow downloads
+      // go through the preparation controls so required inputs are respected.
       const { blob, filename } = format === "md" && content && presentation?.copyText &&
-        (isBundleContent(content) || isWorkflowContent(content))
+        isBundleContent(content)
         ? {
           blob: new Blob([presentation.copyText], { type: "text/markdown; charset=utf-8" }),
           filename: `${await safeExportId(content.id)}.md`,
@@ -625,7 +646,7 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-neutral-50 to-white dark:from-neutral-950 dark:to-neutral-900">
-      {shareData.contentId ? (
+      {shareData.contentId && (!workflowDefinition || shareData.contentId === workflowDefinition.id) ? (
         <HistoryTracker
           resourceType={shareData.contentType}
           resourceId={shareData.contentId}
@@ -712,7 +733,7 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
                 <h2 className="text-lg font-semibold text-neutral-900 dark:text-white">
                   {presentation.bodyHeading}
                 </h2>
-                <Button
+                {!workflowDefinition && <Button
                   variant="outline"
                   size="sm"
                   onClick={handleCopy}
@@ -733,10 +754,12 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
                       Copy
                     </>
                   )}
-                </Button>
+                </Button>}
               </div>
               <div className="p-6">
-                {presentation.missingPromptIds.length ? (
+                {workflowDefinition && selection ? (
+                  <WorkflowDetails workflow={workflowDefinition} promptSnapshot={selection.prompts} copyLabel="Copy Workflow" />
+                ) : presentation.missingPromptIds.length ? (
                   <div role="status" className="text-sm text-amber-700 dark:text-amber-400">
                     <p>Some prompts in this shared {presentation.kindLabel.toLowerCase()} are unavailable in the current catalog.</p>
                     <p className="mt-2">Unavailable: {presentation.missingPromptIds.join(", ")}</p>
@@ -753,7 +776,7 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
 
           {/* Action Buttons */}
           <div className="mb-8 flex flex-wrap items-center gap-3">
-            <Button size="lg" onClick={handleCopy} disabled={!presentation.copyText || presentation.missingPromptIds.length > 0}>
+            {!workflowDefinition && <Button size="lg" onClick={handleCopy} disabled={!presentation.copyText || presentation.missingPromptIds.length > 0}>
               {copied ? (
                 <>
                   <Check className="mr-2 h-5 w-5" />
@@ -765,19 +788,19 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
                   {presentation.copyLabel}
                 </>
               )}
-            </Button>
+            </Button>}
             <Button variant="outline" size="lg" onClick={handleAddToBasket} disabled={!selection || presentation.missingPromptIds.length > 0}>
               <ShoppingBasket className="mr-2 h-5 w-5" />
               Add to Basket
             </Button>
-            <Button variant="outline" size="lg" onClick={() => void handleDownload("md")} disabled={exporting || !selection || presentation.missingPromptIds.length > 0}>
+            {!workflowDefinition && <Button variant="outline" size="lg" onClick={() => void handleDownload("md")} disabled={exporting || !selection || presentation.missingPromptIds.length > 0}>
               <FileText className="mr-2 h-5 w-5" />
               Markdown Files
-            </Button>
-            <Button variant="outline" size="lg" onClick={() => void handleDownload("skill")} disabled={exporting || !selection || presentation.missingPromptIds.length > 0}>
+            </Button>}
+            {!workflowDefinition && <Button variant="outline" size="lg" onClick={() => void handleDownload("skill")} disabled={exporting || !selection || presentation.missingPromptIds.length > 0}>
               <Package className="mr-2 h-5 w-5" />
               Skills ZIP
-            </Button>
+            </Button>}
             <Button variant="outline" size="lg" onClick={() => {
               setEditorMounted(true);
               setIsCustomizing((value) => !value);
@@ -786,6 +809,13 @@ function ShareLinkPage({ linkCode, locale }: { linkCode: string; locale: string 
               {isCustomizing ? "Hide workflow editor" : "Customize workflow"}
             </Button>
           </div>
+          {workflowDefinition && (
+            <p className="mb-8 text-sm text-muted-foreground">
+              Use Customize workflow to make a separate draft here. You can also download
+              editable JSON and import it in the{" "}
+              <Link className="underline" href={localizeHref(locale, "/workflows")}>Workflow Builder</Link>.
+            </p>
+          )}
 
           {editorMounted && workflowDraft && (
             <Card id="shared-workflow-builder" className="mb-8" hidden={!isCustomizing} role="region" aria-label="Your workflow draft">

@@ -13,6 +13,7 @@ import {
   Search,
   X,
   ChevronDown,
+  Share2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -26,6 +27,8 @@ import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import { compileExport } from "@/lib/export-request";
 import { downloadWorkflow, readWorkflowDefinition, type WorkflowExportFormat } from "@/lib/workflow-export";
 import { WorkflowStepInputs, useWorkflowPreparation } from "@/components/workflow-step-inputs";
+import { ShareDialog, type ShareLink } from "@/components/sharing/ShareDialog";
+import { shareWorkflowSchema } from "@/lib/share-links/share-content";
 
 interface WorkflowBuilderProps {
   className?: string;
@@ -91,6 +94,8 @@ export function WorkflowBuilder({ className, onExport, initialWorkflow, draftSto
   const [searchQuery, setSearchQuery] = useState("");
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [workflowShare, setWorkflowShare] = useState<{ definition: string; link: ShareLink } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const hasDraft = !!(draft.steps.length || draft.title.trim() || draft.description.trim());
   const hasDraftRef = useRef(hasDraft);
@@ -176,6 +181,14 @@ export function WorkflowBuilder({ className, onExport, initialWorkflow, draftSto
 
   const preparation = useWorkflowPreparation(workflow, promptsMap);
   const hasUnavailableSteps = draft.steps.some((step) => !promptsMap.has(step.promptId));
+  const shareDefinition = useMemo(() => ({
+    ...workflow, id: draft.id || workflow.id, description: draft.description,
+  }), [workflow, draft.id, draft.description]);
+  const shareValidation = useMemo(() => shareWorkflowSchema.safeParse(shareDefinition), [shareDefinition]);
+  const definition = JSON.stringify(shareDefinition);
+  const currentDefinition = useRef(definition);
+  const existingShare = workflowShare?.definition === definition ? workflowShare.link : null;
+  useEffect(() => { currentDefinition.current = definition; }, [definition]);
 
   const replaceDraft = useCallback((replacement: Workflow, message: string) => {
     if (hasDraftRef.current && !window.confirm(message)) return false;
@@ -458,6 +471,10 @@ export function WorkflowBuilder({ className, onExport, initialWorkflow, draftSto
       )}
       {draft.steps.length > 0 && (
         <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => setSharing(true)} disabled={hasUnavailableSteps || !shareValidation.success}>
+            <Share2 className="w-4 h-4 mr-2" />
+            Share Workflow
+          </Button>
           <Button variant="outline" onClick={() => handleDownload("json")} disabled={exporting}>
             <Download className="w-4 h-4 mr-2" />
             Download editable JSON
@@ -478,9 +495,30 @@ export function WorkflowBuilder({ className, onExport, initialWorkflow, draftSto
       )}
       {draft.steps.length > 0 && (
         <p className="text-xs text-muted-foreground">
-          Filled values are used for copy and document downloads in this session. Editable JSON saves the reusable steps and notes.
+          Filled values are used for copy and document downloads in this session. Editable JSON and share links save the reusable steps and notes.
         </p>
       )}
+      {draft.steps.length > 0 && !shareValidation.success && (
+        <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
+          Before sharing: {shareValidation.error.issues[0]?.message}
+        </p>
+      )}
+      <ShareDialog
+        key={definition}
+        open={sharing}
+        onOpenChange={setSharing}
+        contentType="workflow"
+        contentId={shareDefinition.id}
+        contentTitle={shareDefinition.title}
+        workflow={shareDefinition}
+        existingShare={existingShare}
+        onShareCreated={(link) => {
+          if (currentDefinition.current === definition) setWorkflowShare({ definition, link });
+        }}
+        onShareRevoked={() => setWorkflowShare((current) =>
+          current?.definition === definition && current.link.linkCode === existingShare?.linkCode ? null : current
+        )}
+      />
       {Object.keys(preparation.inputs.steps ?? {}).length > 0 && (
         <Button type="button" variant="ghost" size="sm" onClick={preparation.reset} disabled={exporting}>Reset filled values</Button>
       )}

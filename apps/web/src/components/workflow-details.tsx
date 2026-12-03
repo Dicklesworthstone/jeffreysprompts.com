@@ -20,9 +20,18 @@ export function WorkflowDetails({
   workflow: initialWorkflow,
   workflowId = initialWorkflow?.id ?? "",
   showOverview = false,
-}: { workflow?: Workflow; workflowId?: string; showOverview?: boolean }) {
+  promptSnapshot,
+  copyLabel = "Copy as Markdown",
+}: {
+  workflow?: Workflow;
+  workflowId?: string;
+  showOverview?: boolean;
+  /** Authorized shared definitions use their own prompts, independently of the local catalog. */
+  promptSnapshot?: ReadonlyMap<string, Prompt>;
+  copyLabel?: string;
+}) {
   const { promptsMap, workflowsMap, source, initialized } = useRegistry();
-  const workflow = source === "embedded"
+  const workflow = promptSnapshot ? initialWorkflow : source === "embedded"
     ? initialWorkflow ?? workflowsMap.get(workflowId)
     : workflowsMap.get(workflowId);
 
@@ -34,12 +43,12 @@ export function WorkflowDetails({
     );
   }
 
-  return <PreparedWorkflowDetails key={workflow.id} workflow={workflow} promptsMap={promptsMap} showOverview={showOverview} />;
+  return <PreparedWorkflowDetails key={workflow.id} workflow={workflow} promptsMap={promptSnapshot ?? promptsMap} showOverview={showOverview} copyLabel={copyLabel} trackCatalogHistory={promptSnapshot === undefined} />;
 }
 
 function PreparedWorkflowDetails({
-  workflow, promptsMap, showOverview,
-}: { workflow: Workflow; promptsMap: ReadonlyMap<string, Prompt>; showOverview: boolean }) {
+  workflow, promptsMap, showOverview, copyLabel, trackCatalogHistory,
+}: { workflow: Workflow; promptsMap: ReadonlyMap<string, Prompt>; showOverview: boolean; copyLabel: string; trackCatalogHistory: boolean }) {
   const locale = useLocale();
   const [exporting, setExporting] = useState(false);
   const { success, error } = useToast();
@@ -70,7 +79,7 @@ function PreparedWorkflowDetails({
       );
       if (result.success) {
         success("Copied workflow", `${workflow.steps.length} steps copied`);
-        trackHistoryView({ resourceType: "workflow", resourceId: workflow.id, source: "workflow_copy" });
+        if (trackCatalogHistory) trackHistoryView({ resourceType: "workflow", resourceId: workflow.id, source: "workflow_copy" });
       } else {
         error("Failed to copy", "Please try again");
       }
@@ -145,7 +154,7 @@ function PreparedWorkflowDetails({
         </Button>
         <Button onClick={handleCopy} size="sm" disabled={exporting || !preparation.canExport}>
           <FileText className="w-4 h-4 mr-2" />
-          Copy as Markdown
+          {copyLabel}
         </Button>
         <Button variant="outline" onClick={() => handleDownload("md")} size="sm" disabled={exporting || !preparation.canExport}>
           <Download className="w-4 h-4 mr-2" />

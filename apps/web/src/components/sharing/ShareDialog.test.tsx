@@ -55,6 +55,16 @@ const collectionProps = {
   contentTitle: "My prompt collection",
   collection: { title: "My prompt collection", promptIds: ["robot-mode-maker", "idea-wizard"] },
 };
+const workflowProps = {
+  ...defaultProps, contentType: "workflow" as const, contentId: "team-review", contentTitle: "Team review",
+  workflow: {
+    id: "team-review", title: "Team review", description: "Repeat the review", whenToUse: [],
+    steps: [
+      { id: "first", promptId: "idea-wizard", note: "First pass" },
+      { id: "again", promptId: "idea-wizard", note: "Use the first findings" },
+    ],
+  },
+};
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -69,6 +79,35 @@ describe("ShareDialog", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   // --- Create flow (no existing share) ---
+
+  it.each(["private-inputs", "duplicate-steps", "oversized-note"])("blocks invalid workflow definitions (%s) before creating a link", (invalid) => {
+    const workflow = structuredClone(workflowProps.workflow);
+    if (invalid === "private-inputs") Object.assign(workflow, { inputs: { variables: { PRIVATE: "session data" } } });
+    else if (invalid === "duplicate-steps") workflow.steps[1].id = workflow.steps[0].id;
+    else workflow.steps[0].note = "n".repeat(4001);
+    render(<ShareDialog {...workflowProps} workflow={workflow} />);
+    const create = screen.getByRole("button", { name: "Create Share Link" });
+    expect(create).toBeDisabled();
+    fireEvent.click(create);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("retries the same validated workflow after a failed creation", async () => {
+    const onShareCreated = vi.fn();
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: "Storage temporarily unavailable" }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ linkCode: "workflow-retry", url: "https://jeffreysprompts.com/share/workflow-retry", contentId: "snapshot-id", expiresAt: null }));
+    vi.stubGlobal("fetch", fetch);
+    render(<ShareDialog {...workflowProps} onShareCreated={onShareCreated} />);
+    fireEvent.click(screen.getByRole("button", { name: "Create Share Link" }));
+    await screen.findByText("Storage temporarily unavailable");
+    expect(onShareCreated).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Create Share Link" }));
+    await waitFor(() => expect(onShareCreated).toHaveBeenCalledOnce());
+    expect(fetch.mock.calls[0][1].body).toBe(fetch.mock.calls[1][1].body);
+    expect(JSON.parse(fetch.mock.calls[1][1].body).workflow).toEqual(workflowProps.workflow);
+    expect(onShareCreated).toHaveBeenCalledWith(expect.objectContaining({ contentId: "snapshot-id", contentTitle: "Team review" }));
+  });
 
   it("shows create form when no existing share", () => {
     render(<ShareDialog {...defaultProps} />);

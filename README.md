@@ -270,6 +270,7 @@ jfp list --json               # JSON output for agents
 
 jfp search <query>            # Fuzzy search
 jfp search "robot" --json     # JSON output
+jfp search "improve" --category ideation --tag brainstorming,improvement  # Bun CLI: filtered search
 
 jfp show <id>                 # Show full prompt
 jfp show idea-wizard --json   # JSON output
@@ -285,6 +286,7 @@ jfp export --bundle getting-started --stdout  # Bun CLI: print the curated bundl
 jfp export idea-wizard readme-reviser --bundle kickoff  # Bun CLI: write kickoff.md
 jfp render <id>               # Fill prompt variables/context
 jfp suggest "<task>"          # Task-based recommendations
+jfp suggest "release notes" --category documentation --tag release  # Bun CLI: filtered suggestions
 
 jfp status                    # Registry cache status
 jfp refresh                   # Refresh cached registry
@@ -383,6 +385,22 @@ A local workflow with a matching ID takes precedence until you remove its file.
 To edit a CLI workflow in the browser, run `jfp export --workflow <id> --format json`
 and choose **Import workflow JSON** in the workflow builder. The file contains the step
 references and notes, so private prompt bodies stay on their existing device.
+
+Choose **Share Workflow** to create a link for a reusable workflow of up to 200 steps,
+with optional password protection and expiration. The saved definition preserves its title,
+ordered and repeated steps, handoff notes, and usage guidance. Later edits do not change
+the link; prompt text follows the current catalog. Filled variables, uploaded file contents,
+and additional context are excluded from the shared definition.
+
+Recipients can prepare each step, copy or download the complete Markdown or SKILL.md,
+and choose **Customize workflow** to edit a separate draft. Editable JSON retains the
+reusable definition for import into the builder or CLI. Manage and revoke links at
+`/settings/shared`.
+
+The Bun CLI's `search` and `suggest` commands combine `--category` with any requested
+`--tag` values before applying result limits. Tags can be comma-separated or repeated.
+Search keeps these filters for local prompts, current-account library scopes, and offline
+fallback; semantic suggestions rerank only matching candidates.
 
 ### Robot Mode
 
@@ -770,6 +788,13 @@ Following brennerbot.org patterns:
 This project welcomes contributions, but please note:
 
 **The prompts themselves are curated by Jeffrey Emanuel.** If you have a prompt suggestion, open an issue to discuss it first.
+
+Use `/contribute` to author a prompt with typed placeholders. Each `{{VARIABLE}}` can have
+a label, description, required flag, default, and text, multiline, select, file, or path input.
+The form validates definitions and preserves them in downloaded JSON and GitHub submissions.
+Its preparation preview runs the same local compiler used by exports. The reusable draft
+is saved in your browser; preview values and context remain separate and are never included
+in the saved draft or submission.
 
 **Bug fixes, performance improvements, and documentation enhancements** are always welcome via pull request.
 

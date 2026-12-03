@@ -51,9 +51,11 @@ import { ClientDate } from "@/components/ClientDate";
 import { cn } from "@/lib/utils";
 import { copyToClipboard } from "@/lib/clipboard";
 import { trackEvent } from "@/lib/analytics";
+import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import {
   MAX_COLLECTION_TITLE_LENGTH,
   shareCollectionSchema,
+  shareWorkflowSchema,
   type ShareCollection,
 } from "@/lib/share-links/share-content";
 
@@ -88,6 +90,8 @@ export interface ShareDialogProps {
   contentTitle: string;
   /** Ordered basket selection. The server assigns its collection ID. */
   collection?: ShareCollection;
+  /** Reusable steps and notes, without session-filled variables or context. */
+  workflow?: Workflow;
   /** Existing share link if one already exists */
   existingShare?: ShareLink | null;
   /** Whether the content is currently public (in Swap Meet) */
@@ -159,6 +163,7 @@ export function ShareDialog({
   contentId,
   contentTitle,
   collection,
+  workflow,
   existingShare,
   isPublic = false,
   onShareCreated,
@@ -189,6 +194,8 @@ export function ShareDialog({
   const validCollection = contentType !== "collection" || shareCollectionSchema.safeParse({
     title: collectionTitle.trim(), promptIds: collection?.promptIds,
   }).success;
+  const validWorkflow = workflow === undefined ||
+    (contentType === "workflow" && shareWorkflowSchema.safeParse(workflow).success);
 
   useEffect(() => {
     if (!isDialogOpen) return;
@@ -215,7 +222,7 @@ export function ShareDialog({
   }, [shareUrl, contentType, contentId, success, toastError]);
 
   const handleCreateShare = useCallback(async () => {
-    if (isCreating || !validCollection) return;
+    if (isCreating || !validCollection || !validWorkflow) return;
     setIsCreating(true);
     try {
       const response = await fetch("/api/share", {
@@ -228,6 +235,7 @@ export function ShareDialog({
           ...(contentType === "collection" && collection ? {
             collection: { title: collectionTitle.trim(), promptIds: collection.promptIds },
           } : {}),
+          ...(contentType === "workflow" && workflow ? { workflow } : {}),
           password: passwordEnabled ? password : null,
           expiresIn: expiration !== "never" ? parseInt(expiration, 10) : null,
         }),
@@ -263,10 +271,12 @@ export function ShareDialog({
     contentType,
     contentId,
     collection,
+    workflow,
     collectionTitle,
     displayTitle,
     isCreating,
     validCollection,
+    validWorkflow,
     passwordEnabled,
     password,
     expiration,
@@ -355,6 +365,13 @@ export function ShareDialog({
         </DialogHeader>
 
         <DialogBody className="space-y-6">
+          {contentType === "workflow" && workflow && !hasExistingShare && (
+            <p className="text-sm text-neutral-500">
+              Share all {workflow.steps.length} steps in order, including handoff notes.
+              Filled inputs and additional context stay in this browser. Later edits
+              to your workflow will not change this link&apos;s saved definition.
+            </p>
+          )}
           {contentType === "collection" && !hasExistingShare && (
             <div className="space-y-2">
               <Label htmlFor="share-collection-title">Collection name</Label>
@@ -532,7 +549,7 @@ export function ShareDialog({
                 {/* Create button */}
                 <Button
                   onClick={handleCreateShare}
-                  disabled={isCreating || !validCollection || (passwordEnabled && !password.trim())}
+                  disabled={isCreating || !validCollection || !validWorkflow || (passwordEnabled && !password.trim())}
                   className="w-full"
                 >
                   <Link2 className="mr-2 h-4 w-4" />

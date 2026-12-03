@@ -7,7 +7,9 @@ import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { RegistryProvider } from "@/contexts/registry-context";
 import { BasketProvider } from "@/contexts/basket-context";
-import type { SharedCollection } from "@/lib/share-links/share-content";
+import type { SharedCollection, SharedWorkflow } from "@/lib/share-links/share-content";
+import { readWorkflowDefinition } from "@/lib/workflow-export";
+import { trackHistoryView } from "@/lib/history/client";
 import JSZip from "jszip";
 import SharePage from "./page";
 
@@ -16,6 +18,8 @@ const mockSuccess = vi.fn();
 const mockError = vi.fn();
 const mockCopy = vi.fn();
 const mockParams = { locale: "es", linkCode: "abc123" };
+
+vi.mock("next-intl", () => ({ useLocale: () => mockParams.locale }));
 
 function render(view: ReactElement) {
   return renderView(view, { wrapper: BasketProvider });
@@ -66,6 +70,7 @@ vi.mock("@/components/ui/toast", () => ({
 vi.mock("@/components/history/HistoryTracker", () => ({
   HistoryTracker: () => null,
 }));
+vi.mock("@/lib/history/client", () => ({ trackHistoryView: vi.fn() }));
 
 vi.mock("@/lib/analytics", () => ({
   trackEvent: vi.fn(),
@@ -73,6 +78,7 @@ vi.mock("@/lib/analytics", () => ({
 
 vi.mock("@/lib/clipboard", () => ({
   copyToClipboard: (...args: unknown[]) => mockCopy(...args),
+  copyTextPromiseToClipboard: async (value: Promise<string>) => mockCopy(await value),
 }));
 
 const freshPrompt: Prompt = {
@@ -88,6 +94,24 @@ const sharedCollection: SharedCollection = {
   promptIds: [freshPrompt.id, secondPrompt.id],
   // The selection order is authoritative, even when the response records differ.
   prompts: [secondPrompt, freshPrompt],
+};
+const preparedPrompt: Prompt = {
+  ...freshPrompt,
+  content: "Review {{PROJECT}} in {{STYLE}} mode.",
+  variables: [
+    { name: "PROJECT", label: "Project", type: "text", required: true },
+    { name: "STYLE", label: "Style", type: "select", options: ["brief", "full"], default: "brief" },
+  ],
+};
+const sharedWorkflow: SharedWorkflow = {
+  id: "team-review", title: "Team Review", description: "Review, implement, then review again",
+  steps: [
+    { id: "review", promptId: preparedPrompt.id, note: "Identify the first findings" },
+    { id: "implement", promptId: secondPrompt.id, note: "Implement the findings" },
+    { id: "verify", promptId: preparedPrompt.id, note: "Repeat the review after implementation" },
+  ],
+  whenToUse: ["Before publishing"],
+  prompts: [secondPrompt, preparedPrompt],
 };
 
 function catalogResponse(members: Prompt[]) {
@@ -437,8 +461,10 @@ describe("SharePage", () => {
       downloads.push(this.download);
     });
     render(<RegistryProvider><SharePage /></RegistryProvider>);
-    const button = await screen.findByRole("button", { name: "Markdown Files" });
+    const button = await screen.findByRole("button", { name: "Download Markdown" });
     await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Step 1 Project"), { target: { value: "Workflow input" } });
+    fireEvent.change(screen.getByLabelText("Step 3 Project"), { target: { value: "Workflow input" } });
     fireEvent.click(button);
     await waitFor(() => expect(createUrl).toHaveBeenCalledOnce());
     const markdown = await (createUrl.mock.calls[0][0] as Blob).text();
@@ -446,7 +472,7 @@ describe("SharePage", () => {
     expect(markdown).toContain("### Step 1: New Shared Prompt");
     expect(markdown).toContain("### Step 2: Second Shared Prompt");
     expect(markdown).toContain("### Step 3: New Shared Prompt");
-    expect(markdown.split(freshPrompt.content)).toHaveLength(3);
+    expect(markdown.split(freshPrompt.content.replace("{{PROJECT}}", "Workflow input"))).toHaveLength(3);
     expect(markdown).toContain("Verify the fixes");
     expect(markdown).toContain("Before release");
   });
@@ -492,9 +518,93 @@ describe("SharePage", () => {
     fireEvent.change(screen.getByPlaceholderText("Enter password"), { target: { value: "secret" } });
     fireEvent.click(screen.getByRole("button", { name: "View Content" }));
     await waitFor(() => expect(screen.getByRole("heading", { name: workflow.title })).toBeInTheDocument());
-    expect(screen.getByRole("status")).toHaveTextContent(`Unavailable: ${prompts[0].id}`);
+    expect(screen.getByRole("status")).toHaveTextContent("Some steps are unavailable in this catalog");
+    expect(screen.getByText(`${prompts[0].id} — Unavailable in this catalog`)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy Workflow" })).toBeDisabled();
     expect(screen.queryByText(prompts[0].content, { exact: false })).not.toBeInTheDocument();
+  });
+
+  it("prepares repeated shared workflow steps from the authorized prompts despite an empty local catalog", async () => {
+    const fetch = vi.fn(async (url: string) => url === "/api/prompts"
+      ? catalogResponse([]) : shareResponse(sharedWorkflow, "workflow"));
+    vi.stubGlobal("fetch", fetch);
+    render(<RegistryProvider><SharePage /></RegistryProvider>);
+
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Team Review" })).toBeInTheDocument());
+    const copy = screen.getByRole("button", { name: "Copy Workflow" });
+    expect(copy).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Step 1 Project"), { target: { value: "First project" } });
+    expect(copy).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Step 3 Project"), { target: { value: "Final project" } });
+    fireEvent.change(screen.getByLabelText("Step 3 Style"), { target: { value: "full" } });
+    fireEvent.click(copy);
+
+    await waitFor(() => expect(mockCopy).toHaveBeenCalledOnce());
+    const markdown = mockCopy.mock.calls[0][0] as string;
+    expect(markdown).toContain("Review First project in brief mode.");
+    expect(markdown).toContain("Review Final project in full mode.");
+    expect(markdown.indexOf("Review First project")).toBeLessThan(markdown.indexOf(secondPrompt.content));
+    expect(markdown.indexOf(secondPrompt.content)).toBeLessThan(markdown.indexOf("Review Final project"));
+    for (const step of sharedWorkflow.steps) expect(markdown).toContain(step.note);
+    expect(markdown).not.toContain("{{PROJECT}}");
+    expect(trackHistoryView).not.toHaveBeenCalled();
+    expect(fetch.mock.calls.every(([url]) => url === "/api/prompts" || url === "/api/share/abc123")).toBe(true);
+  });
+
+  it("downloads a complete prepared workflow and reusable JSON without leaking session inputs into the definition", async () => {
+    const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:workflow-export");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const downloads: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.download);
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/prompts"
+      ? catalogResponse([]) : shareResponse(sharedWorkflow, "workflow")));
+    render(<RegistryProvider><SharePage /></RegistryProvider>);
+    await waitFor(() => expect(screen.getByLabelText("Step 1 Project")).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText("Step 1 Project"), { target: { value: "SESSION_ONLY_FIRST" } });
+    fireEvent.change(screen.getByLabelText("Step 3 Project"), { target: { value: "SESSION_ONLY_LAST" } });
+    fireEvent.change(screen.getByLabelText("Step 1 additional context"), { target: { value: "PRIVATE_SESSION_CONTEXT" } });
+    fireEvent.click(screen.getByRole("button", { name: "Download SKILL.md" }));
+    await waitFor(() => expect(createUrl).toHaveBeenCalledTimes(1));
+    const skill = await (createUrl.mock.calls[0][0] as Blob).text();
+    expect(skill).toContain("SESSION_ONLY_FIRST");
+    expect(skill).toContain("SESSION_ONLY_LAST");
+    expect(skill).toContain("PRIVATE_SESSION_CONTEXT");
+    expect(skill).toContain("Repeat the review after implementation");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Download editable JSON" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Download editable JSON" }));
+    await waitFor(() => expect(createUrl).toHaveBeenCalledTimes(2));
+    const json = await (createUrl.mock.calls[1][0] as Blob).text();
+    expect(json).not.toContain("SESSION_ONLY");
+    expect(json).not.toContain("PRIVATE_SESSION_CONTEXT");
+    expect(JSON.parse(json)).not.toHaveProperty("prompts");
+    expect(JSON.parse(json)).not.toHaveProperty("inputs");
+    const imported = await readWorkflowDefinition(new File([json], "team-review.workflow.json"));
+    expect(imported).toEqual({
+      id: sharedWorkflow.id, title: sharedWorkflow.title, description: sharedWorkflow.description,
+      steps: sharedWorkflow.steps, whenToUse: sharedWorkflow.whenToUse,
+    });
+    expect(downloads).toEqual(["SKILL.md", "team-review.workflow.json"]);
+    expect(screen.getByRole("link", { name: "Workflow Builder" })).toHaveAttribute("href", "/es/workflows");
+  });
+
+  it("keeps a custom workflow and its preparation inputs hidden until the password is verified", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/prompts") return catalogResponse([]);
+      if (url.endsWith("/verify")) return shareResponse(sharedWorkflow, "workflow");
+      return Response.json({ requiresPassword: true }, { status: 401 });
+    }));
+    render(<RegistryProvider><SharePage /></RegistryProvider>);
+    await waitFor(() => expect(screen.getByText("Password Protected")).toBeInTheDocument());
+    expect(screen.queryByText(sharedWorkflow.title)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Step 1 Project")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Enter password"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "View Content" }));
+    await waitFor(() => expect(screen.getByLabelText("Step 1 Project")).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Copy Workflow" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Download editable JSON" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Add to Basket" })).toBeEnabled();
   });
 
   it.each([404, 410])("keeps unavailable shared content hidden after a %s API response", async (status) => {
