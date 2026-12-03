@@ -14,6 +14,7 @@
 
 import { useState, useCallback, useRef, useEffect, useMemo, memo, type MouseEvent, type ReactNode } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useLocale } from "next-intl";
 import { localizeHref } from "@/i18n/config";
 import {
@@ -43,12 +44,18 @@ import { useBasket } from "@/hooks/use-basket";
 import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 import { copyToClipboard } from "@/lib/clipboard";
+import { getPromptCopyContent } from "@/lib/prompt-copy";
 import type { Prompt, PromptDifficulty } from "@jeffreysprompts/core/prompts/types";
 import type { RatingSummary } from "@/lib/ratings/rating-store";
 import { RatingDisplay } from "@/components/ratings";
 import { useMousePosition } from "@/hooks/useMousePosition";
 import { FeaturedContentBadge } from "@/components/featured/staff-pick-badge";
 import { TerminalStream } from "./TerminalStream";
+
+const PromptDetailModal = dynamic(
+  () => import("./PromptDetailModal").then((module) => module.PromptDetailModal),
+  { ssr: false }
+);
 
 interface PromptCardProps {
   prompt: Prompt;
@@ -129,6 +136,7 @@ export const PromptCardPure = memo(function PromptCardPure({
   onAddToBasket,
 }: PromptCardPureProps) {
   const [copied, setCopied] = useState(false);
+  const [preparationTrigger, setPreparationTrigger] = useState<HTMLButtonElement | null>(null);
   const [isHovered, setIsHovered] = useState(false);
   const prefersReducedMotion = useReducedMotion();
   const locale = useLocale();
@@ -180,9 +188,15 @@ export const PromptCardPure = memo(function PromptCardPure({
   }, [resetMousePosition]);
 
   const handleCopy = useCallback(
-    async (e: MouseEvent) => {
+    async (e: MouseEvent<HTMLButtonElement>) => {
       e.stopPropagation();
-      const result = await copyToClipboard(prompt.content);
+      const content = getPromptCopyContent(prompt);
+      if (content === null) {
+        if (onClick) onClick(prompt);
+        else setPreparationTrigger(e.currentTarget);
+        return;
+      }
+      const result = await copyToClipboard(content);
 
       if (result.success) {
         setCopied(true);
@@ -201,7 +215,7 @@ export const PromptCardPure = memo(function PromptCardPure({
         error("Failed to copy", "Please try again");
       }
     },
-    [prompt, onCopy, success, error]
+    [prompt, onCopy, onClick, success, error]
   );
 
   const handleView = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -233,6 +247,7 @@ export const PromptCardPure = memo(function PromptCardPure({
   const DifficultyIcon = difficulty?.icon;
 
   return (
+    <>
     <motion.div
       ref={cardRef}
       initial={{ opacity: 0, y: 20 }}
@@ -437,6 +452,15 @@ export const PromptCardPure = memo(function PromptCardPure({
         </Card>
       </TiltWrapper>
     </motion.div>
+    {preparationTrigger && (
+      <PromptDetailModal
+        prompt={prompt}
+        open
+        onClose={() => setPreparationTrigger(null)}
+        returnFocusTo={preparationTrigger}
+      />
+    )}
+    </>
   );
 });
 

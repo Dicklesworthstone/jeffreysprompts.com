@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import dynamic from "next/dynamic"
 import { createPortal } from "react-dom"
 import { motion, AnimatePresence } from "framer-motion"
 import { cn } from "@/lib/utils"
@@ -15,7 +16,13 @@ import { useLocalStorage } from "@/hooks/useLocalStorage"
 import { useIsSmallScreen } from "@/hooks/useIsMobile"
 import { trackHistoryView } from "@/lib/history/client"
 import { copyToClipboard } from "@/lib/clipboard"
+import { getPromptCopyContent } from "@/lib/prompt-copy"
 import { AgenticScan } from "./AgenticScan"
+
+const PromptDetailModal = dynamic(
+  () => import("./PromptDetailModal").then((module) => module.PromptDetailModal),
+  { ssr: false }
+)
 
 // ============================================================================
 // Constants
@@ -156,6 +163,10 @@ export function SpotlightSearch({
   const [selectedIndex, setSelectedIndex] = React.useState(0)
   const [results, setResults] = React.useState<SearchResult[]>([])
   const [copied, setCopied] = React.useState<string | null>(null)
+  const [preparation, setPreparation] = React.useState<{
+    prompt: Prompt
+    returnFocusTo: HTMLElement | null
+  } | null>(null)
   const [isReranking, setIsReranking] = React.useState(false)
   const [selectedCategory, setSelectedCategory] = React.useState<PromptCategory | null>(null)
   const isMobile = useIsSmallScreen()
@@ -168,6 +179,17 @@ export function SpotlightSearch({
   const inputRef = React.useRef<HTMLInputElement>(null)
   const listRef = React.useRef<HTMLDivElement>(null)
   const previousActiveElementRef = React.useRef<HTMLElement | null>(null)
+  const closeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const openSearch = React.useCallback(() => {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
+    setPreparation(null)
+    setIsOpen(true)
+  }, [])
+
+  React.useEffect(() => () => {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
+  }, [])
 
   // Save search to recent searches
   const saveRecentSearch = React.useCallback((searchQuery: string) => {
@@ -328,20 +350,20 @@ export function SpotlightSearch({
     function handleKeyDown(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key === "k") {
         e.preventDefault()
-        setIsOpen(true)
+        openSearch()
       }
     }
 
     document.addEventListener("keydown", handleKeyDown)
     return () => document.removeEventListener("keydown", handleKeyDown)
-  }, [])
+  }, [openSearch])
 
   // Allow other components to open SpotlightSearch
   React.useEffect(() => {
-    const handleOpen = () => setIsOpen(true)
+    const handleOpen = () => openSearch()
     window.addEventListener("jfp:open-spotlight", handleOpen as EventListener)
     return () => window.removeEventListener("jfp:open-spotlight", handleOpen as EventListener)
-  }, [])
+  }, [openSearch])
 
   // Focus management when opening/closing
   React.useEffect(() => {
@@ -383,15 +405,28 @@ export function SpotlightSearch({
       const promptId = prompt.id
 
       if (copyOnSelect) {
+        const content = getPromptCopyContent(prompt)
+        if (content === null) {
+          if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
+          const returnFocusTo = previousActiveElementRef.current
+          // The editor owns focus during handoff. Its close handler can return
+          // focus to the search trigger, which outlives the search dialog.
+          previousActiveElementRef.current = null
+          setIsOpen(false)
+          if (onSelect) onSelect(promptId)
+          else setPreparation({ prompt, returnFocusTo })
+          return
+        }
         try {
-          const result = await copyToClipboard(prompt.content)
+          const result = await copyToClipboard(content)
           if (!result.success) {
             throw result.error ?? new Error("Clipboard copy failed")
           }
           setCopied(promptId)
           success("Copied prompt", prompt.title, { duration: 2500 })
           // Keep dialog open briefly to show feedback
-          setTimeout(() => setIsOpen(false), 500)
+          if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
+          closeTimerRef.current = setTimeout(() => setIsOpen(false), 500)
         } catch (err) {
           console.error("Failed to copy:", err)
           error("Failed to copy", "Please try again")
@@ -461,6 +496,7 @@ export function SpotlightSearch({
   const showFeatured = !query.trim() && featuredPrompts.length > 0
 
   return createPortal(
+    <>
     <AnimatePresence>
       {isOpen && (
         <>
@@ -867,7 +903,16 @@ export function SpotlightSearch({
           </motion.div>
         </>
       )}
-    </AnimatePresence>,
+    </AnimatePresence>
+    {preparation && (
+      <PromptDetailModal
+        prompt={preparation.prompt}
+        open
+        onClose={() => setPreparation(null)}
+        returnFocusTo={preparation.returnFocusTo}
+      />
+    )}
+    </>,
     document.body
   )
 }

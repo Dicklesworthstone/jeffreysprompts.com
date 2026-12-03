@@ -7,7 +7,7 @@
  * @see @/components/PromptCard.tsx
  */
 
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BasketProvider } from "@/contexts/basket-context";
@@ -207,6 +207,69 @@ describe("PromptCard", () => {
   });
 
   describe("copy functionality", () => {
+    it("copies the current saved variables and authored defaults without opening a dialog", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const onClick = vi.fn();
+      const prompt: Prompt = {
+        ...mockPrompt,
+        content: "Review {{PROJECT}} in {{MODE}} mode.",
+        variables: [
+          { name: "PROJECT", label: "Project", type: "text", required: true },
+          { name: "MODE", label: "Mode", type: "select", options: ["quick", "deep"], default: "deep" },
+        ],
+      };
+      render(<TestWrapper><PromptCard prompt={prompt} onClick={onClick} /></TestWrapper>);
+      // Read when clicked, including changes made after this card rendered.
+      localStorage.setItem(`jfp-vars-${prompt.id}`, JSON.stringify({ PROJECT: "Live catalog project" }));
+      await user.click(screen.getByRole("button", { name: "Copy prompt" }));
+      expect(await navigator.clipboard.readText()).toBe("Review Live catalog project in deep mode.");
+      expect(onClick).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("hands incomplete templates to the existing modal callback without changing the clipboard", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const onClick = vi.fn();
+      const onCopy = vi.fn();
+      const prompt: Prompt = {
+        ...mockPrompt,
+        content: "Inspect {{PROJECT}}.",
+        variables: [{ name: "PROJECT", label: "Project", type: "text", required: true }],
+      };
+      await navigator.clipboard.writeText("Previous clipboard text");
+      render(<TestWrapper><PromptCard prompt={prompt} onClick={onClick} onCopy={onCopy} /></TestWrapper>);
+      await user.click(screen.getByRole("button", { name: "Copy prompt" }));
+      expect(onClick).toHaveBeenCalledExactlyOnceWith(prompt);
+      expect(onCopy).not.toHaveBeenCalled();
+      expect(await navigator.clipboard.readText()).toBe("Previous clipboard text");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("opens the real editor for a new catalog template and returns focus after preparing and copying", async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const prompt: Prompt = {
+        ...mockPrompt,
+        id: "new-catalog-copy-template",
+        title: "New catalog copy template",
+        content: "New instructions: inspect {{PROJECT}}.",
+        variables: [{ name: "PROJECT", label: "Project", type: "text", required: true }],
+      };
+      render(<TestWrapper><PromptCard prompt={prompt} /></TestWrapper>);
+      const copyButton = screen.getByRole("button", { name: "Copy prompt" });
+      await user.click(copyButton);
+      const dialog = await screen.findByRole("dialog", { name: prompt.title });
+      fireEvent.change(within(dialog).getByLabelText(/Project/), { target: { value: "Acme" } });
+      await user.click(within(dialog).getByRole("button", { name: "Copy Final Prompt" }));
+      expect(await navigator.clipboard.readText()).toBe("New instructions: inspect Acme.");
+      await user.click(within(dialog).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      await waitFor(() => expect(copyButton).toHaveFocus());
+      // Closing flushes the draft, so the next quick copy can use it directly.
+      await user.click(copyButton);
+      expect(await navigator.clipboard.readText()).toBe("New instructions: inspect Acme.");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
     // Note: Clipboard API testing in happy-dom is limited - we verify the UI feedback instead
     it.skip("copies content to clipboard when copy button clicked", async () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });

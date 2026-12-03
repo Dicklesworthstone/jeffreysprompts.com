@@ -136,6 +136,21 @@ describe("PromptDetailModal", () => {
     expect(container.innerHTML).toBe("");
   });
 
+  it.each([null, [], "invalid shape", { APP_NAME: 42, ENVIRONMENT: {}, TOOL: null }])(
+    "repairs malformed stored variables through the editor: %j", async (stored) => {
+      localStorage.setItem(`jfp-vars-${promptWithVars.id}`, JSON.stringify(stored));
+      render(<PromptDetailModal prompt={promptWithVars} open onClose={vi.fn()} />);
+      const app = screen.getByLabelText(/Application Name/);
+      expect(app).toHaveValue("");
+      fireEvent.change(app, { target: { value: "Recovered project" } });
+      fireEvent.change(document.getElementById("var-TOOL")!, { target: { value: "Bun" } });
+      fireEvent.click(screen.getByRole("button", { name: "Copy Final Prompt" }));
+      await waitFor(() => expect(mockCopyToClipboard).toHaveBeenCalledWith(
+        "Deploy Recovered project to {{ENVIRONMENT}} using Bun."
+      ));
+    }
+  );
+
   it("renders prompt title in dialog", () => {
     render(
       <PromptDetailModal prompt={basePrompt} open={true} onClose={vi.fn()} />

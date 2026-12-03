@@ -55,6 +55,7 @@ import { trackHistoryView } from "@/lib/history/client";
 import { copyToClipboard, copyTextPromiseToClipboard } from "@/lib/clipboard";
 import { exportPrompt, type PromptExportFormat } from "@/lib/prompt-export";
 import { validatePromptDraftSize } from "@/lib/export-request";
+import { normalizePromptVariables } from "@/lib/prompt-copy";
 import {
   renderPrompt,
   getPromptVariables,
@@ -70,6 +71,8 @@ interface PromptDetailModalProps {
   prompt: Prompt | null;
   open: boolean;
   onClose: () => void;
+  /** Original trigger when the editor was opened from a transient search dialog. */
+  returnFocusTo?: HTMLElement | null;
 }
 
 type VariableValues = Record<string, string>;
@@ -78,6 +81,7 @@ export function PromptDetailModal({
   prompt,
   open,
   onClose,
+  returnFocusTo,
 }: PromptDetailModalProps) {
   const isMobile = useIsMobile();
   const { success, error } = useToast();
@@ -105,13 +109,18 @@ export function PromptDetailModal({
     setCopied(false);
     setContext("");
     onClose();
-  }, [onClose, setContext]);
+    if (isMobile && returnFocusTo?.isConnected) returnFocusTo.focus();
+  }, [onClose, setContext, isMobile, returnFocusTo]);
 
   // Store variable values per prompt ID in localStorage
   const storageKey = prompt ? `jfp-vars-${prompt.id}` : "";
-  const [variableValues, setVariableValues] = useLocalStorage<VariableValues>(
+  const [storedVariableValues, setVariableValues] = useLocalStorage<VariableValues>(
     storageKey,
     {}
+  );
+  const variableValues = useMemo(
+    () => prompt ? normalizePromptVariables(prompt, storedVariableValues) : {},
+    [prompt, storedVariableValues]
   );
 
   const promptVariables = useMemo(() => prompt ? getPromptVariables(prompt) : [], [prompt]);
@@ -151,11 +160,11 @@ export function PromptDetailModal({
   const updateVariable = useCallback(
     (name: string, value: string) => {
       setVariableValues((prev) => ({
-        ...prev,
+        ...(prompt ? normalizePromptVariables(prompt, prev) : {}),
         [name]: value,
       }));
     },
-    [setVariableValues]
+    [prompt, setVariableValues]
   );
 
   useEffect(() => {
@@ -591,6 +600,12 @@ export function PromptDetailModal({
     <Dialog open={open} onOpenChange={(isOpen) => !isOpen && handleClose()}>
       <DialogContent 
         size="xl" 
+        onCloseAutoFocus={(event) => {
+          if (returnFocusTo?.isConnected) {
+            event.preventDefault();
+            returnFocusTo.focus();
+          }
+        }}
         className={cn(
           "max-h-[90vh] overflow-hidden flex flex-col border-2 p-0 perspective-1000",
           "bg-white/90 dark:bg-neutral-900/90 backdrop-blur-2xl",
