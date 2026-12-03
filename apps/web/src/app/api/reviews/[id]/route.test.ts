@@ -10,6 +10,7 @@ import { POST as createReview } from "../route";
 import { USER_ID_COOKIE_NAME, createUserIdCookieValue } from "@/lib/user-id";
 
 type NextRequestInit = NonNullable<ConstructorParameters<typeof NextRequest>[1]>;
+let clientSequence = 0;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -35,6 +36,8 @@ function getHeaderValue(
 
 function makeRequest(url: string, init?: NextRequestInit): NextRequest {
   const request = new NextRequest(url, init);
+  // Each test is a separate client; requests within a test share real quotas.
+  request.headers.set("x-vercel-forwarded-for", `192.0.2.${clientSequence}`);
   const cookieHeader = getHeaderValue(init?.headers, "cookie");
   if (cookieHeader) {
     for (const part of cookieHeader.split(";").map((s) => s.trim())) {
@@ -78,6 +81,7 @@ async function seedReview(userId = "user-1") {
 
 describe("/api/reviews/[id]", () => {
   beforeEach(() => {
+    clientSequence += 1;
     clearStore();
   });
 

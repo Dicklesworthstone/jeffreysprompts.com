@@ -7,7 +7,7 @@ import {
   getReviewSummary,
   REVIEW_MAX_LENGTH,
 } from "@/lib/reviews/review-repository";
-import { withReviewStore } from "@/lib/reviews/review-http";
+import { checkReviewWriteQuota, withReviewStore } from "@/lib/reviews/review-http";
 import { getUserIdFromRequest } from "@/lib/user-id";
 
 interface RouteParams {
@@ -45,6 +45,9 @@ export const GET = withReviewStore(async function GET(request: NextRequest, cont
  * Deletes a review (only by the author)
  */
 export const DELETE = withReviewStore(async function DELETE(request: NextRequest, context: RouteParams) {
+  const quotaResponse = await checkReviewWriteQuota(request);
+  if (quotaResponse) return quotaResponse;
+
   const { id: reviewId } = await context.params;
   const userId = getUserIdFromRequest(request);
 
@@ -87,6 +90,9 @@ export const DELETE = withReviewStore(async function DELETE(request: NextRequest
  * - rating?: "up" | "down" (new rating)
  */
 export const PUT = withReviewStore(async function PUT(request: NextRequest, context: RouteParams) {
+  const quotaResponse = await checkReviewWriteQuota(request);
+  if (quotaResponse) return quotaResponse;
+
   const { id: reviewId } = await context.params;
   const userId = getUserIdFromRequest(request);
 

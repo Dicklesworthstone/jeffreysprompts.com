@@ -8,18 +8,12 @@ import {
   REVIEW_MAX_LENGTH,
   type ReviewSortBy,
 } from "@/lib/reviews/review-repository";
-import { withReviewStore } from "@/lib/reviews/review-http";
+import { checkReviewWriteQuota, withReviewStore } from "@/lib/reviews/review-http";
 import { isRatingContentType } from "@/lib/ratings/rating-store";
-import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 import { getOrCreateUserId, getUserIdFromRequest } from "@/lib/user-id";
 
 const MAX_ID_LENGTH = 200;
 
-const reviewRateLimiter = createRateLimiter({
-  name: "reviews",
-  windowMs: 60 * 60 * 1000, // 1 hour
-  maxRequests: 20,
-});
 const MAX_LIMIT = 50;
 const DEFAULT_LIMIT = 10;
 
@@ -127,17 +121,8 @@ export const GET = withReviewStore(async function GET(request: NextRequest) {
  * Returns the created/updated review
  */
 export const POST = withReviewStore(async function POST(request: NextRequest) {
-  const clientIp = getTrustedClientIp(request);
-  const rateLimit = await reviewRateLimiter.check(clientIp);
-  if (!rateLimit.allowed) {
-    return NextResponse.json(
-      { error: "Too many reviews. Please try again later." },
-      {
-        status: 429,
-        headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
-      }
-    );
-  }
+  const quotaResponse = await checkReviewWriteQuota(request);
+  if (quotaResponse) return quotaResponse;
 
   let payload: Record<string, unknown>;
 

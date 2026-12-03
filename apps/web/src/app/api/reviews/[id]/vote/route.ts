@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { getReviewById, voteReview, getVote } from "@/lib/reviews/review-repository";
-import { withReviewStore } from "@/lib/reviews/review-http";
+import { reviewRateLimitResponse, withReviewStore } from "@/lib/reviews/review-http";
 import { getOrCreateUserId, getUserIdFromRequest } from "@/lib/user-id";
-import { checkMultipleLimits, createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
+import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const reviewVoteRateLimiter = createRateLimiter({
   name: "review-vote",
@@ -51,6 +51,14 @@ export const GET = withReviewStore(async function GET(request: NextRequest, cont
  * - isHelpful: boolean
  */
 export const POST = withReviewStore(async function POST(request: NextRequest, context: RouteParams) {
+  // Admit the IP before issuing identities or allocating per-user buckets.
+  // Otherwise rejected cookie resets can evict this IP's active local quota.
+  const ipLimitResponse = reviewRateLimitResponse(
+    await reviewVoteRateLimiter.check(`ip:${getTrustedClientIp(request)}`),
+    "Too many vote requests. Please try again later."
+  );
+  if (ipLimitResponse) return ipLimitResponse;
+
   const { id: reviewId } = await context.params;
 
   if (!reviewId) {
@@ -80,25 +88,15 @@ export const POST = withReviewStore(async function POST(request: NextRequest, co
 
   const { userId, cookie } = getOrCreateUserId(request);
 
-  const voteRateLimit = await checkMultipleLimits([
-    { limiter: reviewVoteRateLimiter, key: `user:${userId}` },
-    // Resetting the anonymous cookie must not reset this client's quota.
-    { limiter: reviewVoteRateLimiter, key: `ip:${getTrustedClientIp(request)}` },
-  ]);
-  if (!voteRateLimit.allowed) {
-    const response = NextResponse.json(
-      { error: "Too many vote requests. Please try again later." },
-      {
-        status: 429,
-        headers: {
-          "Retry-After": String(voteRateLimit.retryAfterSeconds),
-        },
-      }
-    );
+  const userLimitResponse = reviewRateLimitResponse(
+    await reviewVoteRateLimiter.check(`user:${userId}`),
+    "Too many vote requests. Please try again later."
+  );
+  if (userLimitResponse) {
     if (cookie) {
-      response.cookies.set(cookie.name, cookie.value, cookie.options);
+      userLimitResponse.cookies.set(cookie.name, cookie.value, cookie.options);
     }
-    return response;
+    return userLimitResponse;
   }
 
   // Prevent self-voting

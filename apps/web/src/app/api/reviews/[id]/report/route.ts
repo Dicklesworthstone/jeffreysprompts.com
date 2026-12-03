@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { getReviewById, reportReview } from "@/lib/reviews/review-repository";
-import { withReviewStore } from "@/lib/reviews/review-http";
+import { reviewRateLimitResponse, withReviewStore } from "@/lib/reviews/review-http";
 import { getOrCreateUserId } from "@/lib/user-id";
-import { checkMultipleLimits, createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
+import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const reviewReportRateLimiter = createRateLimiter({
   name: "review-report",
@@ -24,6 +24,14 @@ interface RouteParams {
  * - reason?: string (optional reason for reporting)
  */
 export const POST = withReviewStore(async function POST(request: NextRequest, context: RouteParams) {
+  // Reject exhausted IPs before fresh identities can fill the bounded local
+  // limiter and evict the very IP bucket that is blocking their requests.
+  const ipLimitResponse = reviewRateLimitResponse(
+    await reviewReportRateLimiter.check(`ip:${getTrustedClientIp(request)}`),
+    "Too many report requests. Please try again later."
+  );
+  if (ipLimitResponse) return ipLimitResponse;
+
   const { id: reviewId } = await context.params;
 
   if (!reviewId) {
@@ -50,25 +58,15 @@ export const POST = withReviewStore(async function POST(request: NextRequest, co
   const reason = typeof payload.reason === "string" ? payload.reason.trim() : undefined;
   const { userId, cookie } = getOrCreateUserId(request);
 
-  const reportRateLimit = await checkMultipleLimits([
-    { limiter: reviewReportRateLimiter, key: `user:${userId}` },
-    // Resetting the anonymous cookie must not reset this client's quota.
-    { limiter: reviewReportRateLimiter, key: `ip:${getTrustedClientIp(request)}` },
-  ]);
-  if (!reportRateLimit.allowed) {
-    const response = NextResponse.json(
-      { error: "Too many report requests. Please try again later." },
-      {
-        status: 429,
-        headers: {
-          "Retry-After": String(reportRateLimit.retryAfterSeconds),
-        },
-      }
-    );
+  const userLimitResponse = reviewRateLimitResponse(
+    await reviewReportRateLimiter.check(`user:${userId}`),
+    "Too many report requests. Please try again later."
+  );
+  if (userLimitResponse) {
     if (cookie) {
-      response.cookies.set(cookie.name, cookie.value, cookie.options);
+      userLimitResponse.cookies.set(cookie.name, cookie.value, cookie.options);
     }
-    return response;
+    return userLimitResponse;
   }
 
   // Prevent self-reporting
