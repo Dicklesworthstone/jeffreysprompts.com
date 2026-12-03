@@ -59,6 +59,14 @@ enum Commands {
         /// Search query
         query: String,
 
+        /// Filter by category
+        #[arg(long, short)]
+        category: Option<String>,
+
+        /// Match any tag (repeatable or comma-separated)
+        #[arg(long, short, value_delimiter = ',')]
+        tag: Vec<String>,
+
         /// Maximum number of results
         #[arg(long, short, default_value = "10")]
         limit: usize,
@@ -181,6 +189,14 @@ enum Commands {
     Suggest {
         /// Task description
         task: String,
+
+        /// Filter by category before ranking suggestions
+        #[arg(long, short)]
+        category: Option<String>,
+
+        /// Match any tag (repeatable or comma-separated)
+        #[arg(long, short, value_delimiter = ',')]
+        tag: Vec<String>,
 
         /// Maximum suggestions
         #[arg(long, short, default_value = "5")]
@@ -439,8 +455,8 @@ fn main() -> ExitCode {
         Commands::List { category, tag, featured } => {
             commands::list::run(category, tag, featured, use_json)
         }
-        Commands::Search { query, limit } => {
-            commands::search::run(&query, limit, use_json)
+        Commands::Search { query, limit, category, tag } => {
+            commands::search::run(&query, limit, category.as_deref(), &tag, use_json)
         }
         Commands::Show { id, raw } => {
             commands::show::run(&id, raw, use_json)
@@ -508,8 +524,8 @@ fn main() -> ExitCode {
         Commands::Render { id, fill, context, stdin, max_context, variables } => {
             commands::render::run(&id, fill, context, stdin, max_context, variables, use_json)
         }
-        Commands::Suggest { task, limit, semantic } => {
-            commands::suggest::run(&task, limit, semantic, use_json)
+        Commands::Suggest { task, limit, semantic, category, tag } => {
+            commands::suggest::run(&task, limit, semantic, category.as_deref(), &tag, use_json)
         }
         Commands::Workflows => commands::workflows::list(use_json),
         Commands::Workflow { id, inputs, fill } => commands::workflows::show(&id, inputs.as_deref(), fill, use_json),

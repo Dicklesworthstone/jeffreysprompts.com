@@ -38,7 +38,7 @@ fn fail(code: &str, message: impl std::fmt::Display, use_json: bool) -> ExitCode
     ExitCode::FAILURE
 }
 
-pub fn run(task: &str, limit: usize, semantic: bool, use_json: bool) -> ExitCode {
+pub fn run(task: &str, limit: usize, semantic: bool, category: Option<&str>, tags: &[String], use_json: bool) -> ExitCode {
     if task.trim().is_empty() {
         return fail("empty_task", "Please provide a task description", use_json);
     }
@@ -53,7 +53,7 @@ pub fn run(task: &str, limit: usize, semantic: bool, use_json: bool) -> ExitCode
         Ok(db) => db,
         Err(error) => return fail("database_error", error, use_json),
     };
-    let mut results = match db.search_text(task, candidate_limit) {
+    let mut results = match db.search_text_filtered(task, candidate_limit, category, tags) {
         Ok(results) => results,
         Err(error) => return fail("search_error", error, use_json),
     };

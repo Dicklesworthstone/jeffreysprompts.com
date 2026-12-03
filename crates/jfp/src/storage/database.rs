@@ -987,11 +987,56 @@ impl Database {
     /// Search literal prose with prefix, synonym and bounded typo recovery.
     /// Exact FTS matches retain their scores and rank above every fallback.
     pub fn search_text(&self, text: &str, limit: usize) -> Result<Vec<(Prompt, f64)>> {
-        super::search::search_text(&self.conn, text, limit, |query, limit| self.search(query, limit))
+        self.search_text_filtered(text, limit, None, &[])
+    }
+
+    /// Apply category AND any-tag selection to every discovery tier before
+    /// limiting results. Excluded exact hits must not crowd out eligible
+    /// prefix, synonym or typo matches, or a semantic reranker's candidate pool.
+    pub fn search_text_filtered(
+        &self,
+        text: &str,
+        limit: usize,
+        category: Option<&str>,
+        tags: &[String],
+    ) -> Result<Vec<(Prompt, f64)>> {
+        let mut tags: Vec<_> = tags.iter().map(|tag| tag.trim())
+            .filter(|tag| !tag.is_empty()).collect();
+        tags.sort_unstable();
+        tags.dedup();
+        super::search::search_text(&self.conn, text, limit, |query, limit| {
+            self.search_filtered(query, limit, category, &tags)
+        })
     }
 
     /// Full-text search using FTS5
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<(Prompt, f64)>> {
+        self.search_filtered(query, limit, None, &[])
+    }
+
+    fn search_filtered(
+        &self,
+        query: &str,
+        limit: usize,
+        category: Option<&str>,
+        tags: &[&str],
+    ) -> Result<Vec<(Prompt, f64)>> {
+        let mut filters = String::new();
+        let mut values: Vec<rusqlite::types::Value> = vec![query.to_owned().into()];
+        if let Some(category) = category {
+            filters.push_str(" AND p.category = ? COLLATE NOCASE");
+            values.push(category.to_owned().into());
+        }
+        if !tags.is_empty() {
+            // A single bound JSON array keeps large selections within SQLite's
+            // parameter limit. Membership selection cannot duplicate a prompt
+            // matching multiple tags, and tag text never becomes SQL syntax.
+            filters.push_str(" AND p.id IN (SELECT prompt_id FROM prompt_tags
+                WHERE tag COLLATE NOCASE IN (SELECT value FROM json_each(?)))");
+            values.push(serde_json::to_string(tags)?.into());
+        }
+        values.push(i64::try_from(limit).unwrap_or(i64::MAX).into());
+
         // BM25 weights: id=5, title=3, description=2, content=1, tags=2
         let mut stmt = self.conn.prepare(
             &format!(r#"
@@ -999,14 +1044,14 @@ impl Database {
                    bm25(prompts_fts, 5.0, 3.0, 2.0, 1.0, 2.0) as score
             FROM prompts_fts f
             JOIN prompts p ON f.id = p.id
-            WHERE prompts_fts MATCH ?
+            WHERE prompts_fts MATCH ? {filters}
             ORDER BY score, p.id
             LIMIT ?
             "#),
         )?;
 
         let results = stmt
-            .query_map(params![query, limit as i64], |row| {
+            .query_map(rusqlite::params_from_iter(values), |row| {
                 Ok((
                     prompt_from_row(row)?,
                     row.get::<_, f64>(11)?,

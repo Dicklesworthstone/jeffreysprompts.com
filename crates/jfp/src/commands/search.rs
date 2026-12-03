@@ -40,7 +40,7 @@ fn fail(code: &str, message: impl std::fmt::Display, use_json: bool) -> ExitCode
     ExitCode::FAILURE
 }
 
-pub fn run(query: &str, limit: usize, use_json: bool) -> ExitCode {
+pub fn run(query: &str, limit: usize, category: Option<&str>, tags: &[String], use_json: bool) -> ExitCode {
     // Validate limit
     if limit == 0 || limit > 100 {
         return fail("invalid_limit", "Limit must be between 1 and 100", use_json);
@@ -59,7 +59,7 @@ pub fn run(query: &str, limit: usize, use_json: bool) -> ExitCode {
 
     // Use the same literal, any-term search as suggestions and MCP. User text
     // must not accidentally become an FTS operator or a required whole phrase.
-    let results = match db.search_text(query, limit) {
+    let results = match db.search_text_filtered(query, limit, category, tags) {
         Ok(results) => results,
         Err(error) => return fail("search_error", format!("{error:#}"), use_json),
     };

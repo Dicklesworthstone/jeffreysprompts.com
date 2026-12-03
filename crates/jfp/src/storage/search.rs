@@ -3,7 +3,7 @@
 //! Raw FTS queries remain in Database::search. This path treats user input as
 //! text and fills spare result slots without displacing stronger matches.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use anyhow::Result;
 use rusqlite::Connection;
@@ -70,7 +70,9 @@ pub(super) fn search_text(
         }
     }
 
-    let variants = fuzzy_terms(connection, &tokens)?;
+    let variants = fuzzy_terms(connection, &tokens, |term| {
+        Ok(!search(&literal_query([term]), 1)?.is_empty())
+    })?;
     if !variants.is_empty() {
         let query = literal_query(variants.iter().map(String::as_str));
         let candidates = search(&query, limit.saturating_add(results.len()))?;
@@ -162,7 +164,11 @@ fn fuzzy_threshold(length: usize) -> usize {
     }
 }
 
-fn fuzzy_terms(connection: &Connection, tokens: &[String]) -> Result<Vec<String>> {
+fn fuzzy_terms(
+    connection: &Connection,
+    tokens: &[String],
+    matches_selection: impl Fn(&str) -> Result<bool>,
+) -> Result<Vec<String>> {
     let eligible: Vec<_> = tokens
         .iter()
         .map(|token| token.chars().collect::<Vec<_>>())
@@ -179,13 +185,11 @@ fn fuzzy_terms(connection: &Connection, tokens: &[String]) -> Result<Vec<String>
          USING fts5vocab(main, 'prompts_fts', 'row');",
     )?;
     let mut queries = Vec::new();
+    let mut eligibility = HashMap::new();
     for token in eligible {
         let text: String = token.iter().collect();
-        let exists: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM temp.jfp_search_vocab WHERE term = ?1)",
-            [&text],
-            |row| row.get(0),
-        )?;
+        let exists = matches_selection(&text)?;
+        eligibility.insert(text, exists);
         // A correctly spelled indexed term needs prefix/alias recovery only.
         if !exists {
             queries.push(token);
@@ -225,6 +229,20 @@ fn fuzzy_terms(connection: &Connection, tokens: &[String]) -> Result<Vec<String>
                     continue; // Overlong terms or matches already covered by prefixes.
                 }
                 if let Some(distance) = edit_distance(&query, &characters, fuzzy_threshold(query.len())) {
+                    // The vocabulary is shared by all categories and tags.
+                    // Excluded terms must not occupy the bounded variant slots
+                    // or prevent correction to an eligible prompt's spelling.
+                    let matches = match eligibility.get(&term) {
+                        Some(matches) => *matches,
+                        None => {
+                            let matches = matches_selection(&term)?;
+                            eligibility.insert(term.clone(), matches);
+                            matches
+                        }
+                    };
+                    if !matches {
+                        continue;
+                    }
                     best.push((distance, -documents, term));
                     best.sort();
                     best.truncate(MAX_VARIANTS_PER_TOKEN);
@@ -367,18 +385,25 @@ mod tests {
             .collect::<Vec<_>>().join(" ");
         connection.execute("INSERT INTO prompts_fts(rowid, content) VALUES(1, ?1)", [earlier])?;
         connection.execute("INSERT INTO prompts_fts(rowid, content) VALUES(2, 'workflow review')", [])?;
+        let matches_selection = |term: &str| -> Result<bool> {
+            Ok(connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM prompts_fts WHERE prompts_fts MATCH ?1)",
+                [literal_query([term])],
+                |row| row.get(0),
+            )?)
+        };
         for (query, expected) in [
             ("wrokflow", "workflow"), ("reviwe", "review"),
             ("xeview", "review"), ("eview", "review"),
             ("xreview", "review"), ("erview", "review"),
         ] {
-            assert!(fuzzy_terms(&connection, &tokenize(query))?.contains(&expected.to_string()), "{query}");
+            assert!(fuzzy_terms(&connection, &tokenize(query), &matches_selection)?.contains(&expected.to_string()), "{query}");
         }
         // The temp vocabulary already exists. Updating the same connection's
         // FTS rows must immediately retire old terms and expose the new ones.
         connection.execute("UPDATE prompts_fts SET content = 'documentation' WHERE rowid = 2", [])?;
-        assert!(fuzzy_terms(&connection, &tokenize("reviwe"))?.is_empty());
-        assert_eq!(fuzzy_terms(&connection, &tokenize("documntation"))?, ["documentation"]);
+        assert!(fuzzy_terms(&connection, &tokenize("reviwe"), &matches_selection)?.is_empty());
+        assert_eq!(fuzzy_terms(&connection, &tokenize("documntation"), &matches_selection)?, ["documentation"]);
         Ok(())
     }
 }

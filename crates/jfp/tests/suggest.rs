@@ -59,6 +59,108 @@ fn invalid_tasks_and_limits_have_one_error_document() {
 }
 
 #[test]
+fn filters_select_candidates_before_limits_and_semantic_reranking() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    // More excluded, high-ranked results than the semantic candidate pool.
+    // Post-filtering a limited query would incorrectly report no suggestions.
+    let mut prompts: Vec<_> = (0..20).map(|index| json!({
+        "id": format!("excluded-{index:02}"), "title": "Storage Profile",
+        "content": "draft", "category": "documentation", "tags": ["other"]
+    })).collect();
+    prompts.extend([
+        json!({"id":"a-first", "title":"Storage Recipes", "content":"draft", "category":"testing", "tags":["rust", "sqlite"]}),
+        json!({"id":"z-match", "title":"Storage Profile", "content":"draft", "category":"testing", "tags":["rust"]}),
+        json!({"id":"other-tag", "title":"Storage Profile", "content":"draft", "category":"testing", "tags":["python"]}),
+    ]);
+    fs::write(root.join("prompts.jsonl"),
+        prompts.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    run(root, &["import-jsonl", "prompts.jsonl"], true);
+
+    let task = "profiling storage";
+    let filters = ["--category", "Testing", "--tag", "absent, RUST ", "--tag", "sqlite"];
+    for command in ["search", "suggest"] {
+        let mut args = vec![command, task, "--limit", "1"];
+        args.extend(filters);
+        let lexical = run(root, &args, true);
+        let key = if command == "search" { "results" } else { "suggestions" };
+        assert_eq!(lexical[key].as_array().unwrap().len(), 1);
+        assert_eq!(lexical[key][0]["id"], "a-first");
+    }
+    let mut args = vec!["suggest", task, "--limit", "1", "--semantic"];
+    args.extend(filters);
+    let semantic = run(root, &args, true);
+    assert_eq!(semantic["total"], 1);
+    assert_eq!(semantic["suggestions"][0]["id"], "z-match");
+
+    let all = run(root, &["search", "storage", "-c", "testing", "-t", "rust,sqlite", "-t", "rust"], true);
+    assert_eq!(all["count"], 2, "matching two tags must not duplicate a result");
+    assert_eq!(run(root, &["search", "storage", "--tag", "rust' OR 1=1 --"], true)["count"], 0);
+    assert_eq!(run(root, &["suggest", task, "--category", "missing", "--semantic"], true)["total"], 0);
+    assert_eq!(run(root, &["search", "storage", "--tag", " , "], true)["results"],
+        run(root, &["search", "storage"], true)["results"]);
+}
+
+#[test]
+fn filters_are_applied_to_prefix_alias_and_typo_recovery() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let prompts = [
+        json!({"id":"excluded", "title":"Review docs documntaton", "content":"draft", "category":"other", "tags":["no"]}),
+        json!({"id":"prefix", "title":"Reviewer", "content":"draft", "category":"testing", "tags":["rust"]}),
+        json!({"id":"documentation", "title":"Documentation", "content":"draft", "category":"testing", "tags":["rust"]}),
+    ];
+    fs::write(root.join("prompts.jsonl"),
+        prompts.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    run(root, &["import-jsonl", "prompts.jsonl"], true);
+
+    for (query, expected) in [("review", "prefix"), ("docs", "documentation"), ("documntaton", "documentation")] {
+        for command in ["search", "suggest"] {
+            let output = run(root, &[command, query, "-c", "testing", "-t", "rust", "--limit", "1"], true);
+            let key = if command == "search" { "results" } else { "suggestions" };
+            assert_eq!(output[key][0]["id"], expected, "{command} {query}: {output}");
+        }
+    }
+}
+
+#[test]
+fn excluded_spelling_variants_cannot_crowd_out_an_eligible_typo_correction() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    // All five spellings are one edit from "reviwe". The four excluded
+    // spellings occur in more documents, so a global top-four shortlist
+    // loses the only correction that satisfies the requested selection.
+    let mut prompts: Vec<_> = (0..3).map(|index| json!({
+        "id":format!("excluded-{index}"), "title":"Excluded alternatives",
+        "content":"reviwa reviwb reviwc reviwd", "category":"documentation", "tags":["other"]
+    })).collect();
+    prompts.push(json!({
+        "id":"wanted", "title":"Review", "content":"Inspect complete code changes",
+        "category":"testing", "tags":["rust"]
+    }));
+    fs::write(root.join("prompts.jsonl"),
+        prompts.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    run(root, &["import-jsonl", "prompts.jsonl"], true);
+
+    for filters in [
+        vec!["--category", "testing"],
+        vec!["--tag", "rust"],
+        vec!["--category", "testing", "--tag", "rust"],
+    ] {
+        for (command, semantic) in [("search", false), ("suggest", false), ("suggest", true)] {
+            let mut args = vec![command, "reviwe", "--limit", "1"];
+            args.extend(filters.iter().copied());
+            if semantic { args.push("--semantic"); }
+            let output = run(root, &args, true);
+            let key = if command == "search" { "results" } else { "suggestions" };
+            let results = output[key].as_array().unwrap();
+            assert_eq!(results.len(), 1, "{args:?}: {output}");
+            assert_eq!(results[0]["id"], "wanted", "{args:?}: {output}");
+        }
+    }
+}
+
+#[test]
 fn search_and_suggestions_agree_on_prose_and_literal_punctuation() {
     let dir = tempdir().unwrap();
     let root = dir.path();
