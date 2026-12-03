@@ -23,6 +23,7 @@ export const GET = withShareLinkStore(async function GET(request: NextRequest) {
         contentType: link.contentType,
         contentId: link.contentId,
         ...(link.collection ? { contentTitle: link.collection.title } : {}),
+        ...(link.workflow ? { contentTitle: link.workflow.title } : {}),
         viewCount: link.viewCount,
         isPasswordProtected: Boolean(link.passwordHash),
         expiresAt: link.expiresAt,

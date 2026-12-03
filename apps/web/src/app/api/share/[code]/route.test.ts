@@ -8,6 +8,7 @@ import { POST as createLink } from "../route";
 import { POST as verifyLink } from "./verify/route";
 import { GET as listOwnedLinks } from "../mine/route";
 import { prompts } from "@jeffreysprompts/core/prompts/registry";
+import { workflows } from "@jeffreysprompts/core/prompts/workflows";
 import { createShareLink, getShareLinkByCode } from "@/lib/share-links/share-link-store";
 import { USER_ID_COOKIE_NAME, createUserIdCookieValue } from "@/lib/user-id";
 
@@ -204,6 +205,104 @@ describe("/api/share/[code]", () => {
     const response = await GET(
       new NextRequest(`http://localhost/api/share/${link.linkCode}`), makeContext(link.linkCode),
     );
+    expect(response.status).toBe(404);
+    expect(await response.json()).not.toHaveProperty("content");
+    expect((await getShareLinkByCode(link.linkCode))?.viewCount).toBe(0);
+  });
+
+  it("shares the exact custom workflow through verification, owner settings and revocation", async () => {
+    const userId = "workflow-owner";
+    const workflow = {
+      // A custom draft may reuse a curated ID; its definition must take priority.
+      id: workflows[0].id, title: "Our review loop", description: "Return to the plan after documentation.",
+      steps: [
+        { id: "plan", promptId: prompts[1].id, note: "Keep the proposal for the final review." },
+        { id: "document", promptId: prompts[0].id, note: "Capture the decisions." },
+        { id: "revisit", promptId: prompts[1].id, note: "Review with the updated document." },
+      ],
+      whenToUse: [],
+    };
+    const request = (path: string, method = "GET", body?: unknown, owner = userId) => {
+      const req = new NextRequest(`http://localhost/api/share${path}`, {
+        method, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        headers: { "Content-Type": "application/json", "x-forwarded-for": "198.51.100.221" },
+      });
+      req.cookies.set(USER_ID_COOKIE_NAME, createUserIdCookieValue(owner));
+      return req;
+    };
+    const created = await createLink(request("", "POST", {
+      contentType: "workflow", workflow, password: "team-secret", expiresIn: 1,
+    }));
+    expect(created.status).toBe(200);
+    const metadata = await created.json();
+    expect(metadata.contentId).not.toBe(workflow.id);
+    const path = `/${metadata.linkCode}`;
+    const context = makeContext(metadata.linkCode);
+
+    const locked = await GET(request(path), context);
+    expect(locked.status).toBe(401);
+    expect(await locked.json()).toEqual({ requiresPassword: true });
+    expect((await getShareLinkByCode(metadata.linkCode))?.viewCount).toBe(0);
+    const wrong = await verifyLink(request(`${path}/verify`, "POST", { password: "wrong" }), context);
+    expect(wrong.status).toBe(401);
+    expect(await wrong.json()).not.toHaveProperty("content");
+    const unlocked = await verifyLink(request(`${path}/verify`, "POST", { password: "team-secret" }), context);
+    expect(unlocked.status).toBe(200);
+    const expectedContent = { ...workflow, prompts: [prompts[1], prompts[0]] };
+    expect((await unlocked.json()).content).toEqual(expectedContent);
+    expect(unlocked.headers.get("cache-control")).toContain("no-store");
+
+    const mine = await listOwnedLinks(request("/mine"));
+    const ownLink = (await mine.json()).links[0];
+    expect(ownLink).toMatchObject({ contentType: "workflow", contentTitle: workflow.title, contentId: metadata.contentId });
+    expect(ownLink).not.toHaveProperty("workflow");
+    expect(ownLink).not.toHaveProperty("passwordHash");
+    const stranger = await listOwnedLinks(request("/mine", "GET", undefined, "stranger"));
+    expect((await stranger.json()).links).toEqual([]);
+    expect((await PUT(request(path, "PUT", { password: null }, "stranger"), context)).status).toBe(403);
+    expect((await DELETE(request(path, "DELETE", undefined, "stranger"), context)).status).toBe(403);
+    expect((await PUT(request(path, "PUT", { password: null }), context)).status).toBe(200);
+
+    const viewed = await GET(request(path), context);
+    expect(viewed.status).toBe(200);
+    expect((await viewed.json()).content).toEqual(expectedContent);
+    expect((await getShareLinkByCode(metadata.linkCode))?.viewCount).toBe(2);
+    expect((await DELETE(request(path, "DELETE"), context)).status).toBe(200);
+    expect((await GET(request(path), context)).status).toBe(404);
+    expect((await verifyLink(request(`${path}/verify`, "POST", { password: "team-secret" }), context)).status).toBe(404);
+  });
+
+  it("resolves authoritative prompt bodies for existing curated workflow shares", async () => {
+    const workflow = workflows[0];
+    const link = await createShareLink({ contentType: "workflow", contentId: workflow.id });
+    const response = await GET(new NextRequest(`http://localhost/api/share/${link.linkCode}`, {
+      headers: { "x-forwarded-for": "198.51.100.222" },
+    }), makeContext(link.linkCode));
+    expect(response.status).toBe(200);
+    expect((await response.json()).content).toEqual({
+      ...workflow,
+      prompts: [...new Set(workflow.steps.map(step => step.promptId))].map(id => prompts.find(prompt => prompt.id === id)),
+    });
+  });
+
+  it.each([false, true])("does not disclose partial workflows when a step disappears (protected=%s)", async protectedLink => {
+    const link = await createShareLink({
+      contentType: "workflow", contentId: "missing-step", password: protectedLink ? "secret" : null,
+      workflow: {
+        id: "missing-step", title: "Incomplete workflow", description: "", whenToUse: [],
+        steps: [
+          { id: "first", promptId: prompts[0].id, note: "" },
+          { id: "second", promptId: "removed-prompt", note: "" },
+        ],
+      },
+    });
+    const request = new NextRequest(`http://localhost/api/share/${link.linkCode}`, {
+      ...(protectedLink ? { method: "POST", body: JSON.stringify({ password: "secret" }) } : {}),
+      headers: { "x-forwarded-for": "198.51.100.223" },
+    });
+    const response = protectedLink
+      ? await verifyLink(request, makeContext(link.linkCode))
+      : await GET(request, makeContext(link.linkCode));
     expect(response.status).toBe(404);
     expect(await response.json()).not.toHaveProperty("content");
     expect((await getShareLinkByCode(link.linkCode))?.viewCount).toBe(0);

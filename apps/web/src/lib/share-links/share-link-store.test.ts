@@ -21,6 +21,18 @@ import {
 const PASSWORD_1 = "pw1";
 const PASSWORD_2 = "pw2";
 
+function workflowDefinition() {
+  return {
+    id: "review-loop", title: "Team review loop", description: "Plan, document, revisit.",
+    steps: [
+      { id: "first", promptId: "idea-wizard", note: "Keep this plan." },
+      { id: "document", promptId: "readme-reviser", note: "Write the résumé of decisions.\nPreserve this handoff." },
+      { id: "revisit", promptId: "idea-wizard", note: "Revisit the original plan." },
+    ],
+    whenToUse: [] as string[],
+  };
+}
+
 function clearStore() {
   const globalStore = globalThis as unknown as Record<string, unknown>;
   globalStore["__jfp_share_link_store__"] = undefined;
@@ -97,6 +109,33 @@ describe("share-link-store", () => {
         contentType: "collection", contentId: "collection-2",
         collection: { title: "Duplicate", promptIds: ["idea-wizard", "idea-wizard"] },
       })).rejects.toThrow();
+      expect(await listShareLinks()).toEqual([]);
+    });
+
+    it("freezes workflow steps, notes and empty usage lists without leaking mutable state", async () => {
+      const workflow = workflowDefinition();
+      const expected = structuredClone(workflow);
+      const link = await createShareLink({
+        userId: "owner", contentType: "workflow", contentId: "workflow-1", workflow,
+      });
+      workflow.steps[0].note = "Changed before sharing";
+      workflow.steps.reverse();
+      workflow.whenToUse.push("Private context");
+      link.workflow!.steps[0].promptId = "changed-prompt";
+      const read = await getShareLinkByCode(link.linkCode);
+      expect(read?.workflow).toEqual(expected);
+      read!.workflow!.steps.pop();
+      const listed = await listShareLinks({ userId: "owner" });
+      listed[0].workflow!.steps[0].note = "Changed by list caller";
+      const updated = await updateShareLinkSettings({ code: link.linkCode, userId: "owner", password: PASSWORD_1 });
+      updated!.workflow!.whenToUse.push("Changed by settings caller");
+      expect((await getShareLinkByCode(link.linkCode))?.workflow).toEqual(expected);
+    });
+
+    it("rejects extra workflow preparation data and definitions on unrelated content types", async () => {
+      const workflow = { ...workflowDefinition(), context: "private preparation" };
+      await expect(createShareLink({ contentType: "workflow", contentId: "workflow-1", workflow })).rejects.toThrow();
+      await expect(createShareLink({ contentType: "prompt", contentId: "idea-wizard", workflow: workflowDefinition() })).rejects.toThrow();
       expect(await listShareLinks()).toEqual([]);
     });
   });
@@ -437,6 +476,38 @@ describe.skipIf(!redisServerPath || !redisCliPath)("shared storage with real Red
     await second.revokeShareLink(link.linkCode, "owner");
     expect(await first.recordShareLinkView({ code: link.linkCode, expectedPasswordHash: changed?.passwordHash ?? null })).toBeNull();
     expect((await first.getShareLinkByCode(link.linkCode))?.collection).toEqual(link.collection);
+  });
+
+  it("preserves repeated workflow steps and empty arrays through real Lua mutations", async () => {
+    const workflow = workflowDefinition();
+    const expected = structuredClone(workflow);
+    const first = createShareLinkStore(redisConfig);
+    const link = await first.createShareLink({
+      userId: "owner", contentType: "workflow", contentId: "workflow-1", workflow,
+      password: PASSWORD_1,
+    });
+    workflow.steps.reverse();
+    workflow.steps[0].note = "Caller mutation";
+    clearStore();
+    const second = createShareLinkStore(redisConfig);
+    expect((await second.getShareLinkByCode(link.linkCode))?.workflow).toEqual(expected);
+    const changed = await second.updateShareLinkSettings({
+      code: link.linkCode, userId: "owner", password: PASSWORD_2,
+    });
+    expect(changed?.workflow).toEqual(expected);
+    expect(await first.recordShareLinkView({ code: link.linkCode, expectedPasswordHash: link.passwordHash ?? null })).toBeNull();
+    const viewed = await first.recordShareLinkView({ code: link.linkCode, expectedPasswordHash: changed?.passwordHash ?? null });
+    expect(viewed?.workflow).toEqual(expected);
+    expect(viewed?.viewCount).toBe(1);
+    expect((await second.listShareLinks({ userId: "owner" }))[0].workflow).toEqual(expected);
+    await second.revokeShareLink(link.linkCode, "owner");
+    expect(await first.recordShareLinkView({ code: link.linkCode, expectedPasswordHash: changed?.passwordHash ?? null })).toBeNull();
+    const persisted = await first.getShareLinkByCode(link.linkCode);
+    expect(persisted?.workflow).toEqual(expected);
+    expect(persisted?.isActive).toBe(false);
+    const stored = JSON.parse(String(await redis(["GET", `jfp:{share-links:v1}:link:${link.linkCode}`])));
+    expect(typeof stored.workflow).toBe("string");
+    expect(JSON.parse(stored.workflow)).toEqual(expected);
   });
 
   it("enforces ownership inside mutations and never resurrects a revoked link", async () => {

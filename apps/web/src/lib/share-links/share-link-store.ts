@@ -1,6 +1,11 @@
 import { createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from "crypto";
 import { z } from "zod";
-import { shareCollectionSchema, type ShareCollection } from "./share-content";
+import {
+  shareCollectionSchema,
+  shareWorkflowSchema,
+  type ShareCollection,
+  type ShareWorkflow,
+} from "./share-content";
 
 export type ShareContentType = "prompt" | "bundle" | "workflow" | "collection";
 
@@ -16,6 +21,7 @@ export interface ShareLink {
   contentType: ShareContentType;
   contentId: string;
   collection?: ShareCollection | null;
+  workflow?: ShareWorkflow | null;
   linkCode: string;
   passwordHash?: string | null;
   expiresAt?: string | null;
@@ -185,6 +191,7 @@ interface CreateShareLinkInput {
   contentType: ShareContentType;
   contentId: string;
   collection?: ShareCollection | null;
+  workflow?: ShareWorkflow | null;
   password?: string | null;
   expiresAt?: string | null;
 }
@@ -326,6 +333,9 @@ const storedLinkSchema = z.object({
   contentType: z.enum(["prompt", "bundle", "workflow", "collection"]),
   contentId: z.string().min(1),
   collection: shareCollectionSchema.nullable().optional(),
+  // Lua cjson re-encodes empty arrays as objects. Keep the immutable workflow
+  // encoded separately so valid whenToUse: [] survives views/settings changes.
+  workflow: z.string().transform(raw => shareWorkflowSchema.parse(JSON.parse(raw))).nullable().optional(),
   linkCode: z.string().regex(/^[A-Za-z0-9]{12}$/),
   passwordHash: z.string().nullable(),
   expiresAt: z.string().nullable(),
@@ -346,6 +356,7 @@ function decodeLink(raw: unknown, code: string): ShareLink | null {
       || (link.expiresAt === null ? expiresAtMs !== null : Date.parse(link.expiresAt) !== expiresAtMs)
       || !Number.isSafeInteger(link.viewCount)
       || (link.contentType === "collection" ? !link.collection : Boolean(link.collection))
+      || (link.contentType !== "workflow" && Boolean(link.workflow))
     ) throw new ShareLinkStoreUnavailableError();
     return link;
   } catch {
@@ -473,7 +484,11 @@ class RedisShareLinkBackend implements ShareLinkBackend {
   }
 
   async create(link: ShareLink): Promise<boolean> {
-    const record = { ...link, expiresAtMs: link.expiresAt ? Date.parse(link.expiresAt) : null };
+    const record = {
+      ...link,
+      ...(link.workflow ? { workflow: JSON.stringify(link.workflow) } : {}),
+      expiresAtMs: link.expiresAt ? Date.parse(link.expiresAt) : null,
+    };
     const result = await this.command([
       "EVAL", CREATE_SCRIPT, 3, LINK_PREFIX + link.linkCode, ALL_LINKS_KEY, ownerIndex(link.userId),
       JSON.stringify(record), Date.now(), link.linkCode,
@@ -550,12 +565,17 @@ export function createShareLinkStore(config: { url?: string; token?: string } = 
       if (input.contentType !== "collection" && input.collection != null) {
         throw new Error("Only collection shares may include a prompt selection.");
       }
+      if (input.contentType !== "workflow" && input.workflow != null) {
+        throw new Error("Only workflow shares may include a workflow definition.");
+      }
+      const workflow = input.workflow == null ? undefined : shareWorkflowSchema.parse(input.workflow);
       const link: ShareLink = {
         id: crypto.randomUUID(),
         userId: input.userId ?? null,
         contentType: input.contentType,
         contentId: input.contentId,
         ...(collection ? { collection } : {}),
+        ...(workflow ? { workflow } : {}),
         linkCode: "",
         passwordHash: input.password ? hashPassword(input.password) : null,
         expiresAt: input.expiresAt ? new Date(input.expiresAt).toISOString() : null,

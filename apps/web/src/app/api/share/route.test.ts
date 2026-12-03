@@ -2,8 +2,7 @@
  * Unit tests for /api/share route (POST)
  * @module api/share/route.test
  *
- * Uses real core/prompts, bundles, and workflows via submodule imports.
- * vi.mock redirects barrel imports to avoid zod import chain.
+ * Uses the real registry, curated workflows, and workflow definition validation.
  * Only share-link-store, user-id, and rate-limit are mocked (internal state).
  */
 
@@ -12,6 +11,7 @@ import { NextRequest } from "next/server";
 import { prompts } from "@jeffreysprompts/core/prompts/registry";
 import { bundles } from "@jeffreysprompts/core/prompts/bundles";
 import { workflows } from "@jeffreysprompts/core/prompts/workflows";
+import { MAX_WORKFLOW_FILE_BYTES, MAX_WORKFLOW_STEPS } from "@jeffreysprompts/core/prompts";
 import { POST } from "./route";
 import { ShareLinkStoreUnavailableError } from "@/lib/share-links/share-link-store";
 
@@ -20,21 +20,19 @@ const REAL_PROMPT_ID = prompts[0].id;
 const REAL_BUNDLE_ID = bundles[0]?.id ?? "getting-started";
 const REAL_WORKFLOW_ID = workflows[0]?.id ?? "new-feature";
 
-// Provide real registry data for the barrel imports used by the route handler
-vi.mock("@jeffreysprompts/core/prompts", async () => {
-  const registry = await vi.importActual<typeof import("@jeffreysprompts/core/prompts/registry")>(
-    "@jeffreysprompts/core/prompts/registry"
-  );
-  return registry;
-});
-
-vi.mock("@jeffreysprompts/core/prompts/bundles", async () => {
-  return vi.importActual("@jeffreysprompts/core/prompts/bundles");
-});
-
-vi.mock("@jeffreysprompts/core/prompts/workflows", async () => {
-  return vi.importActual("@jeffreysprompts/core/prompts/workflows");
-});
+function workflowDefinition() {
+  return {
+    id: "review-loop",
+    title: "Review loop",
+    description: "Plan, document, then revisit the plan.",
+    steps: [
+      { id: "plan", promptId: prompts[0].id, note: "Keep the proposal for the final review." },
+      { id: "document", promptId: prompts[1].id, note: "Document the selected approach." },
+      { id: "revisit", promptId: prompts[0].id, note: "Review again using the updated document." },
+    ],
+    whenToUse: [],
+  };
+}
 
 const mockCreateShareLink = vi.fn();
 
@@ -138,6 +136,90 @@ describe("/api/share POST", () => {
     const res = await POST(makeRequest({
       contentType: "prompt", contentId: REAL_PROMPT_ID,
       collection: { title: "Unexpected", promptIds: [REAL_PROMPT_ID] },
+    }));
+    expect(res.status).toBe(400);
+    expect(mockCreateShareLink).not.toHaveBeenCalled();
+  });
+
+  it("creates an immutable workflow selection with repeated steps and a server-generated identity", async () => {
+    const workflow = workflowDefinition();
+    const res = await POST(makeRequest({
+      contentType: "workflow", contentId: "client-chosen-id", workflow,
+      password: "team-secret", expiresIn: 1,
+    }));
+    const data = await res.json();
+    expect(res.status).toBe(200);
+    expect(data.contentId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(data.contentId).not.toBe(workflow.id);
+    expect(mockCreateShareLink).toHaveBeenCalledWith(expect.objectContaining({
+      userId: "test-user-123", contentType: "workflow", contentId: data.contentId,
+      workflow, password: "team-secret", expiresAt: expect.any(String),
+    }));
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["null", null],
+    ["no steps", { ...workflowDefinition(), steps: [] }],
+    ["too many steps", { ...workflowDefinition(), steps: Array.from({ length: MAX_WORKFLOW_STEPS + 1 }, (_, i) => ({
+      id: `step-${i}`, promptId: REAL_PROMPT_ID, note: "",
+    })) }],
+    ["duplicate step identities", { ...workflowDefinition(), steps: [workflowDefinition().steps[0], workflowDefinition().steps[0]] }],
+    ["filled workflow inputs", { ...workflowDefinition(), inputs: { PROJECT: "private project" } }],
+    ["workflow context", { ...workflowDefinition(), context: "private context" }],
+    ["resolved prompt bodies", { ...workflowDefinition(), prompts: [prompts[0]] }],
+    ["filled step inputs", { ...workflowDefinition(), steps: [{ ...workflowDefinition().steps[0], inputs: { PROJECT: "private" } }] }],
+  ])("rejects %s in a shared workflow without writing", async (_label, workflow) => {
+    const res = await POST(makeRequest({ contentType: "workflow", workflow }));
+    expect(res.status).toBe(400);
+    expect(mockCreateShareLink).not.toHaveBeenCalled();
+  });
+
+  it.each(["inputs", "context"])("rejects top-level %s when sharing a workflow", async field => {
+    const res = await POST(makeRequest({
+      contentType: "workflow", workflow: workflowDefinition(), [field]: "private preparation",
+    }));
+    expect(res.status).toBe(400);
+    expect(mockCreateShareLink).not.toHaveBeenCalled();
+  });
+
+  it("rejects a workflow if any step references an unavailable prompt", async () => {
+    const workflow = workflowDefinition();
+    workflow.steps[1].promptId = "unavailable-prompt";
+    const res = await POST(makeRequest({ contentType: "workflow", workflow }));
+    expect(res.status).toBe(404);
+    expect(mockCreateShareLink).not.toHaveBeenCalled();
+  });
+
+  it("enforces the workflow byte limit for multibyte text", async () => {
+    const workflow = {
+      ...workflowDefinition(),
+      steps: Array.from({ length: 68 }, (_, i) => ({
+        id: `step-${i}`, promptId: REAL_PROMPT_ID, note: "é".repeat(1910),
+      })),
+    };
+    const encoded = JSON.stringify(workflow);
+    expect(encoded.length).toBeLessThan(MAX_WORKFLOW_FILE_BYTES);
+    expect(new TextEncoder().encode(encoded).byteLength).toBeGreaterThan(MAX_WORKFLOW_FILE_BYTES);
+    const res = await POST(makeRequest({ contentType: "workflow", workflow }));
+    expect(res.status).toBe(413);
+    expect(mockCreateShareLink).not.toHaveBeenCalled();
+  });
+
+  it("bounds streamed requests without trusting the declared content length", async () => {
+    const req = new NextRequest("http://localhost/api/share", {
+      method: "POST", headers: { "Content-Type": "application/json", "Content-Length": "2" },
+      body: JSON.stringify({ contentType: "workflow", context: "a".repeat(MAX_WORKFLOW_FILE_BYTES + 8192) }),
+    });
+    const res = await POST(req);
+    expect(res.status).toBe(413);
+    expect(res.headers.get("cache-control")).toContain("no-store");
+    expect(mockCreateShareLink).not.toHaveBeenCalled();
+  });
+
+  it("rejects workflow definitions attached to unrelated content types", async () => {
+    const res = await POST(makeRequest({
+      contentType: "prompt", contentId: REAL_PROMPT_ID, workflow: workflowDefinition(),
     }));
     expect(res.status).toBe(400);
     expect(mockCreateShareLink).not.toHaveBeenCalled();

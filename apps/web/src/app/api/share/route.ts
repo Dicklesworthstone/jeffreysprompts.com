@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
-import { resolveShareContent, shareCollectionSchema, type ShareCollection } from "@/lib/share-links/share-content";
+import { MAX_WORKFLOW_FILE_BYTES } from "@jeffreysprompts/core/prompts";
+import {
+  resolveShareContent,
+  shareCollectionSchema,
+  shareWorkflowSchema,
+  type ShareCollection,
+  type ShareWorkflow,
+} from "@/lib/share-links/share-content";
 import { createShareLink, ShareLinkStoreUnavailableError, type ShareContentType } from "@/lib/share-links/share-link-store";
 import { withShareLinkStore } from "@/lib/share-links/share-link-http";
 import { getOrCreateUserId } from "@/lib/user-id";
@@ -8,6 +15,10 @@ import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const MAX_PASSWORD_LENGTH = 64;
 const MAX_EXPIRES_IN_DAYS = 365;
+const MAX_SHARE_REQUEST_BYTES = MAX_WORKFLOW_FILE_BYTES + 4096;
+const WORKFLOW_REQUEST_FIELDS = new Set([
+  "contentType", "contentId", "workflow", "password", "expiresIn", "expiresAt",
+]);
 
 const MAX_CREATIONS_PER_WINDOW = 20;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 minute
@@ -82,15 +93,36 @@ export const POST = withShareLinkStore(async function POST(request: NextRequest)
     contentType?: string;
     contentId?: string;
     collection?: unknown;
+    workflow?: unknown;
     password?: string | null;
     expiresIn?: number | string | null;
     expiresAt?: string | null;
   };
 
+  const reader = request.body?.getReader();
+  if (!reader) {
+    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
   try {
-    payload = await request.json();
+    const decoder = new TextDecoder();
+    const chunks: string[] = [];
+    let bytes = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_SHARE_REQUEST_BYTES) {
+        await reader.cancel();
+        return NextResponse.json({ error: "Share request is too large." }, { status: 413 });
+      }
+      chunks.push(decoder.decode(value, { stream: true }));
+    }
+    chunks.push(decoder.decode());
+    payload = JSON.parse(chunks.join(""));
   } catch {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  } finally {
+    reader.releaseLock();
   }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
@@ -107,7 +139,8 @@ export const POST = withShareLinkStore(async function POST(request: NextRequest)
     return NextResponse.json({ error: "Invalid password value." }, { status: 400 });
   }
 
-  if (!rawType || (rawType !== "collection" && !contentId)) {
+  const hasWorkflowDefinition = rawType === "workflow" && payload.workflow !== undefined;
+  if (!rawType || (rawType !== "collection" && !hasWorkflowDefinition && !contentId)) {
     return NextResponse.json({ error: "Missing required fields." }, { status: 400 });
   }
 
@@ -132,6 +165,32 @@ export const POST = withShareLinkStore(async function POST(request: NextRequest)
     return NextResponse.json({ error: "Only collection shares may include a prompt selection." }, { status: 400 });
   }
 
+  let workflow: ShareWorkflow | undefined;
+  if (mappedType === "workflow") {
+    if (Object.keys(payload).some(key => !WORKFLOW_REQUEST_FIELDS.has(key))) {
+      return NextResponse.json(
+        { error: "Share only the workflow definition, without filled inputs or context." },
+        { status: 400 }
+      );
+    }
+    if (hasWorkflowDefinition) {
+      if (new TextEncoder().encode(JSON.stringify(payload.workflow)).byteLength > MAX_WORKFLOW_FILE_BYTES) {
+        return NextResponse.json({ error: "Workflow JSON must be 256 KiB or smaller." }, { status: 413 });
+      }
+      const parsed = shareWorkflowSchema.safeParse(payload.workflow);
+      if (!parsed.success) {
+        return NextResponse.json(
+          { error: "Invalid workflow.", message: parsed.error.issues[0]?.message ?? "Choose workflow steps to share." },
+          { status: 400 }
+        );
+      }
+      workflow = parsed.data;
+      contentId = randomUUID();
+    }
+  } else if (payload.workflow !== undefined) {
+    return NextResponse.json({ error: "Only workflow shares may include a workflow definition." }, { status: 400 });
+  }
+
   if (password && password.length > MAX_PASSWORD_LENGTH) {
     return NextResponse.json(
       { error: `Password must be ${MAX_PASSWORD_LENGTH} characters or fewer.` },
@@ -139,7 +198,7 @@ export const POST = withShareLinkStore(async function POST(request: NextRequest)
     );
   }
 
-  if (!resolveShareContent({ contentType: mappedType, contentId, collection })) {
+  if (!resolveShareContent({ contentType: mappedType, contentId, collection, workflow })) {
     return NextResponse.json({ error: "Content not found." }, { status: 404 });
   }
 
@@ -163,6 +222,7 @@ export const POST = withShareLinkStore(async function POST(request: NextRequest)
     contentType: mappedType,
     contentId,
     ...(collection ? { collection } : {}),
+    ...(workflow ? { workflow } : {}),
     password: password === "" ? null : password,
     expiresAt: expiresAt || null,
   });
