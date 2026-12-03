@@ -88,6 +88,61 @@ describe("/api/share POST", () => {
     expect(data.url).toContain("share/abc123XYZ789");
   });
 
+  it("creates an ordered collection under a server-generated identity", async () => {
+    const promptIds = [prompts[1].id, prompts[0].id];
+    const res = await POST(makeRequest({
+      contentType: "collection",
+      contentId: "client-chosen-id",
+      collection: { title: "  My coding toolkit  ", promptIds },
+      password: "private-selection",
+      expiresIn: 7,
+    }));
+    const data = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(data.contentType).toBe("collection");
+    expect(data.contentId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(data.contentId).not.toBe("client-chosen-id");
+    expect(mockCreateShareLink).toHaveBeenCalledWith(expect.objectContaining({
+      userId: "test-user-123", contentType: "collection", contentId: data.contentId,
+      collection: { title: "My coding toolkit", promptIds },
+      password: "private-selection", expiresAt: expect.any(String),
+    }));
+  });
+
+  it.each([
+    undefined,
+    null,
+    { title: "Empty", promptIds: [] },
+    { title: "  ", promptIds: [REAL_PROMPT_ID] },
+    { title: "a".repeat(121), promptIds: [REAL_PROMPT_ID] },
+    { title: "Repeated", promptIds: [REAL_PROMPT_ID, REAL_PROMPT_ID] },
+    { title: "Too large", promptIds: Array.from({ length: 51 }, (_, i) => `prompt-${i}`) },
+    { title: "Untrusted content", promptIds: [REAL_PROMPT_ID], prompts: [{ content: "Injected" }] },
+  ])("rejects an invalid collection without writing: %j", async collection => {
+    const res = await POST(makeRequest({ contentType: "collection", collection }));
+    expect(res.status).toBe(400);
+    expect(mockCreateShareLink).not.toHaveBeenCalled();
+  });
+
+  it("rejects a collection if any selected prompt is missing", async () => {
+    const res = await POST(makeRequest({
+      contentType: "collection",
+      collection: { title: "Incomplete", promptIds: [REAL_PROMPT_ID, "missing-prompt"] },
+    }));
+    expect(res.status).toBe(404);
+    expect(mockCreateShareLink).not.toHaveBeenCalled();
+  });
+
+  it("rejects a collection payload on an unrelated content type", async () => {
+    const res = await POST(makeRequest({
+      contentType: "prompt", contentId: REAL_PROMPT_ID,
+      collection: { title: "Unexpected", promptIds: [REAL_PROMPT_ID] },
+    }));
+    expect(res.status).toBe(400);
+    expect(mockCreateShareLink).not.toHaveBeenCalled();
+  });
+
   it("returns 400 for invalid JSON", async () => {
     const req = new NextRequest("http://localhost/api/share", {
       method: "POST",

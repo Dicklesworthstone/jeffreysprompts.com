@@ -71,6 +71,34 @@ describe("share-link-store", () => {
 
       expect(link1.linkCode).not.toBe(link2.linkCode);
     });
+
+    it("freezes collection membership without sharing mutable arrays with callers", async () => {
+      const collection = { title: "My toolkit", promptIds: ["idea-wizard", "readme-reviser"] };
+      const link = await createShareLink({
+        userId: "owner", contentType: "collection", contentId: "collection-1", collection,
+      });
+      collection.promptIds.reverse();
+      link.collection!.title = "Changed by caller";
+      const read = await getShareLinkByCode(link.linkCode);
+      expect(read?.collection).toEqual({ title: "My toolkit", promptIds: ["idea-wizard", "readme-reviser"] });
+      read!.collection!.promptIds.pop();
+      const listed = await listShareLinks({ userId: "owner" });
+      listed[0].collection!.promptIds.reverse();
+      const updated = await updateShareLinkSettings({ code: link.linkCode, userId: "owner", password: PASSWORD_1 });
+      updated!.collection!.promptIds.pop();
+      expect((await getShareLinkByCode(link.linkCode))?.collection).toEqual({
+        title: "My toolkit", promptIds: ["idea-wizard", "readme-reviser"],
+      });
+    });
+
+    it("requires a bounded collection definition before storing the link", async () => {
+      await expect(createShareLink({ contentType: "collection", contentId: "collection-1" })).rejects.toThrow();
+      await expect(createShareLink({
+        contentType: "collection", contentId: "collection-2",
+        collection: { title: "Duplicate", promptIds: ["idea-wizard", "idea-wizard"] },
+      })).rejects.toThrow();
+      expect(await listShareLinks()).toEqual([]);
+    });
   });
 
   describe("getShareLinkByCode", () => {
@@ -385,6 +413,30 @@ describe.skipIf(!redisServerPath || !redisCliPath)("shared storage with real Red
     expect(await first.getShareLinkByCode(link.linkCode)).toMatchObject({
       viewCount: 40, expiresAt: null, passwordHash: null,
     });
+  });
+
+  it("preserves collection membership across instances and access-control changes", async () => {
+    const collection = { title: "Team prompts", promptIds: ["readme-reviser", "idea-wizard"] };
+    const first = createShareLinkStore(redisConfig);
+    const link = await first.createShareLink({
+      userId: "owner", contentType: "collection", contentId: "collection-1", collection,
+      password: PASSWORD_1,
+    });
+    collection.promptIds.reverse();
+    clearStore();
+    const second = createShareLinkStore(redisConfig);
+    expect((await second.getShareLinkByCode(link.linkCode))?.collection).toEqual(link.collection);
+    const changed = await second.updateShareLinkSettings({
+      code: link.linkCode, userId: "owner", password: PASSWORD_2,
+    });
+    expect(changed?.collection).toEqual(link.collection);
+    expect(await first.recordShareLinkView({ code: link.linkCode, expectedPasswordHash: link.passwordHash ?? null })).toBeNull();
+    expect((await first.recordShareLinkView({ code: link.linkCode, expectedPasswordHash: changed?.passwordHash ?? null }))?.collection)
+      .toEqual(link.collection);
+    expect((await second.listShareLinks({ userId: "owner" }))[0].collection).toEqual(link.collection);
+    await second.revokeShareLink(link.linkCode, "owner");
+    expect(await first.recordShareLinkView({ code: link.linkCode, expectedPasswordHash: changed?.passwordHash ?? null })).toBeNull();
+    expect((await first.getShareLinkByCode(link.linkCode))?.collection).toEqual(link.collection);
   });
 
   it("enforces ownership inside mutations and never resurrects a revoked link", async () => {

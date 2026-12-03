@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getPrompt } from "@jeffreysprompts/core/prompts";
-import { getBundle } from "@jeffreysprompts/core/prompts/bundles";
-import { getWorkflow } from "@jeffreysprompts/core/prompts/workflows";
+import { resolveShareContent } from "@/lib/share-links/share-content";
 import {
   getShareLinkByCode,
   recordShareLinkView,
@@ -51,13 +49,6 @@ function isOwner(link: ShareLink, userId: string | null): boolean {
   if (!userId) return false;
   if (!link.userId) return false;
   return link.userId === userId;
-}
-
-function resolveContent(contentType: string, contentId: string): unknown | null {
-  if (contentType === "prompt") return getPrompt(contentId) ?? null;
-  if (contentType === "bundle") return getBundle(contentId) ?? null;
-  if (contentType === "workflow") return getWorkflow(contentId) ?? null;
-  return null;
 }
 
 function isExpired(expiresAt?: string | null): boolean {
@@ -130,7 +121,7 @@ export const GET = withShareLinkStore(async function GET(
     return NextResponse.json({ requiresPassword: true }, { status: 401 });
   }
 
-  const content = resolveContent(link.contentType, link.contentId);
+  const content = resolveShareContent(link);
   if (!content) {
     return NextResponse.json({ error: "Shared content not found." }, { status: 404 });
   }

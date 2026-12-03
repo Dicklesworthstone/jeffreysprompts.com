@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getPrompt } from "@jeffreysprompts/core/prompts";
-import { getBundle } from "@jeffreysprompts/core/prompts/bundles";
-import { getWorkflow } from "@jeffreysprompts/core/prompts/workflows";
+import { randomUUID } from "node:crypto";
+import { resolveShareContent, shareCollectionSchema, type ShareCollection } from "@/lib/share-links/share-content";
 import { createShareLink, ShareLinkStoreUnavailableError, type ShareContentType } from "@/lib/share-links/share-link-store";
 import { withShareLinkStore } from "@/lib/share-links/share-link-http";
 import { getOrCreateUserId } from "@/lib/user-id";
@@ -27,16 +26,8 @@ const CONTENT_TYPE_MAP: Record<string, ShareContentType> = {
   pack: "bundle",     // ShareDialog sends "pack" for bundles
   workflow: "workflow",
   skill: "prompt",    // ShareDialog sends "skill" for individual prompts
-  // "collection" is defined in ShareContentType but not yet resolvable
-  // (no getCollection function exists). Uncomment when collections are implemented.
+  collection: "collection",
 };
-
-function resolveContent(type: ShareContentType, id: string): unknown | null {
-  if (type === "prompt") return getPrompt(id) ?? null;
-  if (type === "bundle") return getBundle(id) ?? null;
-  if (type === "workflow") return getWorkflow(id) ?? null;
-  return null;
-}
 
 function parseExpiresAt(
   payload: { expiresIn?: unknown; expiresAt?: unknown }
@@ -90,6 +81,7 @@ export const POST = withShareLinkStore(async function POST(request: NextRequest)
   let payload: {
     contentType?: string;
     contentId?: string;
+    collection?: unknown;
     password?: string | null;
     expiresIn?: number | string | null;
     expiresAt?: string | null;
@@ -105,7 +97,7 @@ export const POST = withShareLinkStore(async function POST(request: NextRequest)
   }
 
   const rawType = typeof payload.contentType === "string" ? payload.contentType.trim() : "";
-  const contentId = typeof payload.contentId === "string" ? payload.contentId.trim() : "";
+  let contentId = typeof payload.contentId === "string" ? payload.contentId.trim() : "";
   let password: string | null = null;
   if (payload.password === undefined || payload.password === null) {
     password = null;
@@ -115,13 +107,29 @@ export const POST = withShareLinkStore(async function POST(request: NextRequest)
     return NextResponse.json({ error: "Invalid password value." }, { status: 400 });
   }
 
-  if (!rawType || !contentId) {
+  if (!rawType || (rawType !== "collection" && !contentId)) {
     return NextResponse.json({ error: "Missing required fields." }, { status: 400 });
   }
 
   const mappedType = CONTENT_TYPE_MAP[rawType];
   if (!mappedType) {
     return NextResponse.json({ error: "Invalid content type." }, { status: 400 });
+  }
+
+  let collection: ShareCollection | undefined;
+  if (mappedType === "collection") {
+    const parsed = shareCollectionSchema.safeParse(payload.collection);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Invalid collection.", message: parsed.error.issues[0]?.message ?? "Choose prompts to share." },
+        { status: 400 }
+      );
+    }
+    collection = parsed.data;
+    // This is a new immutable selection, never a client-selected resource ID.
+    contentId = randomUUID();
+  } else if (payload.collection !== undefined) {
+    return NextResponse.json({ error: "Only collection shares may include a prompt selection." }, { status: 400 });
   }
 
   if (password && password.length > MAX_PASSWORD_LENGTH) {
@@ -131,7 +139,7 @@ export const POST = withShareLinkStore(async function POST(request: NextRequest)
     );
   }
 
-  if (!resolveContent(mappedType, contentId)) {
+  if (!resolveShareContent({ contentType: mappedType, contentId, collection })) {
     return NextResponse.json({ error: "Content not found." }, { status: 404 });
   }
 
@@ -154,12 +162,15 @@ export const POST = withShareLinkStore(async function POST(request: NextRequest)
     userId,
     contentType: mappedType,
     contentId,
+    ...(collection ? { collection } : {}),
     password: password === "" ? null : password,
     expiresAt: expiresAt || null,
   });
 
   const response = NextResponse.json({
     linkCode: link.linkCode,
+    contentType: mappedType,
+    contentId,
     url: `${request.nextUrl.origin}/share/${link.linkCode}`,
     expiresAt: link.expiresAt,
   });

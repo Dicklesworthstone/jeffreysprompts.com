@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getPrompt } from "@jeffreysprompts/core/prompts";
-import { getBundle } from "@jeffreysprompts/core/prompts/bundles";
-import { getWorkflow } from "@jeffreysprompts/core/prompts/workflows";
+import { resolveShareContent } from "@/lib/share-links/share-content";
 import {
   getShareLinkByCode,
   recordShareLinkView,
@@ -26,19 +24,6 @@ const verifyRateLimiter = createRateLimiter({
 function getRateLimitKey(ip: string, code: string): string {
   // Rate limit per IP + share code combination to prevent targeted attacks
   return `${ip}:${code}`;
-}
-
-function resolveContent(contentType: string, contentId: string): unknown | null {
-  if (contentType === "prompt") {
-    return getPrompt(contentId) ?? null;
-  }
-  if (contentType === "bundle") {
-    return getBundle(contentId) ?? null;
-  }
-  if (contentType === "workflow") {
-    return getWorkflow(contentId) ?? null;
-  }
-  return null;
 }
 
 function isExpired(expiresAt?: string | null): boolean {
@@ -111,7 +96,7 @@ export const POST = withShareLinkStore(async function POST(
     return NextResponse.json({ error: "Invalid password." }, { status: 401 });
   }
 
-  const content = resolveContent(link.contentType, link.contentId);
+  const content = resolveShareContent(link);
   if (!content) {
     return NextResponse.json({ error: "Shared content not found." }, { status: 404 });
   }

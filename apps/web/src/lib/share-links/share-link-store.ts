@@ -1,5 +1,6 @@
 import { createHash, pbkdf2Sync, randomBytes, timingSafeEqual } from "crypto";
 import { z } from "zod";
+import { shareCollectionSchema, type ShareCollection } from "./share-content";
 
 export type ShareContentType = "prompt" | "bundle" | "workflow" | "collection";
 
@@ -14,6 +15,7 @@ export interface ShareLink {
   userId?: string | null;
   contentType: ShareContentType;
   contentId: string;
+  collection?: ShareCollection | null;
   linkCode: string;
   passwordHash?: string | null;
   expiresAt?: string | null;
@@ -182,6 +184,7 @@ interface CreateShareLinkInput {
   userId?: string | null;
   contentType: ShareContentType;
   contentId: string;
+  collection?: ShareCollection | null;
   password?: string | null;
   expiresAt?: string | null;
 }
@@ -253,7 +256,7 @@ class MemoryShareLinkBackend implements ShareLinkBackend {
     const store = getStore();
     if (store.linksByCode.has(link.linkCode)) return false;
     evictOldestLinksIfNeeded(store);
-    store.links.set(link.id, { ...link });
+    store.links.set(link.id, structuredClone(link));
     store.linksByCode.set(link.linkCode, link.id);
     store.views.set(link.id, []);
     touchLink(store, link.id);
@@ -264,7 +267,7 @@ class MemoryShareLinkBackend implements ShareLinkBackend {
     const store = getStore();
     const id = store.linksByCode.get(code);
     const link = id ? store.links.get(id) : undefined;
-    return link ? { ...link } : null;
+    return link ? structuredClone(link) : null;
   }
 
   async list(filters: ShareLinkFilters): Promise<ShareLink[]> {
@@ -272,7 +275,7 @@ class MemoryShareLinkBackend implements ShareLinkBackend {
     return store.order
       .map((id) => store.links.get(id))
       .filter((link): link is ShareLink => Boolean(link && matchesFilters(link, filters)))
-      .map((link) => ({ ...link }));
+      .map((link) => structuredClone(link));
   }
 
   async update(input: StoredSettings): Promise<ShareLink | null> {
@@ -283,7 +286,7 @@ class MemoryShareLinkBackend implements ShareLinkBackend {
     if (input.passwordHash !== undefined) link.passwordHash = input.passwordHash;
     if (input.expiresAt !== undefined) link.expiresAt = input.expiresAt;
     touchLink(store, link.id);
-    return { ...link };
+    return structuredClone(link);
   }
 
   async revoke(code: string, userId: string): Promise<ShareLink | null> {
@@ -293,7 +296,7 @@ class MemoryShareLinkBackend implements ShareLinkBackend {
     if (!link?.isActive || !userId || link.userId !== userId) return null;
     link.isActive = false;
     touchLink(store, link.id);
-    return { ...link };
+    return structuredClone(link);
   }
 
   async recordView(input: RecordShareLinkViewInput): Promise<ShareLink | null> {
@@ -307,7 +310,7 @@ class MemoryShareLinkBackend implements ShareLinkBackend {
     if (views.length > MAX_VIEWS_PER_LINK) views.splice(0, views.length - MAX_VIEWS_PER_LINK);
     store.views.set(link.id, views);
     link.viewCount += 1;
-    return { ...link };
+    return structuredClone(link);
   }
 }
 
@@ -322,6 +325,7 @@ const storedLinkSchema = z.object({
   userId: z.string().nullable(),
   contentType: z.enum(["prompt", "bundle", "workflow", "collection"]),
   contentId: z.string().min(1),
+  collection: shareCollectionSchema.nullable().optional(),
   linkCode: z.string().regex(/^[A-Za-z0-9]{12}$/),
   passwordHash: z.string().nullable(),
   expiresAt: z.string().nullable(),
@@ -341,6 +345,7 @@ function decodeLink(raw: unknown, code: string): ShareLink | null {
       || !Number.isFinite(Date.parse(link.createdAt))
       || (link.expiresAt === null ? expiresAtMs !== null : Date.parse(link.expiresAt) !== expiresAtMs)
       || !Number.isSafeInteger(link.viewCount)
+      || (link.contentType === "collection" ? !link.collection : Boolean(link.collection))
     ) throw new ShareLinkStoreUnavailableError();
     return link;
   } catch {
@@ -539,11 +544,18 @@ export function createShareLinkStore(config: { url?: string; token?: string } = 
 
   return {
     async createShareLink(input: CreateShareLinkInput): Promise<ShareLink> {
+      const collection = input.contentType === "collection"
+        ? shareCollectionSchema.parse(input.collection)
+        : undefined;
+      if (input.contentType !== "collection" && input.collection != null) {
+        throw new Error("Only collection shares may include a prompt selection.");
+      }
       const link: ShareLink = {
         id: crypto.randomUUID(),
         userId: input.userId ?? null,
         contentType: input.contentType,
         contentId: input.contentId,
+        ...(collection ? { collection } : {}),
         linkCode: "",
         passwordHash: input.password ? hashPassword(input.password) : null,
         expiresAt: input.expiresAt ? new Date(input.expiresAt).toISOString() : null,
