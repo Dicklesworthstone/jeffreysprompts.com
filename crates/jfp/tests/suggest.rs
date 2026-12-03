@@ -8,6 +8,9 @@ use tempfile::tempdir;
 fn run(root: &Path, args: &[&str], success: bool) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_jfp"))
         .env("JFP_HOME", root.join("home"))
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("JFP_REGISTRY_URL")
+        .env_remove("JFP_CACHE_TTL")
         .current_dir(root)
         .arg("--json")
         .args(args)
@@ -53,4 +56,69 @@ fn invalid_tasks_and_limits_have_one_error_document() {
     ] {
         assert_eq!(run(dir.path(), &args, false)["error"], code);
     }
+}
+
+#[test]
+fn search_and_suggestions_agree_on_prose_and_literal_punctuation() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let prompts = [
+        json!({"id":"storage", "title":"Storage", "content":"Review persistence failures"}),
+        json!({"id":"review", "title":"Review", "content":"Find defects"}),
+        json!({"id":"other", "title":"Unrelated", "content":"Write a biography"}),
+    ];
+    fs::write(root.join("prompts.jsonl"),
+        prompts.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    run(root, &["import-jsonl", "prompts.jsonl"], true);
+
+    for query in [
+        "storage review", "storage/review", "storage OR (((unclosed:",
+        "storage \"bad:", "storage -absent", "\"review\"", "  STORAGE storage  ",
+        "(((:\"*", "nevermatchingword",
+    ] {
+        let search = run(root, &["search", query, "--limit", "10"], true);
+        let suggest = run(root, &["suggest", query, "--limit", "10"], true);
+        let ids = |items: &Value| items.as_array().unwrap().iter()
+            .map(|item| item["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(&search["results"]), ids(&suggest["suggestions"]), "{query}");
+        assert_eq!(search["query"], query);
+    }
+    let matches = run(root, &["search", "storage review"], true);
+    assert_eq!(matches["count"], 2);
+    assert_eq!(run(root, &["search", "storage (((unclosed:"], true)["count"], 1);
+    let limited = run(root, &["search", "review", "--limit", "1"], true);
+    assert_eq!(limited["count"], 1);
+    assert_eq!(limited["results"][0]["id"], "review");
+    assert_eq!(run(root, &["search", "storage/storage"], true)["results"],
+        run(root, &["search", "storage"], true)["results"]);
+}
+
+#[test]
+fn search_validation_and_filesystem_errors_are_single_json_documents() {
+    let dir = tempdir().unwrap();
+    for (args, code) in [
+        (vec!["search", "  "], "empty_query"),
+        (vec!["search", "storage", "--limit", "0"], "invalid_limit"),
+        (vec!["search", "storage", "--limit", "101"], "invalid_limit"),
+    ] {
+        assert_eq!(run(dir.path(), &args, false)["error"], code);
+    }
+
+    // Quotes (or Windows path separators) in a real filesystem error must not
+    // break JSON output. Windows does not permit quotes in a filename.
+    let component = if cfg!(windows) { "home-path" } else { "home\"with-quotes" };
+    let quoted = dir.path().join(component);
+    fs::write(&quoted, "this is a file, not a directory").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_jfp"))
+        .env("JFP_HOME", &quoted)
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .env_remove("JFP_REGISTRY_URL")
+        .env_remove("JFP_CACHE_TTL")
+        .current_dir(dir.path())
+        .args(["search", "storage", "--json"])
+        .output().unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["error"], "database_error");
+    assert!(error["message"].as_str().unwrap().contains(component));
 }

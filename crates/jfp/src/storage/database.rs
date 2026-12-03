@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{ensure, Result};
+use anyhow::{Context, Result, ensure};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -167,10 +167,12 @@ impl Database {
     pub fn open_at(path: &Path) -> Result<Self> {
         // Ensure parent directory exists
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("Cannot create database directory {}", parent.display()))?;
         }
 
-        let conn = Connection::open(path)?;
+        let conn = Connection::open(path)
+            .with_context(|| format!("Cannot open database {}", path.display()))?;
 
         // Configure for performance and durability
         // From rust-cli-with-sqlite skill:
@@ -985,10 +987,15 @@ impl Database {
     /// Search user-supplied prose. Match any literal term, treating punctuation and
     /// FTS operators as text. An input containing only punctuation has no hits.
     pub fn search_text(&self, text: &str, limit: usize) -> Result<Vec<(Prompt, f64)>> {
+        // Split punctuation as the FTS tokenizer does, rather than accidentally
+        // turning e.g. "storage/review" into a required adjacent phrase.
+        let mut seen = HashSet::new();
         let terms = text
-            .split_whitespace()
-            .filter(|term| term.chars().any(char::is_alphanumeric))
-            .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+            .split(|character: char| !character.is_alphanumeric())
+            .filter(|term| !term.is_empty())
+            .map(str::to_lowercase)
+            .filter(|term| seen.insert(term.clone()))
+            .map(|term| format!("\"{term}\""))
             .collect::<Vec<_>>()
             .join(" OR ");
         if terms.is_empty() {
