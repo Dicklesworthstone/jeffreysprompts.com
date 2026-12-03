@@ -57,12 +57,12 @@ const COMMANDS = [
 
 const COMMAND_OPTIONS: Record<string, string[]> = {
   list: ["--category", "--tag", "--mine", "--saved", "--json"],
-  search: ["--limit", "--mine", "--saved", "--all", "--local", "--json"],
+  search: ["--limit", "--category", "--tag", "--mine", "--saved", "--all", "--local", "--json"],
   show: ["--json", "--raw"],
   export: ["--format", "--output-dir", "--all", "--bundle", "--workflow", "--stdout", "--json"],
   render: ["--fill", "--context", "--stdin", "--max-context", "--json"],
   copy: ["--fill", "--json"],
-  suggest: ["--json", "--limit", "--semantic"],
+  suggest: ["--json", "--limit", "--category", "--tag", "--semantic"],
   bundles: ["--json"],
   bundle: ["--json"],
   workflows: ["--json"],

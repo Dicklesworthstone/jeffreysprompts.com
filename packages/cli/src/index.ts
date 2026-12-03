@@ -109,6 +109,8 @@ cli
 cli
   .command("search <query>", "Fuzzy search prompts")
   .option("--limit <n>", "Max results (default: 10)")
+  .option("--category <category>", "Filter by category")
+  .option("--tag <tags>", "Match any comma-separated tags (combined with --category)")
   .option("--mine", "Search only your personal prompts")
   .option("--saved", "Search only your saved prompts")
   .option("--all", "Search everything (public + personal)")
@@ -163,6 +165,8 @@ cli
   .command("suggest <task>", "Suggest prompts for a task")
   .option("--json", "Output JSON")
   .option("--limit <n>", "Max suggestions (default: 3)")
+  .option("--category <category>", "Filter by category")
+  .option("--tag <tags>", "Match any comma-separated tags (combined with --category)")
   .option("--semantic", "Enable semantic reranking (downloads MiniLM on first use)")
   .action(suggestCommand);
 

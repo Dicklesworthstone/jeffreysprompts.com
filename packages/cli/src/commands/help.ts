@@ -43,8 +43,8 @@ function getHelpData() {
     commands: {
       listing_searching: [
         { name: "list", description: "List all prompts (Pro: --mine/--saved)", options: ["--category", "--tag", "--mine", "--saved", "--json"] },
-        { name: "search <query>", description: "Search prompts (Pro: --mine/--saved/--all)", options: ["--limit", "--mine", "--saved", "--all", "--local", "--json"] },
-        { name: "suggest <task>", description: "Suggest prompts for a task", options: ["--limit", "--semantic", "--json"] },
+        { name: "search <query>", description: "Search prompts (Pro: --mine/--saved/--all)", options: ["--limit", "--category", "--tag", "--mine", "--saved", "--all", "--local", "--json"] },
+        { name: "suggest <task>", description: "Suggest prompts for a task", options: ["--limit", "--category", "--tag", "--semantic", "--json"] },
       ],
       analysis: [
         { name: "impact <prompt-id>", description: "Show downstream dependencies for a prompt", options: ["--json"] },
@@ -103,6 +103,7 @@ function getHelpData() {
     examples: [
       { command: "jfp list --category ideation", description: "List all ideation prompts" },
       { command: "jfp search 'readme documentation'", description: "Search for documentation prompts" },
+      { command: "jfp search 'improve' --category ideation --tag brainstorming,improvement", description: "Match a category and any listed tag before limiting results" },
       { command: "jfp show idea-wizard --raw", description: "Show raw prompt content" },
       { command: "jfp export idea-wizard --format md", description: "Export a prompt as markdown" },
       { command: "jfp workflows --json", description: "Discover ordered prompt workflows" },
@@ -150,6 +151,7 @@ JeffreysPrompts CLI v${version}
   sections.push(formatCommand("list", "List all prompts"));
   sections.push(formatCommand("search <query>", "Search prompts by query"));
   sections.push(formatCommand("suggest <task>", "Suggest prompts for a task"));
+  sections.push(chalk.dim("    Filters: --category <category> --tag <tag,tag> (category AND any listed tag)"));
   sections.push(chalk.dim("    Pro-only flags: list --mine/--saved, search --mine/--saved/--all"));
   sections.push("");
 

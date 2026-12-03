@@ -2,7 +2,7 @@
  * Search cached/local prompts or an authenticated, source-aware account library.
  * --local never refreshes credentials or reaches the network.
  */
-import { searchPrompts, buildScorerIndex, type ScorerIndex } from "@jeffreysprompts/core/search";
+import { searchPrompts, buildScorerIndex, type ScorerIndex, type SearchOptions as CoreSearchOptions } from "@jeffreysprompts/core/search";
 import { type Prompt } from "@jeffreysprompts/core/prompts";
 import chalk from "chalk";
 import { shouldOutputJson, writeJsonStdout } from "../lib/utils";
@@ -22,11 +22,15 @@ function writeJsonError(code: string, message: string, extra: Record<string, unk
 interface SearchOptions {
   json?: boolean;
   limit?: string | number;
+  category?: string;
+  tag?: string | string[];
   mine?: boolean;
   saved?: boolean;
   all?: boolean;
   local?: boolean;
 }
+
+type SearchFilters = Pick<CoreSearchOptions, "category" | "tags">;
 
 interface MergedSearchResult {
   id: string;
@@ -44,9 +48,10 @@ function searchLocal(
   query: string,
   limit: number,
   scorerIndex: ScorerIndex,
-  promptsMap: Map<string, Prompt>
+  promptsMap: Map<string, Prompt>,
+  filters: SearchFilters
 ): MergedSearchResult[] {
-  return searchPrompts(query, { limit, scorerIndex, promptsMap }).map((result) => ({
+  return searchPrompts(query, { ...filters, limit, scorerIndex, promptsMap }).map((result) => ({
     id: result.prompt.id,
     title: result.prompt.title,
     description: result.prompt.description,
@@ -58,11 +63,11 @@ function searchLocal(
   }));
 }
 
-function searchLibrary(query: string, records: SyncedPrompt[], scopes: LibrarySource[], limit: number): MergedSearchResult[] {
+function searchLibrary(query: string, records: SyncedPrompt[], scopes: LibrarySource[], limit: number, filters: SearchFilters): MergedSearchResult[] {
   const eligible = records.filter((prompt) => scopes.some((scope) => prompt.sources?.includes(scope)));
   const prompts = eligible.map(toOfflineLibraryPrompt);
   const memberships = new Map(eligible.map((prompt) => [prompt.id, prompt.sources!]));
-  return searchLocal(query, limit, buildScorerIndex(prompts), new Map(prompts.map((prompt) => [prompt.id, prompt])))
+  return searchLocal(query, limit, buildScorerIndex(prompts), new Map(prompts.map((prompt) => [prompt.id, prompt])), filters)
     .map((result) => {
       const sources = memberships.get(result.id)!;
       const source = scopes.includes("mine") && sources.includes("mine") ? "mine"
@@ -82,7 +87,8 @@ async function searchPersonal(
   query: string,
   scopes: LibrarySource[],
   registry: Prompt[],
-  limit: number
+  limit: number,
+  filters: SearchFilters
 ): Promise<PersonalSearchResult> {
   let records: SyncedPrompt[];
   try {
@@ -101,7 +107,7 @@ async function searchPersonal(
     if (error?.status === 0 || (error?.status ?? 0) >= 500) {
       const cached = await readOfflineScopes(scopes);
       if (cached !== null) {
-        return { results: searchLibrary(query, cached, scopes, limit), offline: true, message: "Network unavailable; searching your complete synced library." };
+        return { results: searchLibrary(query, cached, scopes, limit, filters), offline: true, message: "Network unavailable; searching your complete synced library." };
       }
       return {
         results: [], code: "offline_scope_unavailable",
@@ -113,7 +119,7 @@ async function searchPersonal(
       message: err instanceof Error ? err.message : "Failed to search your library",
     };
   }
-  return { results: searchLibrary(query, records, scopes, limit) };
+  return { results: searchLibrary(query, records, scopes, limit, filters) };
 }
 
 function mergeResults(local: MergedSearchResult[], personal: MergedSearchResult[], limit: number): MergedSearchResult[] {
@@ -127,6 +133,13 @@ function mergeResults(local: MergedSearchResult[], personal: MergedSearchResult[
 }
 
 export async function searchCommand(query: string, options: SearchOptions): Promise<void> {
+  // Match list/MCP semantics: category AND any of the comma-separated tags.
+  // Pass filters into the scorer so excluded hits never consume the result limit.
+  const filters: SearchFilters = {
+    category: options.category,
+    tags: (Array.isArray(options.tag) ? options.tag : [options.tag])
+      .flatMap((tag) => tag?.split(",") ?? []).map((tag) => tag.trim()).filter(Boolean),
+  };
   const limit = options.limit !== undefined ? Number(options.limit) : 10;
   if (!Number.isFinite(limit) || limit <= 0) {
     if (shouldOutputJson(options)) {
@@ -178,13 +191,13 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
   const shouldSearchLocal = wantsLocalOnly || searchAll || (!searchMine && !searchSaved);
   const shouldSearchPersonal = canAttemptPersonalSearch && (searchMine || searchSaved || searchAll) && !wantsLocalOnly;
   const local = shouldSearchLocal
-    ? searchLocal(query, limit * 2, buildScorerIndex(registry.prompts), new Map(registry.prompts.map((prompt) => [prompt.id, prompt])))
+    ? searchLocal(query, limit * 2, buildScorerIndex(registry.prompts), new Map(registry.prompts.map((prompt) => [prompt.id, prompt])), filters)
     : [];
   let personal: PersonalSearchResult = { results: [] };
   if (shouldSearchPersonal) {
     const scopes: LibrarySource[] = searchAll ? ["mine", "saved", "pack"]
       : searchMine && searchSaved ? ["mine", "saved"] : searchMine ? ["mine"] : ["saved"];
-    personal = await searchPersonal(query, scopes, registry.prompts, limit * 2);
+    personal = await searchPersonal(query, scopes, registry.prompts, limit * 2, filters);
   }
   if (personal.code && explicitPersonal) {
     if (shouldOutputJson(options)) await writeJsonError(personal.code, personal.message || "Personal search failed");

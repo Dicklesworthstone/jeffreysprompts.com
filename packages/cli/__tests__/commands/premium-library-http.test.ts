@@ -117,6 +117,48 @@ function fixture() {
 const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
 
 describe("premium library commands through the executable and canonical HTTP API", () => {
+  it("preserves category and tag filters across current-account scopes and offline fallback", async () => {
+    const test = fixture();
+    try {
+      test.state.prompts = test.state.prompts.map((prompt) => ({
+        ...prompt,
+        category: prompt.id === "mine-only" ? "ideation" : "documentation",
+        tags: prompt.id === "saved-private" ? ["handbook"] : ["release"],
+      }));
+      test.state.saved = test.state.saved.map((saved) => {
+        const prompt = test.state.prompts.find((entry) => entry.id === saved.promptId);
+        return prompt ? { ...saved, prompt: { ...savedDetail(prompt.id), category: prompt.category, tags: prompt.tags } } : saved;
+      });
+      expect((await test.run("sync")).exit).toBe(0);
+
+      for (const offline of [false, true]) {
+        if (offline) test.server.stop(true);
+        for (const [scope, expected] of [
+          ["mine", ["mine-saved"]],
+          ["saved", ["mine-saved", "saved-private"]],
+          ["all", ["mine-saved", "pack-only", "saved-private"]],
+        ] as const) {
+          const result = await test.run("search", "nebula", `--${scope}`, "--category", "documentation", "--tag", " release, ", "--tag", "handbook", "--limit", "20");
+          expect(result.exit).toBe(0);
+          expect(ids(result.payload.results)).toEqual([...expected].sort());
+          expect(result.payload.results.every((prompt: { category: string }) => prompt.category === "documentation")).toBe(true);
+          if (offline) expect(result.payload.offline).toBe(true);
+        }
+        const publicOnly = await test.run("search", "nebula", "--all", "--category", "ideation", "--tag", "nebula", "--limit", "20");
+        expect(ids(publicOnly.payload.results)).toEqual(["public-saved", "public-unsaved"]);
+      }
+
+      const local = await test.run("search", "nebula", "--local", "--category", "documentation", "--tag", "release", "--limit", "20");
+      expect(local.exit).toBe(0);
+      expect(ids(local.payload.results)).toEqual(["mine-saved", "pack-only"]);
+      const unknown = await test.run("search", "nebula", "--saved", "--category", "documentation", "--tag", "unknown-tag");
+      expect(unknown.payload.results).toEqual([]);
+      expect(unknown.payload.offline).toBe(true);
+    } finally {
+      test.server.stop(true);
+    }
+  }, 30000);
+
   it("renders and bookmarks an online-only private template before the first sync", async () => {
     const test = fixture();
     try {

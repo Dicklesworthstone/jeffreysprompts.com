@@ -8,6 +8,8 @@ interface SuggestOptions {
   json?: boolean;
   limit?: number | string;
   semantic?: boolean;
+  category?: string;
+  tag?: string | string[];
 }
 
 interface SuggestOutput {
@@ -71,6 +73,9 @@ export async function suggestCommand(task: string, options: SuggestOptions) {
   const searchLimit = options.semantic ? Math.max(clampedLimit * 3, 10) : clampedLimit;
   let results = searchPrompts(task, {
     limit: searchLimit,
+    category: options.category,
+    tags: (Array.isArray(options.tag) ? options.tag : [options.tag])
+      .flatMap((tag) => tag?.split(",") ?? []).map((tag) => tag.trim()).filter(Boolean),
     scorerIndex: searchIndex,
     promptsMap: promptsMap
   });

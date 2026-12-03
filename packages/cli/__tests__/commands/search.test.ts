@@ -143,6 +143,45 @@ describe("searchCommand", () => {
     });
   });
 
+  describe("category and tag filters", () => {
+    beforeEach(() => {
+      const catalog = [
+        ...Array.from({ length: 25 }, (_, index) => ({
+          ...prompts[0], id: `quasar-decoy-${index}`, title: "Quasar",
+          category: "ideation", tags: ["release"],
+        })),
+        { ...prompts[0], id: "release-guide", title: "Publishing guide", description: "Quasar release notes", category: "documentation", tags: ["release"] },
+        { ...prompts[0], id: "internal-guide", title: "Quasar", category: "documentation", tags: ["internal"] },
+      ];
+      writeFileSync(join(getConfigDir(), "registry.json"), JSON.stringify({ prompts: catalog, version: "filtered-catalog" }));
+      mkdirSync(join(getConfigDir(), "local"), { recursive: true });
+      writeFileSync(join(getConfigDir(), "local", "local-guide.md"), [
+        "---", "id: local-guide", "title: Quasar handbook", "category: documentation", "tags: [handbook]", "---", "Quasar team instructions.",
+      ].join("\n"));
+    });
+
+    it("filters the current catalog before applying the ranked result limit", async () => {
+      await searchCommand("quasar", { json: true, local: true, category: "documentation", tag: "release", limit: 1 });
+      const json = JSON.parse(output.join(""));
+      expect(json.results.map((result: { id: string }) => result.id)).toEqual(["release-guide"]);
+      expect(json.results[0]).toMatchObject({ category: "documentation", tags: ["release"], source: "local" });
+    });
+
+    it("combines category with any trimmed comma-separated tag across cached and local prompts", async () => {
+      await searchCommand("quasar", { json: true, local: true, category: "documentation", tag: " release, handbook, , release ", limit: 10 });
+      const json = JSON.parse(output.join(""));
+      expect(json.results.map((result: { id: string }) => result.id).sort()).toEqual(["local-guide", "release-guide"]);
+    });
+
+    it("returns no results for unknown filters rather than retrying without them", async () => {
+      for (const filters of [{ category: "unknown-category" }, { tag: "unknown-tag" }, { category: "ideation", tag: "handbook" }]) {
+        output = [];
+        await searchCommand("quasar", { json: true, local: true, ...filters });
+        expect(JSON.parse(output.join("")).results).toEqual([]);
+      }
+    });
+  });
+
   describe("JSON schema stability (golden test)", () => {
     it("should maintain stable SearchResult schema for agents", async () => {
       await searchCommand("idea", { json: true });
