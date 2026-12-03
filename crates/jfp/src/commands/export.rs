@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use crate::commands::workflows::{compile_cli, markdown, missing_prompts};
 use crate::storage::Database;
-use crate::types::{CatalogBundle, Prompt, Workflow, MAX_WORKFLOW_FILE_BYTES};
+use crate::types::{CatalogBundle, Prompt, Workflow, WorkflowStep, MAX_WORKFLOW_FILE_BYTES};
 
 #[derive(Serialize)]
 struct ExportOutput {
@@ -161,11 +161,11 @@ pub fn run(
     stdout: bool,
     use_json: bool,
 ) -> ExitCode {
-    let compile_workflow = inputs.is_some() || fill;
-    if compile_workflow && (workflow_id.is_none() || format != "md") {
+    let prepare = inputs.is_some() || fill;
+    if prepare && format == "json" {
         return fail(use_json, serde_json::json!({
             "error": true, "code": "invalid_options",
-            "message": "--inputs and --fill require --workflow with --format md. Definition JSON preserves the editable template.",
+            "message": "Workflow definition JSON cannot be combined with --inputs or --fill. Use --format md for compiled output.",
         }));
     }
     if format != "md" && format != "skill" && !(format == "json" && workflow_id.is_some()) {
@@ -254,7 +254,7 @@ pub fn run(
                 "message": format!("Workflow contains unavailable prompts: {}", missing.join(", ")),
             }));
         }
-        let document = if compile_workflow {
+        let document = if prepare {
             match compile_cli(&workflow, |id| prompts.get(id), inputs, fill) {
                 Ok(compiled) => compiled.markdown(&workflow),
                 Err(error) => return error.report(use_json),
@@ -338,6 +338,47 @@ pub fn run(
             serde_json::json!({"error": "no_prompts", "message": "No prompts to export"}),
         );
     }
+
+    let prepared = if prepare {
+        // Prompt IDs are the input keys for standalone selections and bundles.
+        // Prepare each distinct prompt once, retaining repeated bundle members
+        // and the selected order when assembling the exported documents below.
+        let mut selected = HashSet::new();
+        let steps = prompts.iter().filter(|prompt| selected.insert(prompt.id.as_str()))
+            .map(|prompt| WorkflowStep {
+                id: prompt.id.clone(), prompt_id: prompt.id.clone(), note: String::new(),
+            }).collect();
+        if !stdout && bundle_name.is_none() {
+            let failed: Vec<_> = prompts.iter()
+                .filter_map(|prompt| build_safe_export_filename(&prompt.id, "md").err()
+                    .map(|error| ExportFailure { id: prompt.id.clone(), error }))
+                .collect();
+            if !failed.is_empty() {
+                return fail(use_json, serde_json::json!({
+                    "error": true, "code": "invalid_selection", "failed": failed,
+                    "message": "Cannot prepare an export containing unsafe output names.",
+                }));
+            }
+        }
+        let selection = Workflow {
+            id: bundle_name.as_deref().unwrap_or("prompt-export").to_owned(),
+            title: curated.map_or("Prompt export", |bundle| bundle.title.as_str()).to_owned(),
+            description: curated.and_then(|bundle| bundle.description.clone()).unwrap_or_default(),
+            when_to_use: curated.map(|bundle| bundle.when_to_use.clone()).unwrap_or_default(),
+            steps,
+        };
+        match compile_cli(&selection, |id| by_id.get(id).copied(), inputs, fill) {
+            Ok(compiled) => Some(compiled),
+            Err(error) => return error.report(use_json),
+        }
+    } else {
+        None
+    };
+    let prepared_by_id: HashMap<_, _> = prepared.iter().flat_map(|compiled| &compiled.steps)
+        .map(|step| (step.step.prompt_id.as_str(), &step.prompt)).collect();
+    let prompts: Vec<_> = prompts.into_iter().map(|prompt| {
+        if prepared.is_some() { prepared_by_id[prompt.id.as_str()] } else { prompt }
+    }).collect();
 
     if let Some(name) = bundle_name {
         let content = format_bundle(&name, curated, &prompts);

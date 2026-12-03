@@ -119,6 +119,7 @@ enum Commands {
     Interactive,
 
     /// Export prompts to files
+    #[command(after_help = "Prepared export example:\n  jfp export idea-wizard --inputs inputs.json --stdout\n\ninputs.json:\n  {\"variables\":{\"TARGET\":\"my-app\"},\"steps\":{\"idea-wizard\":{\"context\":\"Earlier findings.\"}}}\n\nFor prompt selections and bundles, steps are keyed by prompt ID. With\n--workflow, use authored step IDs instead. Per-step values override shared\nvalues; file variables are paths relative to the current directory.\nWithout --inputs or --fill, exports preserve the original templates.")]
     Export {
         /// Prompt IDs to export (or 'all')
         ids: Vec<String>,
@@ -135,11 +136,11 @@ enum Commands {
         #[arg(long, conflicts_with_all = ["ids", "all", "bundle"])]
         workflow: Option<String>,
 
-        /// Compile --workflow using shared and per-step values from a JSON file
+        /// Compile using shared values and prompt-ID (or workflow step-ID) overrides from JSON
         #[arg(long, value_name = "PATH")]
         inputs: Option<PathBuf>,
 
-        /// Prompt for missing workflow inputs in a terminal
+        /// Prompt for missing inputs in a terminal
         #[arg(long)]
         fill: bool,
 

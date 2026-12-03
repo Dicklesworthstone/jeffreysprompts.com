@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tempfile::tempdir;
+use tempfile::{TempDir, tempdir};
 
 fn run(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_jfp"))
@@ -474,4 +474,173 @@ fn authored_prompt_exports_agree_across_stdout_json_files_and_bundles() {
     assert!(bundle["exported"][0]["content"].as_str().unwrap().contains(&markdown));
     assert!(!dir.path().join(".claude").exists());
     assert!(!dir.path().join("jfp/.config/claude").exists());
+}
+
+fn preparation_fixture() -> TempDir {
+    let dir = tempdir().unwrap();
+    let prompts = ["draft-template", "review-template"].map(|id| json!({
+        "id":id, "title":id, "description":"Prepare a complete project review",
+        "category":"testing", "tags":["review"], "author":"Author", "version":"1.0.0",
+        "content":format!("{id}: Review {{{{TARGET}}}} in {{{{STYLE}}}} style.\n{{{{NOTE}}}}\n{{{{FILE}}}}"),
+        "variables":[
+            {"name":"TARGET", "required":true},
+            {"name":"STYLE", "type":"select", "default":"brief", "options":["brief", "full"]},
+            {"name":"NOTE", "default":"Authored note"},
+            {"name":"FILE", "type":"file"}
+        ],
+        "whenToUse":["Before release"], "tips":["Keep the full review context"]
+    }));
+    fs::write(dir.path().join("templates.jsonl"), prompts.iter()
+        .map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    successful(run(dir.path(), &["import-jsonl", "templates.jsonl", "--json"]));
+    let db = rusqlite::Connection::open(dir.path().join("jfp/.cache/jfp/jfp.db")).unwrap();
+    db.execute("INSERT OR REPLACE INTO registry_meta(key,value) VALUES('registry_bundles',?1)",
+        [json!([{
+            "id":"review-cycle", "title":"Published review cycle", "description":"Prepare, draft, verify",
+            "promptIds":["review-template", "draft-template", "review-template"],
+            "whenToUse":["Before shipping"]
+        }]).to_string()]).unwrap();
+    fs::write(dir.path().join("context.txt"), "Literal {{TARGET}} file contents").unwrap();
+    fs::write(dir.path().join("inputs.json"), json!({
+        "variables":{"TARGET":"Shared", "STYLE":"full", "FILE":"context.txt"},
+        "steps":{
+            "review-template":{"variables":{"TARGET":"Reviewed", "NOTE":""}, "context":"Earlier {{TARGET}} findings."},
+            "draft-template":{"variables":{"TARGET":"{{STYLE}}"}}
+        }
+    }).to_string()).unwrap();
+    dir
+}
+
+#[test]
+fn prepared_prompt_exports_share_inputs_and_keep_selected_order_across_output_modes() {
+    let dir = preparation_fixture();
+    let root = dir.path();
+    let ids = ["review-template", "draft-template", "review-template"];
+    let args = [&ids[..], &["--inputs", "inputs.json"]].concat();
+    let output = successful(export(root, &[args.as_slice(), &["--stdout", "--json"]].concat()));
+    assert_eq!(output["count"], 3);
+    let documents = output["exported"].as_array().unwrap();
+    assert_eq!(documents.iter().map(|item| item["id"].as_str().unwrap()).collect::<Vec<_>>(), ids);
+    let review = "review-template: Review Reviewed in full style.\n\nLiteral {{TARGET}} file contents\n\n---\n\n**Context:**\nEarlier {{TARGET}} findings.";
+    let draft = "draft-template: Review {{STYLE}} in full style.\nAuthored note\nLiteral {{TARGET}} file contents";
+    assert!(documents[0]["content"].as_str().unwrap().contains(review));
+    assert!(documents[1]["content"].as_str().unwrap().contains(draft));
+    assert_eq!(documents[0]["content"], documents[2]["content"]);
+    assert!(documents[0]["content"].as_str().unwrap().contains("## When to Use\n\n- Before release"));
+    let raw = export(root, &[args.as_slice(), &["--stdout"]].concat());
+    assert!(raw.status.success());
+    assert_eq!(String::from_utf8(raw.stdout).unwrap(), documents.iter()
+        .map(|item| item["content"].as_str().unwrap()).collect::<Vec<_>>().join("\n---\n\n"));
+
+    let written = successful(export(root, &[args.as_slice(), &["--output-dir", "prepared", "--json"]].concat()));
+    assert_eq!(written["count"], 3);
+    for item in documents {
+        let name = format!("prepared/{}.md", item["id"].as_str().unwrap());
+        assert_eq!(fs::read_to_string(root.join(name)).unwrap(), item["content"].as_str().unwrap());
+    }
+    // Preparation is opt-in and must never persist rendered values in the catalog.
+    let raw_template = successful(export(root, &["review-template", "--stdout", "--json"]));
+    assert!(raw_template["exported"][0]["content"].as_str().unwrap()
+        .contains("review-template: Review {{TARGET}} in {{STYLE}} style.\n{{NOTE}}\n{{FILE}}"));
+}
+
+#[test]
+fn prepared_curated_named_and_all_exports_keep_bundle_metadata_and_membership() {
+    let dir = preparation_fixture();
+    let root = dir.path();
+    let curated = successful(export(root, &[
+        "--bundle", "review-cycle", "--inputs", "inputs.json", "--stdout", "--json",
+    ]));
+    let document = curated["exported"][0]["content"].as_str().unwrap();
+    assert_eq!(curated["count"], 1);
+    assert!(document.starts_with("# Published review cycle\n"));
+    assert!(document.contains("Prepare, draft, verify"));
+    assert!(document.contains("Before shipping"));
+    assert!(document.contains("A collection of 3 prompts"));
+    assert_eq!(document.matches("review-template: Review Reviewed in full style.").count(), 2);
+    assert!(document.find("review-template: Review Reviewed").unwrap()
+        < document.find("draft-template: Review {{STYLE}}").unwrap());
+    assert!(document.rfind("review-template: Review Reviewed").unwrap()
+        > document.find("draft-template: Review {{STYLE}}").unwrap());
+
+    let named = successful(export(root, &[
+        "review-template", "draft-template", "review-template", "--bundle", "my-review",
+        "--inputs", "inputs.json", "--output-dir", "bundles", "--json",
+    ]));
+    assert_eq!(named["count"], 1);
+    let document = fs::read_to_string(root.join("bundles/my-review.md")).unwrap();
+    assert!(document.starts_with("# my-review\n"));
+    assert!(document.contains("A collection of 2 prompts"));
+    assert_eq!(document.matches("review-template: Review Reviewed in full style.").count(), 1);
+
+    let all = successful(export(root, &["--all", "--inputs", "inputs.json", "--stdout", "--json"]));
+    assert_eq!(all["count"], 2);
+    assert!(all["exported"].as_array().unwrap().iter().all(|item|
+        item["content"].as_str().unwrap().contains("Literal {{TARGET}} file contents")));
+    let all_bundle = successful(export(root, &[
+        "--all", "--bundle", "prepared-catalog", "--inputs", "inputs.json", "--stdout", "--json",
+    ]));
+    assert_eq!(all_bundle["count"], 1);
+    assert!(all_bundle["exported"][0]["content"].as_str().unwrap().contains("A collection of 2 prompts"));
+}
+
+#[test]
+fn incomplete_prepared_exports_do_not_publish_partial_output_or_replace_existing_files() {
+    let dir = preparation_fixture();
+    let root = dir.path();
+    fs::create_dir(root.join("existing")).unwrap();
+    fs::write(root.join("existing/review-template.md"), "Keep the previous export").unwrap();
+    for (inputs, code) in [
+        (json!({}), "workflow_compilation_failed"),
+        (json!({"variables":{"TARGET":"Ready", "STYLE":"unsupported"}}), "workflow_compilation_failed"),
+        (json!({"variables":{"TARGET":"Ready"}, "steps":{"typo":{}}}), "workflow_compilation_failed"),
+        (json!({"variables":{"TARGET":"Ready", "FILE":"missing.txt"}}), "workflow_compilation_failed"),
+        (json!({"steps":{"review-template":{"variables":{"TARGET":"Ready"}}}}), "workflow_compilation_failed"),
+        (json!([]), "invalid_inputs"),
+        (json!({"variables":{"TARGET":42}}), "invalid_inputs"),
+        (json!({"variables":{"TARGET":"x".repeat(200 * 1024 + 1)}}), "inputs_too_large"),
+    ] {
+        fs::write(root.join("invalid.json"), inputs.to_string()).unwrap();
+        for selection in [
+            vec!["review-template", "draft-template"],
+            vec!["--bundle", "review-cycle"],
+        ] {
+            for destination in [vec!["--stdout"], vec!["--output-dir", "new-directory"], vec!["--output-dir", "existing"]] {
+                let args = [selection.as_slice(), &["--inputs", "invalid.json", "--json"], &destination].concat();
+                let output = export(root, &args);
+                assert!(!output.status.success(), "{args:?}: {inputs}");
+                let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(error["code"], code, "{args:?}: {error}");
+                assert!(error.get("exported").is_none());
+            }
+        }
+        assert!(!root.join("new-directory").exists());
+        assert!(!root.join("existing/draft-template.md").exists());
+        assert!(!root.join("existing/review-cycle.md").exists());
+        assert_eq!(fs::read_to_string(root.join("existing/review-template.md")).unwrap(), "Keep the previous export");
+    }
+}
+
+#[test]
+fn prepared_fill_requires_a_terminal_only_for_missing_values_and_supports_skill_documents() {
+    let dir = preparation_fixture();
+    let root = dir.path();
+    let output = export(root, &["review-template", "--fill", "--output-dir", "unfilled", "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap()["code"], "interactive_required");
+    assert!(!root.join("unfilled").exists());
+    fs::write(root.join("single.json"), json!({
+        "variables":{"TARGET":"Ready", "NOTE":"", "FILE":""}
+    }).to_string()).unwrap();
+    for format in ["md", "skill"] {
+        let output = successful(export(root, &[
+            "review-template", "--inputs", "single.json", "--fill", "--format", format, "--stdout", "--json",
+        ]));
+        let document = output["exported"][0]["content"].as_str().unwrap();
+        assert!(document.contains("review-template: Review Ready in brief style.\n\n"));
+        if format == "skill" {
+            let (yaml, _) = document.strip_prefix("---\n").unwrap().split_once("\n---\n").unwrap();
+            assert_eq!(serde_yaml_ng::from_str::<Value>(yaml).unwrap()["name"], "review-template");
+        }
+    }
 }

@@ -200,9 +200,13 @@ fn fill_is_terminal_only_when_answers_are_needed_and_json_definitions_stay_edita
     }}).to_string()).unwrap();
     let compiled = success(run(root, &["workflow", "repeat-review", "--fill", "--inputs", "inputs.json", "--json"]));
     assert_eq!(compiled["steps"][0]["prompt"]["content"], "Review Ready in brief style.\n\n\n\n");
+    let prompt = success(run(root, &["export", "review-template", "--inputs", "inputs.json", "--stdout", "--json"]));
+    assert!(prompt["exported"][0]["content"].as_str().unwrap().contains("Review Ready in brief style.\n\n\n\n"));
+    let unfilled = run(root, &["export", "--all", "--fill", "--output-dir", "invalid-selection", "--json"]);
+    assert_eq!(unfilled.status.code(), Some(2));
+    assert_eq!(output_json(&unfilled)["code"], "interactive_required");
+    assert!(!root.join("invalid-selection").exists());
     for args in [
-        vec!["export", "review-template", "--inputs", "inputs.json"],
-        vec!["export", "--all", "--fill"],
         vec!["export", "--workflow", "repeat-review", "--format", "json", "--inputs", "inputs.json"],
         vec!["export", "--workflow", "repeat-review", "--format", "json", "--fill"],
     ] {
