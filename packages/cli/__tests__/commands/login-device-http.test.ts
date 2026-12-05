@@ -112,6 +112,20 @@ async function runLogin(env: NodeJS.ProcessEnv, timeout: number | string) {
 }
 
 describe("device login deadlines over HTTP", () => {
+  it("does not start a second login when an environment token is active", async () => {
+    let requests = 0;
+    const { env, credentialsPath } = fixture(() => {
+      requests++;
+      return json({}, 500);
+    });
+    env.JFP_TOKEN = "test-environment-token";
+    const result = await runLogin(env, 1000);
+    expect(result.exitCode).toBe(0);
+    expect(result.events).toMatchObject([{ code: "already_logged_in", source: "environment" }]);
+    expect(requests).toBe(0);
+    expect(existsSync(credentialsPath)).toBe(false);
+  });
+
   for (const phase of ["headers", "body"] as const) {
     it("bounds a stalled device-code response " + phase, async () => {
       let requests = 0;

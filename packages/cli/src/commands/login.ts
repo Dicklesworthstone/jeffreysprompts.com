@@ -56,6 +56,13 @@ export async function loginCommand(options: LoginOptions = {}): Promise<void> {
   }
   options = { ...options, timeout };
 
+  if (process.env.JFP_TOKEN) {
+    const message = "Already authenticated via JFP_TOKEN. Unset JFP_TOKEN to sign in to another account.";
+    if (jsonOutput) writeJsonError("already_logged_in", message, { source: "environment" });
+    else console.log(chalk.yellow(message));
+    return;
+  }
+
   // Check if already logged in
   const existing = await loadCredentials();
   if (existing && !isExpired(existing)) {
@@ -240,7 +247,15 @@ export async function startCallbackServer(
           return;
         }
 
-        if (!token || !email || !userId) {
+        const credentials = parseLoginCredentials({
+          access_token: token,
+          refresh_token: refreshToken ?? undefined,
+          expires_at: expiresAt ?? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+          email,
+          tier,
+          user_id: userId,
+        });
+        if (!credentials) {
           res.writeHead(400, { "Content-Type": "text/html" });
           res.end(errorPage("Invalid callback parameters"));
           rejectToken(new Error("Invalid callback parameters"));
@@ -249,16 +264,9 @@ export async function startCallbackServer(
 
         // Success!
         res.writeHead(200, { "Content-Type": "text/html" });
-        res.end(successPage(email));
+        res.end(successPage(credentials.email));
 
-        resolveToken({
-          access_token: token,
-          refresh_token: refreshToken ?? undefined,
-          expires_at: expiresAt ?? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-          email,
-          tier,
-          user_id: userId,
-        });
+        resolveToken(credentials);
       } else {
         res.writeHead(404);
         res.end("Not found");
@@ -385,6 +393,11 @@ function escapeHtml(str: string): string {
 
 // RFC 8628 defaults to five seconds when the server omits its interval.
 const DEFAULT_POLL_INTERVAL = 5_000;
+
+function parseLoginCredentials(payload: unknown): Credentials | null {
+  const parsed = CredentialsSchema.safeParse(payload);
+  return parsed.success && !isExpired(parsed.data) ? parsed.data : null;
+}
 
 const DeviceCodeResponseSchema = z.object({
   device_code: z.string().min(1),
@@ -578,14 +591,8 @@ async function loginRemote(options: LoginOptions): Promise<void> {
         const tokenPayload = await readDeviceJson(
           tokenResponse, deadline, "invalid_response", "Authentication server returned invalid JSON"
         );
-        const parsedCredentials = CredentialsSchema.safeParse(tokenPayload);
-        if (!parsedCredentials.success) {
-          throw new DeviceLoginError("invalid_response", "Authentication server returned invalid credentials");
-        }
-
-        const credentials = parsedCredentials.data;
-        const expiresAt = Date.parse(credentials.expires_at);
-        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+        const credentials = parseLoginCredentials(tokenPayload);
+        if (!credentials) {
           throw new DeviceLoginError("invalid_response", "Authentication server returned expired or invalid credentials");
         }
 

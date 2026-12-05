@@ -31,6 +31,24 @@ const SUCCESS_PARAMS = {
 };
 
 describe("startCallbackServer state verification", () => {
+  for (const [field, value] of [
+    ["email", "invalid-address"],
+    ["expires_at", "invalid-date"],
+    ["expires_at", "2000-01-01T00:00:00Z"],
+  ] as const) {
+    test(`rejects unusable credentials with ${field}=${value}`, async () => {
+      const { port, tokenPromise, close } = await startCallbackServer(10_000, STATE);
+      try {
+        const rejection = tokenPromise.catch((error: Error) => error.message);
+        const response = await fetch(callbackUrl(port, { ...SUCCESS_PARAMS, [field]: value }));
+        expect(response.status).toBe(400);
+        expect(await rejection).toBe("Invalid callback parameters");
+      } finally {
+        close();
+      }
+    });
+  }
+
   test("rejects a callback with a wrong state and stays alive for the real one", async () => {
     const { port, tokenPromise, close } = await startCallbackServer(10_000, STATE);
 
