@@ -39,10 +39,13 @@ INSERT INTO registry_meta (key, value) VALUES
 ```
 
 ### JSONL
-First line is metadata:
+The first line records the data version, prompt count, export time and backup format. Format 5 also stores the installed bundle and workflow definitions with their order and instructions. One prompt record follows per line.
+
 ```json
-{"_meta": {"version": "2026-01-28T12:00:00Z", "count": 42, "exported_at": "..."}}
+{"_meta":{"version":"2026-01-28T12:00:00Z","count":0,"exported_at":"2026-01-28T12:00:00Z","schema_version":5,"catalog":{"bundles":[],"workflows":[]}}}
 ```
+
+Headerless files and formats 1 through 4 restore a prompt-only catalog. Back up local prompt and workflow source files separately. Restoring a catalog validates references and rebuilds the search index in the same transaction.
 
 ## Lock Strategy
 

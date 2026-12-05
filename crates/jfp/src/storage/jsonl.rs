@@ -14,8 +14,12 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::Database;
+use super::{CatalogDefinitions, Database};
 use crate::types::Prompt;
+
+// Versions 1–4 were tied to the database schema and contained prompts only.
+// Older importers reject version 5 before replacing their installed catalog.
+const CATALOG_BACKUP_VERSION: i32 = 5;
 
 /// JSONL metadata header (first line)
 #[derive(Debug, Serialize, Deserialize)]
@@ -30,6 +34,7 @@ pub struct MetaInfo {
     pub count: usize,
     pub exported_at: String,
     pub schema_version: i32,
+    pub catalog: Option<CatalogDefinitions>,
 }
 
 /// Export prompts to JSONL file
@@ -45,15 +50,16 @@ pub fn export_jsonl(db: &Database, path: &Path) -> Result<usize> {
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
 
-    // Capture both under one read transaction, including template variables.
-    let (prompts, version) = db.snapshot_prompts()?;
+    // Capture prompts and their ordered definitions under one read transaction.
+    let (prompts, version, catalog) = db.backup_catalog()?;
     let count = prompts.len();
     let meta = JsonlMeta {
         meta: MetaInfo {
             version,
             count,
             exported_at: Utc::now().to_rfc3339(),
-            schema_version: crate::storage::SCHEMA_VERSION,
+            schema_version: CATALOG_BACKUP_VERSION,
+            catalog: Some(catalog),
         },
     };
 
@@ -133,13 +139,17 @@ pub fn import_jsonl(db: &mut Database, path: &Path) -> Result<usize> {
                     .with_context(|| format!("Failed to parse JSONL metadata at line {}", line_num))?;
                 ensure!(
                     header.meta.schema_version > 0
-                        && header.meta.schema_version <= crate::storage::SCHEMA_VERSION,
+                        && header.meta.schema_version <= CATALOG_BACKUP_VERSION,
                     "Unsupported JSONL schema version: {}",
                     header.meta.schema_version
                 );
                 ensure!(
                     !header.meta.version.trim().is_empty(),
                     "JSONL metadata version is empty"
+                );
+                ensure!(
+                    (header.meta.schema_version == CATALOG_BACKUP_VERSION) == header.meta.catalog.is_some(),
+                    "JSONL catalog definitions do not match the declared backup format"
                 );
                 metadata = Some(header.meta);
                 continue;
@@ -165,13 +175,14 @@ pub fn import_jsonl(db: &mut Database, path: &Path) -> Result<usize> {
             prompts.len()
         );
     }
-    let version = metadata
-        .map(|meta| meta.version)
-        .unwrap_or_else(|| Utc::now().to_rfc3339());
+    let (version, catalog) = match metadata {
+        Some(meta) => (meta.version, meta.catalog),
+        None => (Utc::now().to_rfc3339(), None),
+    };
 
     // Snapshot validation, records, FTS rebuild, deletions, and version marker
     // all succeed together, or the existing database remains unchanged.
-    db.replace_prompts(&prompts, &version)?;
+    db.restore_catalog(&prompts, &version, catalog.as_ref())?;
     Ok(prompts.len())
 }
 
@@ -347,16 +358,76 @@ mod tests {
     }
 
     #[test]
+    fn catalog_backup_restores_ordered_definitions_and_rejects_broken_references() -> Result<()> {
+        use crate::types::{CatalogBundle, RegistryResponse, Workflow};
+
+        let dir = tempdir()?;
+        let path = dir.path().join("catalog.jsonl");
+        let prompt = Prompt::new("inspect", "Inspect", "offline review");
+        let bundle: CatalogBundle = serde_json::from_value(serde_json::json!({
+            "id":"checks", "title":"Checks", "promptIds":["inspect"],
+            "workflow":"Review before approval", "whenToUse":["Before shipping"]
+        }))?;
+        let workflow: Workflow = serde_json::from_value(serde_json::json!({
+            "id":"review", "title":"Review", "description":"Check twice", "whenToUse":[],
+            "steps":[{"id":"draft","promptId":"inspect","note":"First pass"},
+                     {"id":"final","promptId":"inspect","note":"Verify changes"}]
+        }))?;
+        let mut source = Database::in_memory()?;
+        let url = crate::registry::DEFAULT_REGISTRY_URL;
+        source.apply_registry_response(url, &source.registry_state(url)?, RegistryResponse::Snapshot {
+            prompts: vec![prompt], bundles: vec![bundle.clone()], workflows: vec![workflow.clone()],
+            etag: Some("source-etag".into()),
+        }, "backup-version")?;
+        export_jsonl(&source, &path)?;
+
+        let mut restored = Database::in_memory()?;
+        // Also exercise restoring over the source version and its valid ETag.
+        import_jsonl(&mut source, &path)?;
+        let restored_state = source.registry_state(url)?;
+        assert!(restored_state.etag.is_none());
+        import_jsonl(&mut source, &path)?;
+        assert_ne!(source.registry_state(url)?, restored_state);
+        assert_eq!(import_jsonl(&mut restored, &path)?, 1);
+        assert_eq!(restored.catalog_bundles()?.0, [bundle.clone()]);
+        assert_eq!(restored.workflow_details("review")?.unwrap().0, workflow);
+        assert_eq!(restored.search("offline", 10)?[0].0.id, "inspect");
+
+        let original = fs::read_to_string(&path)?;
+        let (header, rows) = original.split_once('\n').unwrap();
+        let mut bad: Value = serde_json::from_str(header)?;
+        bad["_meta"]["catalog"]["workflows"][0]["steps"][0]["promptId"] = "absent".into();
+        fs::write(&path, format!("{bad}\n{rows}"))?;
+        assert!(import_jsonl(&mut restored, &path).is_err());
+        assert_eq!(restored.workflow_details("review")?.unwrap().0, workflow);
+        assert_eq!(restored.catalog_bundles()?.0, [bundle]);
+
+        // A legacy prompt-only file intentionally withdraws prior definitions.
+        fs::write(&path, format!("{}\n{rows}", metadata_line(1, 4, "legacy")))?;
+        import_jsonl(&mut restored, &path)?;
+        assert!(restored.workflow_summaries()?.0.is_empty());
+        assert!(restored.catalog_bundles()?.0.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn malformed_or_truncated_backups_leave_database_unchanged() -> Result<()> {
         let dir = tempdir()?;
         let path = dir.path().join("library.jsonl");
         let prompt = serde_json::to_string(&Prompt::new("new", "New", "newword"))?;
         let blank = serde_json::to_string(&Prompt::new(" ", "Blank", "blankword"))?;
+        let mut legacy_with_definitions: Value = serde_json::from_str(&metadata_line(1, 4, "v1"))?;
+        legacy_with_definitions["_meta"]["catalog"] = serde_json::json!({"bundles":[], "workflows":[]});
+        let mut incomplete_definitions: Value = serde_json::from_str(&metadata_line(1, 5, "v1"))?;
+        incomplete_definitions["_meta"]["catalog"] = serde_json::json!({"bundles":[]});
         let invalid_backups = [
             String::new(),
             " \n\n".to_string(),
             format!("{}\n{}\n", metadata_line(2, 2, "v1"), prompt),
-            format!("{}\n{}\n", metadata_line(1, crate::storage::SCHEMA_VERSION + 1, "v1"), prompt),
+            format!("{}\n{}\n", metadata_line(1, CATALOG_BACKUP_VERSION + 1, "v1"), prompt),
+            format!("{}\n{}\n", metadata_line(1, CATALOG_BACKUP_VERSION, "v1"), prompt),
+            format!("{legacy_with_definitions}\n{prompt}\n"),
+            format!("{incomplete_definitions}\n{prompt}\n"),
             format!("{}\n{}\n", metadata_line(1, 0, "v1"), prompt),
             format!("{}\n{}\n", metadata_line(1, 2, ""), prompt),
             format!("{}\n{}\n", prompt, prompt),

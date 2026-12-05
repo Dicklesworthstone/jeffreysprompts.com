@@ -37,6 +37,7 @@ const PROMPT_COLUMNS: &str = r#"
 #[derive(Debug, PartialEq, Eq)]
 pub struct RegistryState {
     data_version: Option<String>,
+    restore_generation: Option<String>,
     pub etag: Option<String>,
 }
 
@@ -44,6 +45,12 @@ pub struct RegistryState {
 pub struct CatalogItem {
     pub id: String,
     pub title: String,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct CatalogDefinitions {
+    pub bundles: Vec<CatalogBundle>,
+    pub workflows: Vec<Workflow>,
 }
 
 pub struct DependencyCatalog {
@@ -391,14 +398,15 @@ impl Database {
                  AND (SELECT value FROM registry_meta WHERE key = 'registry_bundle_version') = version
                  AND (SELECT value FROM registry_meta WHERE key = 'registry_workflow_version') = version
                  AND (SELECT value FROM registry_meta WHERE key = 'registry_prompt_metadata_version') = version
-                 THEN etag END
+                 THEN etag END,
+                 (SELECT value FROM registry_meta WHERE key = 'restore_generation')
              FROM (SELECT
                  (SELECT value FROM registry_meta WHERE key = 'data_version') AS version,
                  (SELECT value FROM registry_meta WHERE key = 'registry_http_version') AS snapshot_version,
                  (SELECT value FROM registry_meta WHERE key = 'registry_http_source') AS source,
                  NULLIF((SELECT value FROM registry_meta WHERE key = 'registry_http_etag'), '') AS etag)",
             [url],
-            |row| Ok(RegistryState { data_version: row.get(0)?, etag: row.get(1)? }),
+            |row| Ok(RegistryState { data_version: row.get(0)?, etag: row.get(1)?, restore_generation: row.get(2)? }),
         )?)
     }
 
@@ -733,7 +741,12 @@ impl Database {
     ///
     /// Unlike bulk upsert, recovery removes obsolete prompts and rebuilds FTS.
     /// Kept prompt rows are updated in place to retain their bundle references.
+    #[cfg(test)]
     pub fn replace_prompts(&mut self, prompts: &[Prompt], version: &str) -> Result<()> {
+        self.restore_catalog(prompts, version, None)
+    }
+
+    pub fn restore_catalog(&mut self, prompts: &[Prompt], version: &str, definitions: Option<&CatalogDefinitions>) -> Result<()> {
         let incoming_ids = validate_snapshot_ids(prompts)?;
         ensure!(!version.trim().is_empty(), "Snapshot version is empty");
 
@@ -754,15 +767,29 @@ impl Database {
             }
         }
         Self::set_meta_in(&tx, "catalog_initialized", "1")?;
-        // Restoring a snapshot (even one with the same version) invalidates its HTTP identity.
-        Self::clear_registry_bundles(&tx)?;
-        Self::set_meta_in(&tx, "registry_bundle_ids", "[]")?;
-        // JSONL backups contain prompts only. Do not attach the previous
-        // publisher's workflows or the embedded workflow to this new catalog.
-        Self::set_meta_in(&tx, "registry_workflows", "[]")?;
+        // A restore may replay the same backup version while a refresh is in flight.
+        tx.execute("INSERT OR REPLACE INTO registry_meta (key, value)
+            VALUES ('restore_generation', lower(hex(randomblob(16))))", [])?;
+        // A backup belongs to no HTTP endpoint, even when restoring an
+        // identical data version. The next refresh must fetch a full snapshot.
         tx.execute("DELETE FROM registry_meta WHERE key IN (
-            'registry_workflow_version', 'registry_prompt_metadata_version', 'registry_http_version'
+            'registry_http_source', 'registry_http_etag', 'registry_http_version',
+            'registry_workflow_version', 'registry_prompt_metadata_version'
         )", [])?;
+        if let Some(definitions) = definitions {
+            tx.execute("DELETE FROM registry_meta WHERE key = 'last_sync'", [])?;
+            Self::replace_registry_bundles(&tx, prompts, &definitions.bundles, version)?;
+            Self::store_workflows(&tx, prompts, &definitions.workflows, version)?;
+            // Readers use this version to match the three catalog projections.
+            // Conditional HTTP requests additionally require a source and ETag.
+            Self::set_meta_in(&tx, "registry_http_version", version)?;
+            Self::set_meta_in(&tx, "registry_prompt_metadata_version", version)?;
+        } else {
+            // Older, prompt-only backups must never inherit definitions.
+            Self::clear_registry_bundles(&tx)?;
+            Self::set_meta_in(&tx, "registry_bundle_ids", "[]")?;
+            Self::set_meta_in(&tx, "registry_workflows", "[]")?;
+        }
         Self::set_meta_in(&tx, "data_version", version)?;
         tx.commit()?;
         Ok(())
@@ -861,9 +888,22 @@ impl Database {
 
     /// Capture prompt data and its version from the same SQLite snapshot.
     /// Exporting does not advance the version of an existing store.
-    pub fn snapshot_prompts(&self) -> Result<(Vec<Prompt>, String)> {
+    pub fn backup_catalog(&self) -> Result<(Vec<Prompt>, String, CatalogDefinitions)> {
         let tx = self.conn.unchecked_transaction()?;
+        let definitions = CatalogDefinitions {
+            bundles: self.catalog_bundle_definitions()?,
+            workflows: Self::read_installed_workflows(&tx)?,
+        };
         let prompts = self.list_prompts()?;
+        // A damaged catalog must not replace a good backup with a file that
+        // cannot be restored. The FTS index is derived and is not required.
+        let ids = validate_snapshot_ids(&prompts)?;
+        let members = definitions.bundles.iter().flat_map(|bundle| &bundle.prompt_ids);
+        let steps = definitions.workflows.iter()
+            .flat_map(|workflow| workflow.steps.iter().map(|step| &step.prompt_id));
+        for id in members.chain(steps) {
+            ensure!(ids.contains(id.as_str()), "Cannot back up catalog with missing prompt {id}");
+        }
         let version: Option<String> = tx
             .query_row(
                 "SELECT value FROM registry_meta WHERE key = 'data_version'",
@@ -880,7 +920,7 @@ impl Database {
             }
         };
         tx.commit()?;
-        Ok((prompts, version))
+        Ok((prompts, version, definitions))
     }
 
     /// List prompts with optional filters
@@ -1559,7 +1599,7 @@ mod tests {
         assert_eq!(db.list_prompts()?, vec![prompt.clone()]);
         assert_eq!(db.list_prompts_filtered(Some("testing"), Some("review"), false)?, vec![prompt.clone()]);
         assert_eq!(db.search("metadataword", 10)?[0].0, prompt);
-        assert_eq!(db.snapshot_prompts()?.0, vec![prompt.clone()]);
+        assert_eq!(db.backup_catalog()?.0, vec![prompt.clone()]);
         assert_eq!(db.snapshot_catalog()?.0, vec![prompt.clone()]);
 
         prompt.metadata.tips = vec!["New guidance".into()];
@@ -1954,6 +1994,7 @@ mod tests {
         let (prompts, bundles, _) = db.snapshot_catalog()?;
         assert!(!prompts.iter().any(|prompt| prompt.id == "first"));
         assert_eq!(bundles, vec![bundle]);
+        assert!(db.backup_catalog().is_err());
 
         db.replace_prompts(&[Prompt::new("restored", "Restored", "Personal backup")], "restored")?;
         assert!(!db.catalog_bundles()?.0.iter().any(|bundle| bundle.id == "release"));
