@@ -41,15 +41,20 @@ export function RecentlyViewedSidebar() {
 
     const handleUpdate = () => loadHistory();
     window.addEventListener("jfp:history-update", handleUpdate);
-    return () => window.removeEventListener("jfp:history-update", handleUpdate);
+    window.addEventListener("online", handleUpdate);
+    return () => {
+      window.removeEventListener("jfp:history-update", handleUpdate);
+      window.removeEventListener("online", handleUpdate);
+    };
   }, [loadHistory]);
 
   const handleClear = useCallback(async () => {
     setClearing(true);
     try {
-      await clearHistoryForUser();
+      const synced = await clearHistoryForUser();
       setItems([]);
-      success("History cleared", "Recently viewed items removed");
+      success(synced ? "History cleared" : "History cleared on this device",
+        synced ? "Recently viewed items removed" : "Server history will clear the next time you use history online.");
     } catch {
       error("Unable to clear history", "Please try again later");
     } finally {

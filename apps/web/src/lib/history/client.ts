@@ -5,6 +5,7 @@ import { isHistoryResourceType, type HistoryResourceType, type ViewHistoryEntry 
 const LOCAL_USER_ID_KEY = "jfpUserId";
 const LEGACY_RATING_USER_ID_KEY = "jfp-rating-user-id";
 const HISTORY_STORAGE_KEY = "jfpHistoryV1";
+const CLEAR_STATE_KEY = "jfpHistoryClearV1";
 const HISTORY_API_PATH = "/api/history";
 const MAX_QUERY_LENGTH = 500;
 const MAX_HISTORY_ITEMS = 1000;
@@ -151,27 +152,53 @@ async function fetchRemoteHistory(options: {
   }
 }
 
-async function syncRemoteHistoryMutation(
-  method: "POST" | "DELETE",
-  payload?: Record<string, string>
-): Promise<void> {
-  if (typeof window === "undefined" || typeof fetch !== "function") return;
+// Keep a generation after deletion so an older in-flight read cannot restore
+// cleared entries. An unacknowledged generation survives an offline reload.
+function clearState() {
+  const value = window.localStorage.getItem(CLEAR_STATE_KEY) ?? "";
+  return { generation: value.slice(1), pending: value.startsWith("!") };
+}
 
+let mutationQueue: Promise<unknown> = Promise.resolve();
+
+function serializeMutation<T>(operation: () => Promise<T>): Promise<T> {
+  const next = mutationQueue.then(() => {
+    const locks = window.navigator.locks;
+    return locks ? locks.request("jfp-history-mirror", operation) : operation();
+  });
+  mutationQueue = next.catch(() => {});
+  return next;
+}
+
+async function sendMutation(method: "POST" | "DELETE", payload?: Record<string, string>) {
   try {
-    await fetch(HISTORY_API_PATH, {
-      method,
-      cache: "no-store",
-      credentials: "same-origin",
-      headers: payload
-        ? {
-            "Content-Type": "application/json",
-          }
-        : undefined,
+    const response = await fetch(HISTORY_API_PATH, {
+      method, cache: "no-store", credentials: "same-origin",
+      signal: AbortSignal.timeout(8000),
+      headers: payload ? { "Content-Type": "application/json" } : undefined,
       body: payload ? JSON.stringify(payload) : undefined,
     });
+    return response.ok;
   } catch {
-    // Local history is the durable source of truth for free-site browsing.
+    return false;
   }
+}
+
+async function flushPendingClear(): Promise<boolean> {
+  const state = clearState();
+  if (!state.pending) return true;
+  if (!await sendMutation("DELETE")) return false;
+  if (clearState().generation !== state.generation) return false;
+  window.localStorage.setItem(CLEAR_STATE_KEY, "." + state.generation);
+  return true;
+}
+
+function mirrorView(payload: Record<string, string>): Promise<void> {
+  const { generation } = clearState();
+  return serializeMutation(async () => {
+    if (clearState().generation !== generation || !await flushPendingClear()) return;
+    await sendMutation("POST", payload);
+  });
 }
 
 function normalizeHistoryInput(input: {
@@ -295,7 +322,7 @@ export async function trackHistoryView(input: {
     if (normalizedInput.resourceId) payload.resourceId = normalizedInput.resourceId;
     if (normalizedInput.searchQuery) payload.searchQuery = normalizedInput.searchQuery;
     if (normalizedInput.source) payload.source = normalizedInput.source;
-    await syncRemoteHistoryMutation("POST", payload);
+    await mirrorView(payload);
     return;
   }
 
@@ -321,7 +348,7 @@ export async function trackHistoryView(input: {
   if (normalizedInput.resourceId) payload.resourceId = normalizedInput.resourceId;
   if (normalizedInput.searchQuery) payload.searchQuery = normalizedInput.searchQuery;
   if (normalizedInput.source) payload.source = normalizedInput.source;
-  await syncRemoteHistoryMutation("POST", payload);
+  await mirrorView(payload);
 }
 
 export async function listHistory(
@@ -332,20 +359,23 @@ export async function listHistory(
   } = {}
 ): Promise<ViewHistoryEntry[]> {
   const limit = options.limit ?? 20;
-  const localItems = getHistoryItems();
-
-  const filteredLocalItems = localItems.filter((entry) => {
-    if (options.resourceType && entry.resourceType !== options.resourceType) return false;
-    return true;
-  });
-
-  const remoteItems = await fetchRemoteHistory(options);
-  return mergeHistoryEntries(filteredLocalItems, remoteItems).slice(0, limit);
+  if (typeof window === "undefined") return [];
+  const state = clearState();
+  const canRead = !state.pending || await serializeMutation(flushPendingClear);
+  const remoteItems = canRead ? await fetchRemoteHistory(options) : [];
+  // Read local state after any clears or views that finished during the fetch.
+  const local = getHistoryItems().filter(entry => !options.resourceType || entry.resourceType === options.resourceType);
+  const current = clearState();
+  const acceptRemote = !current.pending && current.generation === state.generation;
+  return mergeHistoryEntries(local, acceptRemote ? remoteItems : []).slice(0, limit);
 }
 
-export async function clearHistoryForUser(): Promise<void> {
-  if (typeof window === "undefined") return;
+export async function clearHistoryForUser(): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  // Removing saved entries also makes room for the clear marker at quota.
   window.localStorage.removeItem(HISTORY_STORAGE_KEY);
+  window.localStorage.setItem(CLEAR_STATE_KEY, "!" + createHistoryEntryId());
+  const cleared = serializeMutation(flushPendingClear);
   window.dispatchEvent(new CustomEvent("jfp:history-update"));
-  await syncRemoteHistoryMutation("DELETE");
+  return cleared;
 }

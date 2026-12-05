@@ -357,6 +357,54 @@ describe("history client", () => {
       window.removeEventListener("jfp:history-update", handler);
     });
 
+    it("keeps cleared history hidden offline and retries deletion before reading the mirror", async () => {
+      await trackHistoryView({ resourceType: "prompt", resourceId: "old" });
+      const requests: string[] = [];
+      let online = false;
+      globalThis.fetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const method = init?.method ?? "GET";
+        requests.push(method);
+        return online ? jsonResponse(method === "GET" ? { items: [] } : { success: true })
+          : jsonResponse({}, 503);
+      });
+      expect(await clearHistoryForUser()).toBe(false);
+      expect(await listHistory("reader")).toEqual([]);
+      expect(requests).toEqual(["DELETE", "DELETE"]);
+      online = true;
+      await trackHistoryView({ resourceType: "prompt", resourceId: "new" });
+      expect((await listHistory("reader")).map(entry => entry.resourceId)).toEqual(["new"]);
+      expect(requests.slice(-3)).toEqual(["DELETE", "POST", "GET"]);
+    });
+
+    it("discards a stale server read that finishes after a clear", async () => {
+      await trackHistoryView({ resourceType: "prompt", resourceId: "old" });
+      const oldEntries = await listHistory("reader");
+      const waiting = Promise.withResolvers<Response>();
+      vi.mocked(globalThis.fetch).mockReturnValueOnce(waiting.promise);
+      const stale = listHistory("reader");
+      expect(await clearHistoryForUser()).toBe(true);
+      waiting.resolve(jsonResponse({ items: oldEntries }));
+      expect(await stale).toEqual([]);
+    });
+
+    it("makes room for its clear marker before writing to full local storage", async () => {
+      await trackHistoryView({ resourceType: "prompt", resourceId: "old" });
+      const storage = window.localStorage;
+      const originalSet = storage.setItem.bind(storage);
+      const write = vi.spyOn(storage, "setItem").mockImplementation((key, value) => {
+        if (key === "jfpHistoryClearV1" && storage.getItem("jfpHistoryV1")) {
+          throw new DOMException("Storage full", "QuotaExceededError");
+        }
+        originalSet(key, value);
+      });
+      try {
+        expect(await clearHistoryForUser()).toBe(true);
+        expect(await listHistory("reader")).toEqual([]);
+      } finally {
+        write.mockRestore();
+      }
+    });
+
     it("clears the mirrored API history too", async () => {
       await trackHistoryView({ resourceType: "prompt", resourceId: "p1" });
       vi.mocked(globalThis.fetch).mockClear();

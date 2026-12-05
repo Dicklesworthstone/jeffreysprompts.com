@@ -121,7 +121,7 @@ describe("RecentlyViewedSidebar", () => {
     vi.clearAllMocks();
     mockGetOrCreateLocalUserId.mockReturnValue("user-1");
     mockListHistory.mockResolvedValue([]);
-    mockClearHistory.mockResolvedValue(undefined);
+    mockClearHistory.mockResolvedValue(true);
   });
 
   it("shows title", async () => {
@@ -211,6 +211,17 @@ describe("RecentlyViewedSidebar", () => {
         "Recently viewed items removed"
       );
     });
+  });
+
+  it("reports a device-only clear while the server deletion is pending", async () => {
+    mockClearHistory.mockResolvedValue(false);
+    mockListHistory.mockResolvedValue([promptEntry]);
+    render(<RecentlyViewedSidebar />);
+    await screen.findByText("Test Prompt Title");
+    fireEvent.click(screen.getByLabelText("Clear history"));
+    await waitFor(() => expect(mockSuccess).toHaveBeenCalledWith(
+      "History cleared on this device", "Server history will clear the next time you use history online."
+    ));
   });
 
   it("disables clear button when no items", async () => {
