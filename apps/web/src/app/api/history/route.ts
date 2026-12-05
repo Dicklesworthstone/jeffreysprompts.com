@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { clearHistory, listHistory, recordView } from "@/lib/history/history-store";
+import { createHistoryRepository, HISTORY_PAGE_LIMIT, HistoryUnavailableError } from "@/lib/history/history-repository";
 import { isHistoryResourceType } from "@/lib/history/types";
 import { getOrCreateUserId, withUserId } from "@/lib/user-id";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
@@ -8,7 +8,20 @@ import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 const MAX_ID_LENGTH = 200;
 const MAX_SOURCE_LENGTH = 100;
 const MAX_QUERY_LENGTH = 500;
-const MAX_LIMIT = 100;
+function withHistory(handler: (request: NextRequest) => Promise<NextResponse>) {
+  return withUserId(async (request: NextRequest) => {
+    try {
+      const response = await handler(request);
+      response.headers.set("Cache-Control", "private, no-store");
+      return response;
+    } catch (error) {
+      if (!(error instanceof HistoryUnavailableError)) throw error;
+      return NextResponse.json({ error: error.message, code: "storage_unavailable" }, {
+        status: 503, headers: { "Retry-After": "5", "Cache-Control": "private, no-store" },
+      });
+    }
+  });
+}
 
 const historyWriteLimiter = createRateLimiter({
   name: "history-write-ip",
@@ -20,7 +33,7 @@ function normalizeText(value: string) {
   return value.trim();
 }
 
-export const GET = withUserId(async function GET(request: NextRequest) {
+export const GET = withHistory(async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
   const { userId, cookie } = getOrCreateUserId(request);
   const resourceType = searchParams.get("resourceType") ?? "";
@@ -28,7 +41,7 @@ export const GET = withUserId(async function GET(request: NextRequest) {
 
   const parsedLimit = limitParam ? Number(limitParam) : NaN;
   const limit = Number.isFinite(parsedLimit)
-    ? Math.min(Math.max(1, parsedLimit), MAX_LIMIT)
+    ? Math.min(Math.max(1, Math.floor(parsedLimit)), HISTORY_PAGE_LIMIT)
     : 20;
 
   if (resourceType && !isHistoryResourceType(resourceType)) {
@@ -38,24 +51,13 @@ export const GET = withUserId(async function GET(request: NextRequest) {
   // After validation, narrow the type for TypeScript
   const validResourceType = resourceType && isHistoryResourceType(resourceType) ? resourceType : null;
 
-  const items = listHistory({
+  const items = await createHistoryRepository().listHistory({
     userId,
     resourceType: validResourceType,
     limit,
   });
 
-  const response = NextResponse.json(
-    {
-      items,
-      count: items.length,
-    },
-    {
-      headers: {
-        // User-specific data - prevent CDN caching, allow browser caching
-        "Cache-Control": "private, max-age=60",
-      },
-    }
-  );
+  const response = NextResponse.json({ items, count: items.length });
 
   if (cookie) {
     response.cookies.set(cookie.name, cookie.value, cookie.options);
@@ -64,7 +66,7 @@ export const GET = withUserId(async function GET(request: NextRequest) {
   return response;
 });
 
-export const POST = withUserId(async function POST(request: NextRequest) {
+export const POST = withHistory(async function POST(request: NextRequest) {
   const writeLimit = await historyWriteLimiter.check(getTrustedClientIp(request));
   if (!writeLimit.allowed) {
     return NextResponse.json(
@@ -79,7 +81,8 @@ export const POST = withUserId(async function POST(request: NextRequest) {
   let payload: Record<string, unknown>;
 
   try {
-    payload = (await request.json()) as Record<string, unknown>;
+    payload = await request.json();
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("Invalid body");
   } catch {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
@@ -123,7 +126,7 @@ export const POST = withUserId(async function POST(request: NextRequest) {
   }
 
   const { userId, cookie } = getOrCreateUserId(request);
-  const item = recordView({
+  const item = await createHistoryRepository().recordView({
     userId,
     resourceType,
     resourceId: resourceId || null,
@@ -143,10 +146,10 @@ export const POST = withUserId(async function POST(request: NextRequest) {
   return response;
 });
 
-export const DELETE = withUserId(async function DELETE(request: NextRequest) {
+export const DELETE = withHistory(async function DELETE(request: NextRequest) {
   const { userId, cookie } = getOrCreateUserId(request);
 
-  clearHistory(userId);
+  await createHistoryRepository().clearHistory(userId);
 
   const response = NextResponse.json({ success: true });
 
