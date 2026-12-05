@@ -7,6 +7,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { RecentlyViewedSidebar } from "./RecentlyViewedSidebar";
+import { RegistryProvider } from "@/contexts/registry-context";
 import type { ViewHistoryEntry } from "@/lib/history/types";
 
 // ---------------------------------------------------------------------------
@@ -23,18 +24,21 @@ vi.mock("@/lib/history/client", () => ({
   getOrCreateLocalUserId: () => mockGetOrCreateLocalUserId(),
 }));
 
-vi.mock("@jeffreysprompts/core/prompts/registry", () => ({
-  getPrompt: (id: string) => {
-    if (id === "test-prompt") {
+vi.mock("@/contexts/registry-context", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/contexts/registry-context")>();
+  return {
+    ...actual,
+    useRegistry: () => {
+      const catalog = actual.useRegistry();
       return {
-        id: "test-prompt",
-        title: "Test Prompt Title",
-        category: "coding",
+        ...catalog,
+        promptsMap: new Map([...catalog.promptsMap, ["test-prompt", {
+          ...catalog.prompts[0], id: "test-prompt", title: "Test Prompt Title",
+        }]]),
       };
-    }
-    return null;
-  },
-}));
+    },
+  };
+});
 
 vi.mock("@/lib/swap-meet/data", () => ({
   getCommunityPrompt: (id: string) => {
@@ -193,6 +197,29 @@ describe("RecentlyViewedSidebar", () => {
     expect(screen.getByRole("link", { name: "Getting Started" }))
       .toHaveAttribute("href", "/es/bundles/getting-started");
     expect(screen.getByText("removed-template").closest("a")).toBeNull();
+  });
+
+  it("updates history links when the live catalog publishes and withdraws a prompt", async () => {
+    const { prompts } = await import("@jeffreysprompts/core/prompts/registry");
+    const prompt = { ...prompts[0], id: "fresh-history", title: "Fresh history prompt" };
+    const payload = {
+      schemaVersion: 1, version: "test", generatedAt: "2026-12-05T00:00:00.000Z",
+      prompts: [prompt], bundles: [], workflows: [], meta: { promptCount: 1 },
+    };
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json(payload))
+      .mockResolvedValueOnce(Response.json({ ...payload, prompts: [], meta: { promptCount: 0 } }));
+    mockListHistory.mockResolvedValue([{ ...promptEntry, resourceId: prompt.id }]);
+    try {
+      render(<RegistryProvider><RecentlyViewedSidebar /></RegistryProvider>);
+      expect(await screen.findByRole("link", { name: prompt.title }))
+        .toHaveAttribute("href", "/es/prompts/fresh-history");
+      fireEvent(window, new Event("online"));
+      await waitFor(() => expect(screen.getByText(prompt.id).closest("a")).toBeNull());
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it("clears history on clear button click", async () => {

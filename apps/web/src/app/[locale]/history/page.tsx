@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
 import { localizeHref } from "@/i18n/config";
+import { useRegistry } from "@/contexts/registry-context";
 import { resolveHistoryEntry } from "@/lib/history/resolve-entry";
 import { clearHistoryForUser, getOrCreateLocalUserId, listHistory } from "@/lib/history/client";
 import type { ViewHistoryEntry } from "@/lib/history/types";
@@ -27,6 +28,7 @@ function formatTimestamp(value: string) {
 
 export default function HistoryPage() {
   const locale = useLocale();
+  const catalog = useRegistry();
   const { success, error } = useToast();
   const [items, setItems] = useState<ViewHistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -73,8 +75,8 @@ export default function HistoryPage() {
   }, [success, error]);
 
   const resolvedItems = useMemo(
-    () => items.map((entry) => resolveHistoryEntry(entry, locale)),
-    [items, locale]
+    () => items.map((entry) => resolveHistoryEntry(entry, locale, catalog)),
+    [items, locale, catalog]
   );
 
   const filteredItems = useMemo(() => {

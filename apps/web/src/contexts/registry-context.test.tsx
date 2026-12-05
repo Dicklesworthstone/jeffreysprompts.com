@@ -291,3 +291,28 @@ describe("shared browser registry", () => {
     expect(basket.getByText("1 Item")).toBeInTheDocument();
   });
 });
+
+it("resolves history from the active catalog and drops links for withdrawn entries", async () => {
+  const { resolveHistoryEntry } = await import("@/lib/history/resolve-entry");
+  const bundle = { ...embeddedBundles[0], id: "live-bundle", title: "Live Bundle", promptIds: [freshPrompt.id] };
+  const workflow = { ...embeddedWorkflows[0], id: "live-workflow", title: "Live Workflow",
+    steps: [{ id: "first", promptId: freshPrompt.id }] };
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(Response.json({ ...payload(), bundles: [bundle], workflows: [workflow] }))
+    .mockResolvedValueOnce(Response.json({ ...payload([]), bundles: [], workflows: [] })));
+  const { result } = renderHook(useRegistry, { wrapper: RegistryProvider });
+  await waitFor(() => expect(result.current.source).toBe("api"));
+  const base = { id: "view", userId: "visitor", source: null, searchQuery: null, viewedAt: "2026-12-01T12:00:00Z", duration: null };
+  const views = [
+    { ...base, resourceType: "prompt" as const, resourceId: freshPrompt.id },
+    { ...base, resourceType: "bundle" as const, resourceId: bundle.id },
+    { ...base, resourceType: "workflow" as const, resourceId: workflow.id },
+  ];
+  expect(views.map(view => resolveHistoryEntry(view, "es", result.current))).toMatchObject([
+    { title: freshPrompt.title, href: "/es/prompts/" + freshPrompt.id },
+    { title: bundle.title, href: "/es/bundles/" + bundle.id },
+    { title: workflow.title, href: "/es/workflows/" + workflow.id },
+  ]);
+  await act(async () => { await result.current.refresh(); });
+  expect(views.map(view => resolveHistoryEntry(view, "es", result.current).href)).toEqual([null, null, null]);
+});

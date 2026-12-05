@@ -1,11 +1,11 @@
-import { getBundle } from "@jeffreysprompts/core/prompts/bundles";
-import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
-import { getWorkflow } from "@jeffreysprompts/core/prompts/workflows";
+import type { useRegistry } from "@/contexts/registry-context";
 import { localizeHref } from "@/i18n/config";
 import { getCommunityPrompt } from "@/lib/swap-meet/data";
 import type { ViewHistoryEntry } from "./types";
 
-export function resolveHistoryEntry(entry: ViewHistoryEntry, locale: string) {
+type HistoryCatalog = Pick<ReturnType<typeof useRegistry>, "promptsMap" | "bundlesMap" | "workflowsMap">;
+
+export function resolveHistoryEntry(entry: ViewHistoryEntry, locale: string, catalog: HistoryCatalog) {
   const { resourceType, resourceId, searchQuery } = entry;
   const fallback = {
     ...entry,
@@ -37,10 +37,10 @@ export function resolveHistoryEntry(entry: ViewHistoryEntry, locale: string) {
   }
 
   switch (resourceType) {
-    case "prompt": return describe("Prompt", "/prompts", getPrompt(resourceId));
+    case "prompt": return describe("Prompt", "/prompts", catalog.promptsMap.get(resourceId));
     case "community-prompt": return describe("Community Prompt", "/swap-meet", getCommunityPrompt(resourceId));
-    case "workflow": return describe("Workflow", "/workflows", getWorkflow(resourceId));
-    case "bundle": return describe("Bundle", "/bundles", getBundle(resourceId));
+    case "workflow": return describe("Workflow", "/workflows", catalog.workflowsMap.get(resourceId));
+    case "bundle": return describe("Bundle", "/bundles", catalog.bundlesMap.get(resourceId));
     default: return fallback;
   }
 }

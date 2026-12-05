@@ -29,7 +29,7 @@ import { localizeHref } from "@/i18n/config";
 import { formatCategoryLabel } from "@/lib/discovery/recommendation-helpers";
 import { getOrCreateLocalUserId, listHistory } from "@/lib/history/client";
 import type { ViewHistoryEntry } from "@/lib/history/types";
-import { categories, prompts } from "@jeffreysprompts/core/prompts/registry";
+import { useRegistry } from "@/contexts/registry-context";
 import {
   getForYouRecommendations,
   type RecommendationPreferences,
@@ -79,6 +79,7 @@ function filterHistoryByTimeframe(entries: ViewHistoryEntry[], timeframe: Timefr
 
 export default function ForYouPage() {
   const locale = useLocale();
+  const { categories, prompts, promptsMap: promptMap } = useRegistry();
   const { items: basketItems, addItem } = useBasket();
   const { summaries: ratingSummaries } = useAllRatings();
   const [preferences] = useLocalStorage<RecommendationPreferences>(
@@ -91,11 +92,11 @@ export default function ForYouPage() {
   const [loading, setLoading] = useState(true);
   const [historyItems, setHistoryItems] = useState<ViewHistoryEntry[]>([]);
 
-  const [selectedPrompt, setSelectedPrompt] = useState<Prompt | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedPrompt = selectedId ? promptMap.get(selectedId) ?? null : null;
   const [modalOpen, setModalOpen] = useState(false);
   const modalCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const promptMap = useMemo(() => new Map(prompts.map((prompt) => [prompt.id, prompt])), []);
   const basketSet = useMemo(() => new Set(basketItems), [basketItems]);
 
   const handleAddToBasket = useCallback(
@@ -159,10 +160,11 @@ export default function ForYouPage() {
     return signals;
   }, [basketItems, promptMap]);
 
+  const activeCategory = categories.some(value => value === category) ? category : "all";
   const candidatePrompts = useMemo(() => {
-    if (category === "all") return prompts;
-    return prompts.filter((prompt) => prompt.category === category);
-  }, [category]);
+    if (activeCategory === "all") return prompts;
+    return prompts.filter((prompt) => prompt.category === activeCategory);
+  }, [activeCategory, prompts]);
 
   const recommendations = useMemo((): RecommendationResult[] => {
     if (loading) return [];
@@ -184,7 +186,8 @@ export default function ForYouPage() {
   }, [preferences]);
 
   const handlePromptClick = useCallback((prompt: Prompt) => {
-    setSelectedPrompt(prompt);
+    if (modalCloseTimerRef.current) clearTimeout(modalCloseTimerRef.current);
+    setSelectedId(prompt.id);
     setModalOpen(true);
   }, []);
 
@@ -195,7 +198,7 @@ export default function ForYouPage() {
       clearTimeout(modalCloseTimerRef.current);
     }
     modalCloseTimerRef.current = setTimeout(() => {
-      setSelectedPrompt(null);
+      setSelectedId(null);
       modalCloseTimerRef.current = null;
     }, 200);
   }, []);
@@ -290,7 +293,7 @@ export default function ForYouPage() {
 
             <div className="space-y-2">
               <div className="text-xs font-medium text-muted-foreground">Category</div>
-              <Select value={category} onValueChange={setCategory}>
+              <Select value={activeCategory} onValueChange={setCategory}>
                 <SelectTrigger>
                   <SelectValue placeholder="All categories" />
                 </SelectTrigger>
@@ -350,7 +353,7 @@ export default function ForYouPage() {
         )}
       </div>
 
-      <PromptDetailModal prompt={selectedPrompt} open={modalOpen} onClose={handleModalClose} />
+      <PromptDetailModal prompt={selectedPrompt} open={modalOpen && selectedPrompt !== null} onClose={handleModalClose} />
     </div>
   );
 }

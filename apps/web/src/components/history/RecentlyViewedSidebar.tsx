@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
 import { localizeHref } from "@/i18n/config";
+import { useRegistry } from "@/contexts/registry-context";
 import { resolveHistoryEntry } from "@/lib/history/resolve-entry";
 import { clearHistoryForUser, getOrCreateLocalUserId, listHistory } from "@/lib/history/client";
 import type { ViewHistoryEntry } from "@/lib/history/types";
@@ -17,6 +18,7 @@ const LIMIT = 8;
 
 export function RecentlyViewedSidebar() {
   const locale = useLocale();
+  const catalog = useRegistry();
   const { success, error } = useToast();
   const [items, setItems] = useState<ViewHistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -63,8 +65,8 @@ export function RecentlyViewedSidebar() {
   }, [success, error]);
 
   const entries = useMemo(
-    () => items.slice(0, LIMIT).map((entry) => resolveHistoryEntry(entry, locale)),
-    [items, locale]
+    () => items.slice(0, LIMIT).map((entry) => resolveHistoryEntry(entry, locale, catalog)),
+    [items, locale, catalog]
   );
 
   return (

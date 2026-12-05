@@ -17,7 +17,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
 import { localizeHref } from "@/i18n/config";
-import { categories as allCategories } from "@jeffreysprompts/core/prompts/registry";
+import { useRegistry } from "@/contexts/registry-context";
 import type { RecommendationPreferences } from "@jeffreysprompts/core/search";
 import { formatCategoryLabel, sortUnique, parseTagCsv, formatCsv } from "@/lib/discovery/recommendation-helpers";
 
@@ -31,6 +31,7 @@ const DEFAULT_PREFERENCES: RecommendationPreferences = {
 };
 
 export default function RecommendationsSettingsPage() {
+  const { categories: allCategories } = useRegistry();
   const locale = useLocale();
   const [preferences, setPreferences, removePreferences] = useLocalStorage<RecommendationPreferences>(
     STORAGE_KEY,
