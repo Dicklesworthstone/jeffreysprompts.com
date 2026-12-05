@@ -9,7 +9,7 @@ import chalk from "chalk";
 import boxen from "boxen";
 import {
   loadConfig,
-  loadStoredConfig,
+  resetConfig,
   saveConfig,
   getConfigDir,
   createDefaultConfig,
@@ -41,6 +41,7 @@ function getNestedValue(obj: Record<string, unknown>, path: string): unknown {
     if (part === "__proto__" || part === "constructor" || part === "prototype") return undefined;
     if (current === null || current === undefined) return undefined;
     if (typeof current !== "object") return undefined;
+    if (!Object.hasOwn(current, part)) return undefined;
     current = (current as Record<string, unknown>)[part];
   }
 
@@ -201,7 +202,7 @@ export async function configSetCommand(
   value: string,
   options: ConfigOptions = {}
 ): Promise<void> {
-  const config = loadStoredConfig() as unknown as Record<string, unknown>;
+  const config: Record<string, unknown> = {};
 
   // Validate that the key exists in the default config
   const defaults = createDefaultConfig() as unknown as Record<string, unknown>;
@@ -242,7 +243,14 @@ export async function configSetCommand(
   }
 
   // Save the updated config
-  saveConfig(config as unknown as Partial<JfpConfig>);
+  try {
+    saveConfig(config as Partial<JfpConfig>);
+  } catch {
+    const message = `Could not update ${join(getConfigDir(), "config.json")}. Check the file contents and permissions, or run 'jfp config reset' to restore defaults.`;
+    if (shouldOutputJson(options)) writeJson({ error: true, code: "config_write_failed", message });
+    else console.error(chalk.red(message));
+    process.exit(1);
+  }
 
   if (shouldOutputJson(options)) {
     writeJson({ key, value: parsedValue, success: true });
@@ -255,8 +263,7 @@ export async function configSetCommand(
  * Reset configuration to defaults
  */
 export async function configResetCommand(options: ConfigOptions = {}): Promise<void> {
-  const defaults = createDefaultConfig();
-  saveConfig(defaults);
+  const defaults = resetConfig();
 
   if (shouldOutputJson(options)) {
     writeJson({ reset: true, config: defaults as unknown as Record<string, unknown> });

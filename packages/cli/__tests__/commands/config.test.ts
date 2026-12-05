@@ -1,7 +1,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, afterAll, beforeAll } from "bun:test";
 import { join } from "path";
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 
 // Test helpers
@@ -77,6 +77,21 @@ afterEach(() => {
 });
 
 describe("config commands", () => {
+  for (const malformed of ["{partial", '{"futureOption":true}', '{"registry":{"url":"bad"}}']) {
+    it("preserves unrecognized or malformed configuration on set: " + malformed, async () => {
+      const configDir = join(testDir, ".config", "jfp");
+      const path = join(configDir, "config.json");
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(path, malformed);
+      await expect(configSetCommand("output.json", "true", { json: true })).rejects.toThrow("process.exit(1)");
+      expect(JSON.parse(output.join("")).code).toBe("config_write_failed");
+      expect(readFileSync(path, "utf8")).toBe(malformed);
+
+      await configResetCommand({ json: true });
+      expect(JSON.parse(readFileSync(path, "utf8")).output.json).toBe(false);
+    });
+  }
+
   it("sets a boolean value", async () => {
     await configSetCommand("updates.autoCheck", "false", { json: true });
     

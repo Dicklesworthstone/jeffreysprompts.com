@@ -294,7 +294,9 @@ export function loadConfig(env = process.env, options: { strict?: boolean } = {}
 
 export function saveConfig(config: Partial<JfpConfig>, env = process.env): void {
   const configFile = getConfigFile(env);
-  const base = loadStoredConfig(env);
+  // Reads may fall back to defaults. A partial write must preserve the rest
+  // of the file, including when another CLI version owns an unknown field.
+  const base = loadStoredConfig(env, { strict: true });
   // Normalize only the supplied endpoints so partial writes can replace the
   // stored URL, while unrelated settings preserve it. Full/default-spread
   // callers receive the same compatibility behavior as stored config reads.
@@ -313,4 +315,10 @@ export function saveConfig(config: Partial<JfpConfig>, env = process.env): void 
   
   const content = JSON.stringify(merged, null, 2);
   atomicWriteFileSync(configFile, content);
+}
+
+export function resetConfig(env = process.env): JfpConfig {
+  const defaults = createDefaultConfig(env);
+  atomicWriteFileSync(getConfigFile(env), JSON.stringify(defaults, null, 2));
+  return defaults;
 }
