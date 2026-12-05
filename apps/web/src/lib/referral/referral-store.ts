@@ -7,9 +7,8 @@ import { createSignedToken, parseSignedToken } from "@/lib/user-id";
  *
  * Referral codes use a deterministic deploy-stable format so they remain valid
  * across serverless instances and future deployments when JFP_USER_ID_SECRET
- * (or JFP_ANON_ID_SECRET) is kept stable and private. Referral stats still remain
- * in-memory and are therefore best-effort only until this subsystem gets
- * durable storage.
+ * (or JFP_ANON_ID_SECRET) is kept stable and private. The referral repository
+ * uses these local records when no shared Redis backend is configured.
  */
 
 export type ReferralStatus = "pending" | "converted" | "rewarded";
@@ -179,15 +178,12 @@ export function getReferralCodeByUserId(userId: string): ReferralCode | null {
 }
 
 /**
- * Apply a referral code when a new user signs up.
- * Returns the created referral or null if invalid.
+ * Validate a referral code and construct a pending claim for either backend.
  */
-export function applyReferralCode(input: {
+export function newReferral(input: {
   code: string;
   refereeId: string;
 }): Referral | { error: string } {
-  const store = getStore();
-
   // Get the referral code
   const referralCode = getReferralCodeByCode(input.code);
   if (!referralCode) {
@@ -199,13 +195,7 @@ export function applyReferralCode(input: {
     return { error: "You cannot use your own referral code." };
   }
 
-  // Check if user has already used a referral code
-  const existingReferral = store.referralsByReferee.get(input.refereeId);
-  if (existingReferral) {
-    return { error: "You have already used a referral code." };
-  }
-
-  const referral: Referral = {
+  return {
     id: crypto.randomUUID(),
     referrerId: referralCode.userId,
     refereeId: input.refereeId,
@@ -217,13 +207,22 @@ export function applyReferralCode(input: {
     rewardedAt: null,
     createdAt: new Date().toISOString(),
   };
+}
+
+export function applyReferralCode(input: { code: string; refereeId: string }): Referral | { error: string } {
+  const referral = newReferral(input);
+  if ("error" in referral) return referral;
+  const store = getStore();
+  if (store.referralsByReferee.has(input.refereeId)) {
+    return { error: "You have already used a referral code." };
+  }
 
   store.referrals.set(referral.id, referral);
   store.referralsByReferee.set(input.refereeId, referral.id);
 
-  const referrerReferrals = store.referralsByReferrer.get(referralCode.userId) ?? [];
+  const referrerReferrals = store.referralsByReferrer.get(referral.referrerId) ?? [];
   referrerReferrals.push(referral.id);
-  store.referralsByReferrer.set(referralCode.userId, referrerReferrals);
+  store.referralsByReferrer.set(referral.referrerId, referrerReferrals);
 
   return referral;
 }
@@ -309,10 +308,11 @@ export function getReferralStats(userId: string): ReferralStats {
   const rewardedReferrals = referrals.filter((r) => r.status === "rewarded").length;
 
   // Calculate rewards earned in the current calendar year
-  const currentYear = new Date().getFullYear();
-  const yearStart = new Date(currentYear, 0, 1).toISOString();
+  const currentYear = new Date().getUTCFullYear();
+  const yearStart = new Date(Date.UTC(currentYear, 0, 1)).toISOString();
+  const yearEnd = new Date(Date.UTC(currentYear + 1, 0, 1)).toISOString();
   const rewardsThisYear = referrals.filter(
-    (r) => r.status === "rewarded" && r.rewardedAt && r.rewardedAt >= yearStart
+    (r) => r.status === "rewarded" && r.rewardedAt && r.rewardedAt >= yearStart && r.rewardedAt < yearEnd
   ).length;
 
   return {

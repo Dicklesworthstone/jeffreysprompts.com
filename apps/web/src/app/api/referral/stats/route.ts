@@ -1,13 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  getReferralStats,
-  getReferralsByReferrer,
   getReferralCodeByUserId,
   getReferralUrl,
   REFERRAL_CONSTANTS,
 } from "@/lib/referral/referral-store";
-import { getOrCreateUserId, withUserId } from "@/lib/user-id";
-import { checkReferralCodeQuota } from "@/lib/referral/referral-rate-limit";
+import { getOrCreateUserId } from "@/lib/user-id";
+import { checkReferralCodeQuota, withReferralStore } from "@/lib/referral/referral-rate-limit";
+import { referralRepository } from "@/lib/referral/referral-repository";
 
 /**
  * GET /api/referral/stats
@@ -26,7 +25,7 @@ import { checkReferralCodeQuota } from "@/lib/referral/referral-rate-limit";
  *   referrals?: Referral[];
  * }
  */
-export const GET = withUserId(async function GET(request: NextRequest) {
+export const GET = withReferralStore(async function GET(request: NextRequest) {
   const denied = await checkReferralCodeQuota(request);
   if (denied) return denied;
 
@@ -34,7 +33,7 @@ export const GET = withUserId(async function GET(request: NextRequest) {
 
   const includeReferrals = request.nextUrl.searchParams.get("includeReferrals") === "true";
 
-  const stats = getReferralStats(userId);
+  const { stats, referrals } = await referralRepository.summary(userId, includeReferrals);
   const code = getReferralCodeByUserId(userId);
 
   const response: {
@@ -87,7 +86,6 @@ export const GET = withUserId(async function GET(request: NextRequest) {
   };
 
   if (includeReferrals) {
-    const referrals = getReferralsByReferrer(userId);
     response.data.referrals = referrals.map((r) => ({
       id: r.id,
       refereeId: r.refereeId,

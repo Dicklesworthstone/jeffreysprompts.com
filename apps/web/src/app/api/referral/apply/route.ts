@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  applyReferralCode,
   getReferralCodeByCode,
-  getReferralByReferee,
   REFERRAL_CONSTANTS,
 } from "@/lib/referral/referral-store";
-import { createSignedToken, getOrCreateUserId, parseSignedToken, withUserId } from "@/lib/user-id";
+import { createSignedToken, getOrCreateUserId, parseSignedToken } from "@/lib/user-id";
+import { referralRepository } from "@/lib/referral/referral-repository";
+import { withReferralStore } from "@/lib/referral/referral-rate-limit";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 // Count attempts independently of the replaceable anonymous/claim cookies.
@@ -67,7 +67,7 @@ function setClaimedReferralCookie(response: NextResponse, code: string) {
  *   rewards: { ... };
  * }
  */
-export const GET = withUserId(async function GET(request: NextRequest) {
+export const GET = withReferralStore(async function GET(request: NextRequest) {
   const code = request.nextUrl.searchParams.get("code")?.trim();
   if (!code) {
     return NextResponse.json(
@@ -119,7 +119,7 @@ export const GET = withUserId(async function GET(request: NextRequest) {
     });
   }
 
-  if (getClaimedReferralCode(request) || getReferralByReferee(userId)) {
+  if (getClaimedReferralCode(request) || await referralRepository.hasClaim(userId)) {
     return createValidationResponse({
       valid: false,
       message: "You have already used a referral code.",
@@ -154,7 +154,7 @@ export const GET = withUserId(async function GET(request: NextRequest) {
  *   rewards: { ... };
  * }
  */
-export const POST = withUserId(async function POST(request: NextRequest) {
+export const POST = withReferralStore(async function POST(request: NextRequest) {
   const rateLimit = await referralApplyRateLimiter.check(getTrustedClientIp(request));
   if (!rateLimit.allowed) {
     return NextResponse.json(
@@ -204,14 +204,14 @@ export const POST = withUserId(async function POST(request: NextRequest) {
   const { userId: refereeId, cookie } = getOrCreateUserId(request);
 
   // Check if user already has a referral
-  if (getClaimedReferralCode(request) || getReferralByReferee(refereeId)) {
+  if (getClaimedReferralCode(request)) {
     return NextResponse.json(
       { success: false, error: "You have already used a referral code." },
       { status: 400 }
     );
   }
 
-  const result = applyReferralCode({ code, refereeId });
+  const result = await referralRepository.apply({ code, refereeId });
 
   if ("error" in result) {
     return NextResponse.json(
