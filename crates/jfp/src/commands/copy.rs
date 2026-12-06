@@ -76,7 +76,7 @@ pub fn run(id: &str, fill: bool, supplied: Vec<String>, use_json: bool) -> ExitC
 }
 
 /// Copy text to clipboard using platform tools
-fn copy_to_clipboard(text: &str) -> Result<(), String> {
+pub(super) fn copy_to_clipboard(text: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = Command::new("pbcopy");
 

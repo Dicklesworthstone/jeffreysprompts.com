@@ -127,6 +127,13 @@ fn write_export(id: &str, content: &str, extension: &str, dir: &Path, display_di
     Ok(display_dir.join(filename).display().to_string())
 }
 
+/// Export an already prepared prompt using the same publication and path checks
+/// as the non-interactive command. The caller retains its editable input values.
+pub(super) fn write_prompt_markdown(prompt: &Prompt, directory: &Path) -> Result<String, String> {
+    let canonical_dir = fs::canonicalize(directory).map_err(|error| error.to_string())?;
+    write_export(&prompt.id, &format_markdown(prompt), "md", &canonical_dir, directory)
+}
+
 fn write_documents(
     out: &mut impl Write,
     documents: impl Iterator<Item = (String, String)>,
