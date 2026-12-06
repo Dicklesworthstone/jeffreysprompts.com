@@ -10,6 +10,7 @@ import {
 } from "@/lib/share-links/share-link-store";
 import { withShareLinkStore } from "@/lib/share-links/share-link-http";
 import { getUserIdFromRequest } from "@/lib/user-id";
+import { checkCommunityWriteAccess } from "@/lib/moderation/moderation-http";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const MAX_PASSWORD_LENGTH = 64;
@@ -218,6 +219,9 @@ export const PUT = withShareLinkStore(async function PUT(
       { status: 400 }
     );
   }
+
+  const moderationResponse = await checkCommunityWriteAccess(userId);
+  if (moderationResponse) return moderationResponse;
 
   const updated = await updateShareLinkSettings({
     code,

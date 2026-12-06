@@ -51,6 +51,8 @@ import { ClientDate } from "@/components/ClientDate";
 import { cn } from "@/lib/utils";
 import { copyToClipboard } from "@/lib/clipboard";
 import { trackEvent } from "@/lib/analytics";
+import { communityMutationError, ModerationRestrictionError } from "@/lib/moderation/moderation-client";
+import { RestrictionDetailsLink } from "@/components/moderation/RestrictionDetailsLink";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import {
   MAX_COLLECTION_TITLE_LENGTH,
@@ -174,6 +176,7 @@ export function ShareDialog({
   const [copied, setCopied] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [isRevoking, setIsRevoking] = useState(false);
+  const [restrictionMessage, setRestrictionMessage] = useState<string | null>(null);
   const isDialogOpen = isOpen ?? open ?? false;
 
   // Form state
@@ -201,6 +204,7 @@ export function ShareDialog({
     if (!isDialogOpen) return;
 
     setPasswordEnabled(hasPassword(existingShare));
+    setRestrictionMessage(null);
     setPassword("");
     setExpiration(getExpirationValue(existingShare));
     setCollectionTitle(existingShare?.contentTitle ?? collection?.title ?? contentTitle);
@@ -224,6 +228,7 @@ export function ShareDialog({
   const handleCreateShare = useCallback(async () => {
     if (isCreating || !validCollection || !validWorkflow) return;
     setIsCreating(true);
+    setRestrictionMessage(null);
     try {
       const response = await fetch("/api/share", {
         method: "POST",
@@ -243,7 +248,7 @@ export function ShareDialog({
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.error || "Failed to create share link");
+        throw communityMutationError(response.status, errorData, "Failed to create share link");
       }
 
       const data = await response.json();
@@ -264,6 +269,7 @@ export function ShareDialog({
       trackEvent("share_link_create", { contentType, contentId });
     } catch (err) {
       toastError("Failed to create share link", getShareRequestErrorMessage(err));
+      if (err instanceof ModerationRestrictionError) setRestrictionMessage(err.message);
     } finally {
       setIsCreating(false);
     }
@@ -365,6 +371,12 @@ export function ShareDialog({
         </DialogHeader>
 
         <DialogBody className="space-y-6">
+          {restrictionMessage && (
+            <div role="alert" className="space-y-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+              <p>{restrictionMessage}</p>
+              <RestrictionDetailsLink />
+            </div>
+          )}
           {contentType === "workflow" && workflow && !hasExistingShare && (
             <p className="text-sm text-neutral-500">
               Share all {workflow.steps.length} steps in order, including handoff notes.

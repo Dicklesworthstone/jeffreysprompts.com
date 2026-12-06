@@ -361,12 +361,12 @@ describe("history client", () => {
       await trackHistoryView({ resourceType: "prompt", resourceId: "old" });
       const requests: string[] = [];
       let online = false;
-      globalThis.fetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      vi.stubGlobal("fetch", vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
         const method = init?.method ?? "GET";
         requests.push(method);
         return online ? jsonResponse(method === "GET" ? { items: [] } : { success: true })
           : jsonResponse({}, 503);
-      });
+      }));
       expect(await clearHistoryForUser()).toBe(false);
       expect(await listHistory("reader")).toEqual([]);
       expect(requests).toEqual(["DELETE", "DELETE"]);

@@ -12,6 +12,7 @@ import type { RatingContentType } from "@/lib/reviews/review-store";
 
 interface ReportedReview {
   id: string;
+  userId?: string;
   contentType: RatingContentType;
   contentId: string;
   displayName: string | null;
@@ -28,7 +29,7 @@ interface QueueResponse {
   success: true;
   reviews: ReportedReview[];
   pagination: { page: number; limit: number; total: number; totalPages: number };
-  permissions: { canRestore: boolean; canRemove: boolean };
+  permissions: { canRestore: boolean; canRemove: boolean; canViewUser: boolean };
 }
 
 function errorMessage(status: number, message?: string): string {
@@ -186,6 +187,9 @@ export function ReviewModerationQueue({ authHeaders }: { authHeaders: Record<str
 
       {data?.reviews.map((review) => {
         const href = contentPath(review.contentType, review.contentId, locale);
+        const visitorHref = data.permissions.canViewUser && review.userId
+          ? (locale === "en" ? "" : "/" + locale) + "/admin/users/" + encodeURIComponent(review.userId) + "/moderate"
+          : null;
         const busy = loading || Boolean(busyId);
         return (
           <Card key={review.id}>
@@ -193,6 +197,18 @@ export function ReviewModerationQueue({ authHeaders }: { authHeaders: Record<str
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1">
                   <h3 className="font-semibold">{review.displayName || "Anonymous reviewer"}</h3>
+                  {visitorHref && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <span>Review author: <code className="break-all">{review.userId}</code></span>
+                      <Link
+                        href={visitorHref}
+                        className="underline underline-offset-2"
+                        aria-label={`Review restrictions for visitor ${review.userId}`}
+                      >
+                        Visitor restrictions
+                      </Link>
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
                     <Badge variant="outline">{review.contentType}</Badge>
                     {href ? (

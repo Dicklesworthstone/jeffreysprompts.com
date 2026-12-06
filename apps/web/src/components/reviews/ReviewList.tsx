@@ -16,6 +16,7 @@ import { MessageSquareText, ChevronDown, Loader2, ArrowUpDown } from "lucide-rea
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useReviews } from "@/hooks/use-reviews";
+import { RestrictionDetailsLink } from "@/components/moderation/RestrictionDetailsLink";
 import { ReviewForm } from "./ReviewForm";
 import { ReviewCard } from "./ReviewCard";
 import type { RatingContentType, ReviewSortBy } from "@/lib/reviews/review-store";
@@ -42,6 +43,8 @@ export function ReviewList({
     userReview,
     pagination,
     loading,
+    error,
+    moderationRestricted,
     submitReview,
     deleteReview,
     loadMore,
@@ -116,6 +119,13 @@ export function ReviewList({
           )}
         </div>
       </div>
+
+      {error && (
+        <div role="alert" className="space-y-2 rounded-lg bg-rose-50 p-3 text-sm text-rose-700 dark:bg-rose-950/30 dark:text-rose-300">
+          <p>{error}</p>
+          {moderationRestricted && <RestrictionDetailsLink />}
+        </div>
+      )}
 
       {/* Summary Stats */}
       {summary && summary.totalReviews > 0 && (

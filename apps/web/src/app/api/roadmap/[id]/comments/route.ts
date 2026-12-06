@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getOrCreateUserId, withUserId } from "@/lib/user-id";
+import { checkCommunityWriteAccess } from "@/lib/moderation/moderation-http";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 import { checkContentForSpam } from "@/lib/moderation/spam-check";
 import { roadmapRepository } from "@/lib/roadmap/roadmap-repository";
@@ -33,6 +34,9 @@ export const POST = withRoadmapStorage(withUserId(async function POST(
   }
 
   const { userId, cookie } = getOrCreateUserId(request);
+  const moderationResponse = await checkCommunityWriteAccess(userId);
+  if (moderationResponse) return moderationResponse;
+
   const { id } = await context.params;
   const comment = await roadmapRepository.comment({ featureId: id, userId, userName: name.trim() || "Anonymous", content });
   if (!comment) return NextResponse.json({ message: "Feature not found." }, { status: 404 });

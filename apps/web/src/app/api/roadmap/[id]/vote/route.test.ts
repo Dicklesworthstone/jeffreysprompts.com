@@ -167,7 +167,9 @@ describe("/api/roadmap/[id]/vote", () => {
 
   describe("network request quota", () => {
     it("bounds cookie and User-Agent rotation using the trusted IP before issuing another identity", async () => {
-      vi.stubEnv("NODE_ENV", "production");
+      // This success-path fixture uses local stores. Every request supplies the
+      // trusted Vercel header, which outranks spoofed headers in all modes.
+      vi.stubEnv("NODE_ENV", "test");
       const initialVoteCount = getFeature("feat-002")?.voteCount ?? 0;
       const headers = (attempt: number, ip = "198.51.100.40") => ({
         "x-vercel-forwarded-for": ip,

@@ -9,6 +9,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Card } from "@/components/ui/card";
 import { Loader2, CheckCircle2 } from "lucide-react";
 import { localizeHref } from "@/i18n/config";
+import { communityMutationError, ModerationRestrictionError } from "@/lib/moderation/moderation-client";
+import { RestrictionDetailsLink } from "@/components/moderation/RestrictionDetailsLink";
 
 interface FormState {
   title: string;
@@ -30,6 +32,7 @@ export function FeatureSubmitForm({ locale }: FeatureSubmitFormProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [moderationRestricted, setModerationRestricted] = useState(false);
   // Ref-based guard to prevent double submission on fast double-click
   // (React state updates are async, so button can be clicked twice before disabled)
   const isSubmittingRef = useRef(false);
@@ -51,6 +54,7 @@ export function FeatureSubmitForm({ locale }: FeatureSubmitFormProps) {
     isSubmittingRef.current = true;
 
     setError(null);
+    setModerationRestricted(false);
     setIsSubmitting(true);
 
     try {
@@ -68,7 +72,7 @@ export function FeatureSubmitForm({ locale }: FeatureSubmitFormProps) {
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.message || "Failed to submit feature request");
+        throw communityMutationError(response.status, data, "Failed to submit feature request");
       }
 
       setIsSuccess(true);
@@ -79,6 +83,7 @@ export function FeatureSubmitForm({ locale }: FeatureSubmitFormProps) {
       }, 1500);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
+      setModerationRestricted(err instanceof ModerationRestrictionError);
       isSubmittingRef.current = false;
     } finally {
       setIsSubmitting(false);
@@ -88,6 +93,7 @@ export function FeatureSubmitForm({ locale }: FeatureSubmitFormProps) {
   const updateField = (field: keyof FormState, value: string) => {
     setForm((prev) => ({ ...prev, [field]: value }));
     setError(null);
+    setModerationRestricted(false);
   };
 
   if (isSuccess) {
@@ -162,8 +168,9 @@ export function FeatureSubmitForm({ locale }: FeatureSubmitFormProps) {
 
         {/* Error */}
         {error && (
-          <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/30 text-destructive text-sm">
-            {error}
+          <div role="alert" className="space-y-2 p-3 rounded-lg bg-destructive/10 border border-destructive/30 text-destructive text-sm">
+            <p>{error}</p>
+            {moderationRestricted && <RestrictionDetailsLink />}
           </div>
         )}
 

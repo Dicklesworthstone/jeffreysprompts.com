@@ -95,7 +95,14 @@ describe("review persistence failures at the HTTP boundary", () => {
   ];
 
   it.each(handlers)("%s returns 503 instead of using a populated local memory store", async (_name, call) => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response("Internal backend detail", { status: 503 }));
+    const fetchMock = vi.fn((_url, init?: RequestInit) => {
+      const args = JSON.parse(String(init?.body));
+      // Keep the independent moderation backend healthy while review storage
+      // fails, so each route still reaches the persistence failure under test.
+      return Promise.resolve(args[0] === "HGET" && args[1] === "jfp:{moderation:v1}:records"
+        ? Response.json({ result: null })
+        : new Response("Internal backend detail", { status: 503 }));
+    });
     vi.stubGlobal("fetch", fetchMock);
     await expectUnavailable(await call());
     expect(fetchMock).toHaveBeenCalled();
@@ -112,7 +119,7 @@ describe("review persistence failures at the HTTP boundary", () => {
     const fetchMock = vi.fn((_url, init?: RequestInit) => {
       const args = JSON.parse(String(init?.body));
       return Promise.resolve(args[0] === "HGET"
-        ? Response.json({ result: JSON.stringify(record) })
+        ? Response.json({ result: args[1] === "jfp:{moderation:v1}:records" ? null : JSON.stringify(record) })
         : Response.json({ error: "Redis mutation failed" }));
     });
     vi.stubGlobal("fetch", fetchMock);

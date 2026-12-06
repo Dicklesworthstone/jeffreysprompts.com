@@ -11,6 +11,7 @@ import {
 import { checkReviewWriteQuota, withReviewStore } from "@/lib/reviews/review-http";
 import { isRatingContentType } from "@/lib/ratings/rating-store";
 import { getOrCreateUserId, getUserIdFromRequest } from "@/lib/user-id";
+import { checkCommunityWriteAccess } from "@/lib/moderation/moderation-http";
 
 const MAX_ID_LENGTH = 200;
 
@@ -172,6 +173,8 @@ export const POST = withReviewStore(async function POST(request: NextRequest) {
   }
 
   const { userId, cookie } = getOrCreateUserId(request);
+  const moderationResponse = await checkCommunityWriteAccess(userId);
+  if (moderationResponse) return moderationResponse;
 
   const result = await submitReview({
     contentType,

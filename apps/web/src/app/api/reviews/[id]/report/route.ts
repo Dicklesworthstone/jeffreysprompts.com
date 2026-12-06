@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import { getReviewById, reportReview } from "@/lib/reviews/review-repository";
 import { reviewRateLimitResponse, withReviewStore } from "@/lib/reviews/review-http";
 import { getOrCreateUserId } from "@/lib/user-id";
+import { checkCommunityWriteAccess } from "@/lib/moderation/moderation-http";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const reviewReportRateLimiter = createRateLimiter({
@@ -73,6 +74,9 @@ export const POST = withReviewStore(async function POST(request: NextRequest, co
   if (review.userId === userId) {
     return NextResponse.json({ error: "You cannot report your own review." }, { status: 400 });
   }
+
+  const moderationResponse = await checkCommunityWriteAccess(userId);
+  if (moderationResponse) return moderationResponse;
 
   const success = await reportReview({
     reviewId,

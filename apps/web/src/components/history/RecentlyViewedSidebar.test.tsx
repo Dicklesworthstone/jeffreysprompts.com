@@ -207,9 +207,9 @@ describe("RecentlyViewedSidebar", () => {
       prompts: [prompt], bundles: [], workflows: [], meta: { promptCount: 1 },
     };
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = vi.fn()
+    vi.stubGlobal("fetch", vi.fn()
       .mockResolvedValueOnce(Response.json(payload))
-      .mockResolvedValueOnce(Response.json({ ...payload, prompts: [], meta: { promptCount: 0 } }));
+      .mockResolvedValueOnce(Response.json({ ...payload, prompts: [], meta: { promptCount: 0 } })));
     mockListHistory.mockResolvedValue([{ ...promptEntry, resourceId: prompt.id }]);
     try {
       render(<RegistryProvider><RecentlyViewedSidebar /></RegistryProvider>);

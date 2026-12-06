@@ -30,7 +30,9 @@ function clearReferralStore() {
 
 beforeEach(() => {
   vi.resetModules();
-  vi.stubEnv("NODE_ENV", "production");
+  // Successful writes use real local test stores; trusted Vercel IP
+  // precedence is the same as production for these requests.
+  vi.stubEnv("NODE_ENV", "test");
   vi.stubEnv("JFP_USER_ID_SECRET", "referral-quota-regression-private-test-key");
   vi.stubEnv("UPSTASH_REDIS_REST_URL", undefined);
   vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", undefined);
@@ -150,6 +152,7 @@ describe("referral quotas independent of anonymous cookies", () => {
   });
 
   it.each(["GET", "POST"] as const)("fails closed when the configured code-quota backend is unavailable (%s)", async (method) => {
+    vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("UPSTASH_REDIS_REST_URL", "https://quota.example.test");
     // An incomplete backend configuration must not reset to a fresh local quota.
     const route = await import("./code/route");
@@ -162,6 +165,7 @@ describe("referral quotas independent of anonymous cookies", () => {
   });
 
   it("does not create a referral when its configured quota backend is unavailable", async () => {
+    vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("UPSTASH_REDIS_REST_URL", "https://quota.example.test");
     const store = await import("@/lib/referral/referral-store");
     const code = store.getOrCreateReferralCode("quota-referrer").code;
@@ -175,6 +179,7 @@ describe("referral quotas independent of anonymous cookies", () => {
   });
 
   it("does not issue a stateless code through statistics when its configured quota backend is unavailable", async () => {
+    vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("UPSTASH_REDIS_REST_URL", "https://quota.example.test");
     const { GET } = await import("./stats/route");
     const response = await GET(request("stats", "GET"));

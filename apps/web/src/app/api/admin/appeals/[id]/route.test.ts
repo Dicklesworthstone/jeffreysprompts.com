@@ -19,8 +19,8 @@ function makeContext(id: string) {
 
 function clearStores() {
   const g = globalThis as unknown as Record<string, unknown>;
-  delete g["__jfp_appeal_store__"];
-  delete g["__jfp_action_store__"];
+  delete g["__jfp_moderation_appeal_store__"];
+  delete g["__jfp_moderation_action_store__"];
 }
 
 describe("/api/admin/appeals/[id]", () => {

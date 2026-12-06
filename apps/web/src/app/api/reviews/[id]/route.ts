@@ -9,6 +9,7 @@ import {
 } from "@/lib/reviews/review-repository";
 import { checkReviewWriteQuota, withReviewStore } from "@/lib/reviews/review-http";
 import { getUserIdFromRequest } from "@/lib/user-id";
+import { checkCommunityWriteAccess } from "@/lib/moderation/moderation-http";
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -138,6 +139,9 @@ export const PUT = withReviewStore(async function PUT(request: NextRequest, cont
   if (newRating !== undefined && newRating !== "up" && newRating !== "down") {
     return NextResponse.json({ error: "Invalid rating value. Must be 'up' or 'down'." }, { status: 400 });
   }
+
+  const moderationResponse = await checkCommunityWriteAccess(userId);
+  if (moderationResponse) return moderationResponse;
 
   // Patch only submitted fields. The repository checks ownership and existence
   // atomically, preserving concurrent votes, reports and disjoint edits.

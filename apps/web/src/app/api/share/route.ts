@@ -11,6 +11,7 @@ import {
 import { createShareLink, ShareLinkStoreUnavailableError, type ShareContentType } from "@/lib/share-links/share-link-store";
 import { withShareLinkStore } from "@/lib/share-links/share-link-http";
 import { getOrCreateUserId } from "@/lib/user-id";
+import { checkCommunityWriteAccess } from "@/lib/moderation/moderation-http";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const MAX_PASSWORD_LENGTH = 64;
@@ -217,6 +218,9 @@ export const POST = withShareLinkStore(async function POST(request: NextRequest)
   }
 
   const { userId, cookie } = getOrCreateUserId(request);
+  const moderationResponse = await checkCommunityWriteAccess(userId);
+  if (moderationResponse) return moderationResponse;
+
   const link = await createShareLink({
     userId,
     contentType: mappedType,

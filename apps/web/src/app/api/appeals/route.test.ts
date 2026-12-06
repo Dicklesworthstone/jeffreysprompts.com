@@ -1,9 +1,10 @@
 /**
  * Tests for /api/appeals (POST, GET)
  */
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { POST, GET } from "./route";
+import { createUserIdCookieValue, USER_ID_COOKIE_NAME } from "@/lib/user-id";
 
 vi.mock("@/lib/rate-limit", () => ({
   createRateLimiter: () => ({
@@ -14,14 +15,16 @@ vi.mock("@/lib/rate-limit", () => ({
 
 function clearStores() {
   const g = globalThis as unknown as Record<string, unknown>;
-  delete g["__jfp_appeal_store__"];
-  delete g["__jfp_action_store__"];
+  delete g["__jfp_moderation_appeal_store__"];
+  delete g["__jfp_moderation_action_store__"];
 }
 
 describe("/api/appeals", () => {
   beforeEach(() => {
+    vi.stubEnv("JFP_USER_ID_SECRET", "appeal-route-stable-test-signing-key");
     clearStores();
   });
+  afterEach(() => { vi.unstubAllEnvs(); });
 
   describe("POST", () => {
     it("returns 400 for invalid JSON", async () => {
@@ -92,17 +95,18 @@ describe("/api/appeals", () => {
     });
 
     it("returns 404 for non-existent moderation action", async () => {
-      const res = await POST(
-        new NextRequest("http://localhost/api/appeals", {
-          method: "POST",
-          body: JSON.stringify({
-            actionId: "nonexistent-action",
-            userEmail: "user@example.com",
-            explanation: "I believe this moderation action was taken in error. I have always followed the community guidelines and my content does not violate any rules.",
-          }),
-          headers: { "content-type": "application/json" },
-        })
-      );
+      const request = new NextRequest("http://localhost/api/appeals", {
+        method: "POST",
+        body: JSON.stringify({
+          actionId: "nonexistent-action",
+          userEmail: "user@example.com",
+          explanation: "I believe this moderation action was taken in error. I have always followed the community guidelines and my content does not violate any rules.",
+        }),
+        headers: { "content-type": "application/json" },
+      });
+      // Happy DOM strips Cookie from RequestInit; model the browser cookie jar.
+      request.cookies.set(USER_ID_COOKIE_NAME, createUserIdCookieValue("test-visitor"));
+      const res = await POST(request);
       expect(res.status).toBe(404);
     });
 

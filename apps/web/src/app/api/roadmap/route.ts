@@ -8,6 +8,7 @@ import {
   type FeatureStatus,
 } from "@/lib/roadmap/roadmap-store";
 import { getOrCreateUserId, UserIdConfigurationError, withUserId } from "@/lib/user-id";
+import { checkCommunityWriteAccess } from "@/lib/moderation/moderation-http";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 
 const roadmapRateLimiter = createRateLimiter({
@@ -196,6 +197,9 @@ export const POST = withRoadmapStorage(withUserId(async function POST(request: N
     }
 
     const { userId, cookie } = getOrCreateUserId(request);
+    const moderationResponse = await checkCommunityWriteAccess(userId);
+    if (moderationResponse) return moderationResponse;
+
     const feature = await roadmapRepository.submit({
       clientFingerprint: getRoadmapVoteFingerprint(request),
       title: title.trim(),

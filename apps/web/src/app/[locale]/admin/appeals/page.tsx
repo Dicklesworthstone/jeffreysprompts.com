@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Scale,
   Clock,
@@ -18,6 +18,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
 import { ClientDate } from "@/components/ClientDate";
 import { useToast } from "@/components/ui/toast";
 import type { AppealStatus } from "@/lib/moderation/appeal-store";
@@ -50,6 +51,7 @@ interface Appeal {
 
 interface AppealsResponse {
   appeals: Appeal[];
+  permissions: { canReverseAction: boolean };
   stats: {
     total: number;
     pending: number;
@@ -104,9 +106,9 @@ function formatDeadline(iso: string): string {
 function formatAuthError(code?: string): string {
   switch (code) {
     case "admin_token_not_configured":
-      return "Admin token not configured. Set JFP_ADMIN_TOKEN or enable JFP_ADMIN_DEV_BYPASS for local dev.";
+      return "Administrator access is not configured. Contact the site operator.";
     case "unauthorized":
-      return "Unauthorized. Provide a valid admin token in the request headers.";
+      return "Enter a valid administrator token above to load appeals.";
     case "forbidden":
       return "Access denied. Your admin role lacks permission.";
     default:
@@ -137,9 +139,65 @@ const statusConfig: Record<AppealStatus, { label: string; color: string; icon: t
   },
 };
 
+const TOKEN_STORAGE_KEY = "jfp_admin_token_v1";
+
 export default function AdminAppealsPage() {
+  const [adminToken, setAdminToken] = useState("");
+  const [tokenInput, setTokenInput] = useState("");
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    let stored = "";
+    try { stored = window.sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? ""; } catch {}
+    setAdminToken(stored);
+    setTokenInput(stored);
+    setReady(true);
+  }, []);
+
+  const applyToken = (value: string) => {
+    const next = value.trim();
+    try {
+      if (next) window.sessionStorage.setItem(TOKEN_STORAGE_KEY, next);
+      else window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch {}
+    setAdminToken(next);
+    setTokenInput(next);
+  };
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <CardContent className="p-4">
+          <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => { event.preventDefault(); applyToken(tokenInput); }}>
+            <div className="min-w-64 flex-1">
+              <Input label="Admin token" type="password" autoComplete="off" value={tokenInput}
+                onChange={(event) => setTokenInput(event.target.value)} />
+            </div>
+            <Button type="submit" disabled={!ready}>Apply token</Button>
+            <Button type="button" variant="outline" disabled={!ready} onClick={() => applyToken("")}>Clear token</Button>
+          </form>
+        </CardContent>
+      </Card>
+      {ready ? <AppealsQueue key={adminToken} adminToken={adminToken} /> : <p role="status">Loading administrator session…</p>}
+    </div>
+  );
+}
+
+// A token change remounts the queue, discarding private records and pending
+// responses from the previous administrator session.
+function AppealsQueue({ adminToken }: { adminToken: string }) {
   const { error: toastError, success: toastSuccess } = useToast();
   const [appeals, setAppeals] = useState<Appeal[]>([]);
+  const [canReverseAction, setCanReverseAction] = useState(false);
+  const mounted = useRef(true);
+  const loadController = useRef<AbortController | null>(null);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      loadController.current?.abort();
+    };
+  }, []);
   const [stats, setStats] = useState(EMPTY_STATS);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -154,8 +212,13 @@ export default function AdminAppealsPage() {
   const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [reviewResponse, setReviewResponse] = useState("");
   const [reverseAction, setReverseAction] = useState(false);
+  const [reviewDecision, setReviewDecision] = useState<"approved" | "denied">("approved");
 
   const loadAppeals = useCallback(async () => {
+    if (!mounted.current) return;
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
     setLoading(true);
     setLoadError(null);
 
@@ -165,27 +228,37 @@ export default function AdminAppealsPage() {
         sort: filters.sort,
       });
       const response = await fetch(`/api/admin/appeals?${params.toString()}`, {
+        headers: adminToken ? { "x-jfp-admin-token": adminToken } : {},
         cache: "no-store",
+        signal: controller.signal,
       });
       const payload = (await response.json().catch(() => null)) as AppealsResponse & { error?: string } | null;
+      if (controller.signal.aborted || !mounted.current) return;
 
       if (!response.ok) {
         setAppeals([]);
+        setCanReverseAction(false);
         setStats(EMPTY_STATS);
         setLoadError(formatAuthError(payload?.error));
         return;
       }
 
       setAppeals(payload?.appeals ?? []);
+      setCanReverseAction(payload?.permissions?.canReverseAction === true);
       setStats(payload?.stats ?? EMPTY_STATS);
     } catch {
+      if (controller.signal.aborted || !mounted.current) return;
       setAppeals([]);
+      setCanReverseAction(false);
       setStats(EMPTY_STATS);
       setLoadError("Unable to load appeals.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted && mounted.current) setLoading(false);
     }
-  }, [filters]);
+  }, [filters, adminToken]);
+
+  const latestLoad = useRef(loadAppeals);
+  useEffect(() => { latestLoad.current = loadAppeals; }, [loadAppeals]);
 
   useEffect(() => {
     loadAppeals();
@@ -197,7 +270,10 @@ export default function AdminAppealsPage() {
       try {
         const res = await fetch(`/api/admin/appeals/${appealId}`, {
           method: "PATCH",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(adminToken ? { "x-jfp-admin-token": adminToken } : {}),
+          },
           body: JSON.stringify({
             status,
             adminResponse: response,
@@ -205,6 +281,7 @@ export default function AdminAppealsPage() {
           }),
         });
         const payload = await res.json().catch(() => null);
+        if (!mounted.current) return;
 
         if (!res.ok) {
           toastError("Action failed", payload?.error ?? "Unable to update appeal.");
@@ -215,24 +292,26 @@ export default function AdminAppealsPage() {
           "Appeal updated",
           status === "under_review"
             ? "Appeal marked as under review"
-            : `Appeal ${status}${shouldReverseAction ? " (action reversed)" : ""}`
+            : `Appeal ${status}${payload?.actionReversed ? " (action reversed)" : ""}`
         );
         setReviewingId(null);
         setReviewResponse("");
         setReverseAction(false);
-        await loadAppeals();
+        await latestLoad.current();
       } catch {
-        toastError("Action failed", "Unable to update appeal.");
+        if (mounted.current) toastError("Action failed", "Unable to update appeal.");
       } finally {
-        setActioningId(null);
+        if (mounted.current) setActioningId(null);
       }
     },
-    [loadAppeals, toastError, toastSuccess]
+    [adminToken, toastError, toastSuccess]
   );
 
   const openReview = (appealId: string, action: "approved" | "denied") => {
+    if (action === "approved" && !canReverseAction) return;
     setReviewingId(appealId);
     setReviewResponse("");
+    setReviewDecision(action);
     setReverseAction(action === "approved");
   };
 
@@ -369,10 +448,12 @@ export default function AdminAppealsPage() {
             onToggleExpand={() => setExpandedId(expandedId === appeal.id ? null : appeal.id)}
             onMarkUnderReview={() => handleStatusUpdate(appeal.id, "under_review")}
             onOpenReview={openReview}
-            busy={loading || actioningId === appeal.id}
+            busy={loading || Boolean(actioningId)}
+            canReverseAction={canReverseAction}
             isReviewing={reviewingId === appeal.id}
             reviewResponse={reviewResponse}
             setReviewResponse={setReviewResponse}
+            reviewDecision={reviewDecision}
             reverseAction={reverseAction}
             setReverseAction={setReverseAction}
             onSubmitReview={(status) => handleStatusUpdate(appeal.id, status, reviewResponse, status === "approved" && reverseAction)}
@@ -446,9 +527,11 @@ function AppealCard({
   onMarkUnderReview,
   onOpenReview,
   busy,
+  canReverseAction,
   isReviewing,
   reviewResponse,
   setReviewResponse,
+  reviewDecision,
   reverseAction,
   setReverseAction,
   onSubmitReview,
@@ -460,9 +543,11 @@ function AppealCard({
   onMarkUnderReview: () => void;
   onOpenReview: (appealId: string, action: "approved" | "denied") => void;
   busy: boolean;
+  canReverseAction: boolean;
   isReviewing: boolean;
   reviewResponse: string;
   setReviewResponse: (value: string) => void;
+  reviewDecision: "approved" | "denied";
   reverseAction: boolean;
   setReverseAction: (value: boolean) => void;
   onSubmitReview: (status: "approved" | "denied") => void;
@@ -564,6 +649,9 @@ function AppealCard({
                   Mark Reviewing
                 </Button>
               )}
+              {isPendingOrReview && !canReverseAction && (
+                <p className="max-w-xs text-xs text-muted-foreground">An administrator must approve a reversal of visitor restrictions.</p>
+              )}
               {isPendingOrReview && !isReviewing && (
                 <>
                   <Button
@@ -571,7 +659,7 @@ function AppealCard({
                     size="sm"
                     className="text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10"
                     onClick={() => onOpenReview(appeal.id, "approved")}
-                    disabled={busy}
+                    disabled={busy || !canReverseAction}
                   >
                     <CheckCircle className="mr-2 h-4 w-4" />
                     Approve
@@ -647,15 +735,17 @@ function AppealCard({
                   onChange={(e) => setReviewResponse(e.target.value)}
                   placeholder="Explain your decision to the user..."
                   rows={4}
+                  maxLength={2000}
                 />
               </div>
 
-              {reverseAction && (
+              {reviewDecision === "approved" && (
                 <div className="flex items-center gap-2">
                   <input
                     type="checkbox"
                     id={`reverse-${appeal.id}`}
                     checked={reverseAction}
+                    disabled={busy || !canReverseAction}
                     onChange={(e) => setReverseAction(e.target.checked)}
                     className="h-4 w-4 rounded border-neutral-300"
                   />
@@ -676,18 +766,18 @@ function AppealCard({
                 </Button>
                 <Button
                   size="sm"
-                  className={reverseAction ? "bg-emerald-600 hover:bg-emerald-700" : "bg-red-600 hover:bg-red-700"}
-                  onClick={() => onSubmitReview(reverseAction ? "approved" : "denied")}
-                  disabled={busy || !reviewResponse.trim()}
+                  className={reviewDecision === "approved" ? "bg-emerald-600 hover:bg-emerald-700" : "bg-red-600 hover:bg-red-700"}
+                  onClick={() => onSubmitReview(reviewDecision)}
+                  disabled={busy || !reviewResponse.trim() || (reviewDecision === "approved" && reverseAction && !canReverseAction)}
                 >
                   {busy ? (
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  ) : reverseAction ? (
+                  ) : reviewDecision === "approved" ? (
                     <CheckCircle className="mr-2 h-4 w-4" />
                   ) : (
                     <XCircle className="mr-2 h-4 w-4" />
                   )}
-                  {reverseAction ? "Approve Appeal" : "Deny Appeal"}
+                  {reviewDecision === "approved" ? "Approve Appeal" : "Deny Appeal"}
                 </Button>
               </div>
             </div>

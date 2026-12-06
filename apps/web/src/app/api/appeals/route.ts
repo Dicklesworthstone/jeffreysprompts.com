@@ -6,7 +6,11 @@ import {
   canAppealAction,
   getAppeal,
 } from "@/lib/moderation/appeal-store";
-import { getModerationAction } from "@/lib/moderation/action-store";
+import {
+  getModerationAction,
+  ModerationInputError,
+  ModerationStoreUnavailableError,
+} from "@/lib/moderation/action-repository";
 import { checkContentForSpam } from "@/lib/moderation/spam-check";
 import { getUserIdFromRequest, withUserId } from "@/lib/user-id";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
@@ -30,6 +34,16 @@ function safeTokenEqual(a: string, b: string): boolean {
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_EXPLANATION_LENGTH = 2000;
+function appealJson(body: unknown, init?: ResponseInit) {
+  const response = NextResponse.json(body, init);
+  response.headers.set("Cache-Control", "private, no-store, max-age=0");
+  return response;
+}
+function unavailable() {
+  return appealJson({ error: "Moderation is temporarily unavailable. Please try again later." }, {
+    status: 503, headers: { "Retry-After": "5" },
+  });
+}
 const MIN_EXPLANATION_LENGTH = 50;
 
 /**
@@ -38,7 +52,7 @@ const MIN_EXPLANATION_LENGTH = 50;
  *
  * Body:
  * - actionId: string - The moderation action being appealed
- * - userId: string - The user's ID
+ * - userId: string (optional legacy field, must match the signed visitor cookie)
  * - userEmail: string - The user's email
  * - userName: string (optional) - The user's display name
  * - explanation: string - Why the user is appealing (50-2000 chars)
@@ -47,7 +61,7 @@ export const POST = withUserId(async function POST(request: NextRequest) {
   const clientIp = getTrustedClientIp(request);
   const rateLimit = await appealRateLimiter.check(clientIp);
   if (!rateLimit.allowed) {
-    return NextResponse.json(
+    return appealJson(
       { error: "Too many requests", message: "You have exceeded the maximum number of appeals." },
       { status: 429, headers: { "Retry-After": String(rateLimit.retryAfterSeconds) } }
     );
@@ -65,7 +79,11 @@ export const POST = withUserId(async function POST(request: NextRequest) {
   try {
     payload = await request.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+    return appealJson({ error: "Invalid JSON body." }, { status: 400 });
+  }
+
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return appealJson({ error: "Invalid JSON body." }, { status: 400 });
   }
 
   const actionId = typeof payload.actionId === "string" ? payload.actionId.trim() : "";
@@ -77,54 +95,69 @@ export const POST = withUserId(async function POST(request: NextRequest) {
 
   // Honeypot check
   if (honeypot) {
-    return NextResponse.json({ error: "Spam detected." }, { status: 400 });
+    return appealJson({ error: "Spam detected." }, { status: 400 });
   }
 
   // Validate required fields
   if (!actionId || !userEmail || !explanation) {
-    return NextResponse.json({ error: "Missing required fields." }, { status: 400 });
+    return appealJson({ error: "Missing required fields." }, { status: 400 });
   }
 
-  if (!EMAIL_REGEX.test(userEmail)) {
-    return NextResponse.json({ error: "Enter a valid email address." }, { status: 400 });
+  if (userEmail.length > 254 || !EMAIL_REGEX.test(userEmail)) {
+    return appealJson({ error: "Enter a valid email address." }, { status: 400 });
+  }
+
+  if (userName.length > 120) {
+    return appealJson({ error: "Name must be 120 characters or fewer." }, { status: 400 });
   }
 
   if (explanation.length < MIN_EXPLANATION_LENGTH) {
-    return NextResponse.json(
+    return appealJson(
       { error: `Explanation must be at least ${MIN_EXPLANATION_LENGTH} characters.` },
       { status: 400 }
     );
   }
 
   if (explanation.length > MAX_EXPLANATION_LENGTH) {
-    return NextResponse.json(
+    return appealJson(
       { error: `Explanation must be ${MAX_EXPLANATION_LENGTH} characters or fewer.` },
       { status: 400 }
     );
   }
 
-  // Verify the action exists
-  const action = getModerationAction(actionId);
-  if (!action) {
-    return NextResponse.json({ error: "Moderation action not found." }, { status: 404 });
-  }
-
-  // Authorize with signed user cookie to avoid trusting client-submitted userId.
+  // Authenticate before loading action details; submitted IDs are not proof
+  // that the visitor owns a moderation action.
   const requesterUserId = getUserIdFromRequest(request);
   if (!requesterUserId) {
-    return NextResponse.json({ error: "Authentication required to submit an appeal." }, { status: 401 });
+    return appealJson({ error: "Authentication required to submit an appeal." }, { status: 401 });
+  }
+
+  let action;
+  try {
+    action = await getModerationAction(actionId);
+  } catch (error) {
+    if (error instanceof ModerationInputError) return appealJson({ error: "Moderation action not found." }, { status: 404 });
+    if (error instanceof ModerationStoreUnavailableError) return unavailable();
+    throw error;
+  }
+  if (!action) {
+    return appealJson({ error: "Moderation action not found." }, { status: 404 });
   }
   if (requesterUserId !== action.userId) {
-    return NextResponse.json({ error: "You cannot appeal this action." }, { status: 403 });
+    return appealJson({ error: "You cannot appeal this action." }, { status: 403 });
   }
   if (userId && userId !== requesterUserId) {
-    return NextResponse.json({ error: "User identity mismatch." }, { status: 403 });
+    return appealJson({ error: "User identity mismatch." }, { status: 403 });
+  }
+
+  if (action.reversedAt) {
+    return appealJson({ error: "This moderation action has already been reversed." }, { status: 400 });
   }
 
   // Check if appeal is allowed
   const appealCheck = canAppealAction(actionId, action.createdAt);
   if (!appealCheck.canAppeal) {
-    return NextResponse.json(
+    return appealJson(
       { error: appealCheck.reason ?? "Cannot appeal this action." },
       { status: 400 }
     );
@@ -133,7 +166,7 @@ export const POST = withUserId(async function POST(request: NextRequest) {
   // Check for spam
   const spamCheck = checkContentForSpam(explanation);
   if (spamCheck.isSpam) {
-    return NextResponse.json(
+    return appealJson(
       {
         error: "Your explanation was flagged as potential spam. Please revise and try again.",
         reasons: spamCheck.reasons,
@@ -145,6 +178,7 @@ export const POST = withUserId(async function POST(request: NextRequest) {
   // Create the appeal
   const result = createAppeal({
     actionId,
+    actionCreatedAt: action.createdAt,
     userId: requesterUserId,
     userEmail,
     userName: userName || null,
@@ -152,10 +186,10 @@ export const POST = withUserId(async function POST(request: NextRequest) {
   });
 
   if ("error" in result) {
-    return NextResponse.json({ error: result.error }, { status: 400 });
+    return appealJson({ error: result.error }, { status: 400 });
   }
 
-  return NextResponse.json({
+  return appealJson({
     success: true,
     appeal: {
       id: result.id,
@@ -183,7 +217,7 @@ export async function GET(request: NextRequest) {
   const appealToken = searchParams.get("appealToken")?.trim() ?? "";
 
   if (!appealId || !appealToken) {
-    return NextResponse.json(
+    return appealJson(
       { error: "appealId and appealToken are required." },
       { status: 400, headers: { "Cache-Control": "no-store, max-age=0" } }
     );
@@ -191,15 +225,22 @@ export async function GET(request: NextRequest) {
 
   const appeal = getAppeal(appealId);
   if (!appeal || !safeTokenEqual(appeal.accessToken, appealToken)) {
-    return NextResponse.json(
+    return appealJson(
       { error: "Appeal not found." },
       { status: 404, headers: { "Cache-Control": "no-store, max-age=0" } }
     );
   }
 
-  const action = getModerationAction(appeal.actionId);
+  let action;
+  try {
+    action = await getModerationAction(appeal.actionId);
+  } catch (error) {
+    if (error instanceof ModerationStoreUnavailableError || error instanceof ModerationInputError) return unavailable();
+    throw error;
+  }
+  if (action && action.userId !== appeal.userId) return unavailable();
 
-  return NextResponse.json(
+  return appealJson(
     {
       appeal: {
         id: appeal.id,

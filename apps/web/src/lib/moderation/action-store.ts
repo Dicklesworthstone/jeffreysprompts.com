@@ -102,7 +102,7 @@ function touchAction(store: ModerationActionStore, actionId: string) {
   store.order = [actionId, ...store.order.filter((id) => id !== actionId)];
 }
 
-export function createModerationAction(input: {
+export interface CreateModerationActionInput {
   userId: string;
   actionType: ActionType;
   reason: ModerationReason;
@@ -112,8 +112,10 @@ export function createModerationAction(input: {
   details?: string | null;
   internalNotes?: string | null;
   durationDays?: number | null;
-}): ModerationAction {
-  const store = getStore();
+}
+
+/** Build a record independently of its persistence backend. */
+export function buildModerationAction(input: CreateModerationActionInput): ModerationAction {
   const now = new Date();
   const nowIso = now.toISOString();
 
@@ -142,6 +144,13 @@ export function createModerationAction(input: {
     reversalReason: null,
   };
 
+  return action;
+}
+
+/** Development memory adapter. Server handlers use action-repository.ts. */
+export function createModerationAction(input: CreateModerationActionInput): ModerationAction {
+  const store = getStore();
+  const action = buildModerationAction(input);
   store.actions.set(action.id, action);
 
   const userActions = store.actionsByUser.get(input.userId) ?? [];
@@ -211,17 +220,22 @@ export function getUserModerationHistory(userId: string): ModerationAction[] {
 
 export function getActiveActionsForUser(userId: string): ModerationAction[] {
   const store = getStore();
-  const now = Date.now();
   const actionIds = store.actionsByUser.get(userId) ?? [];
 
-  return actionIds
+  return activeModerationActions(actionIds
     .map((id) => store.actions.get(id))
-    .filter((action): action is ModerationAction => Boolean(action))
+    .filter((action): action is ModerationAction => Boolean(action)));
+}
+
+/** Shared expiry and precedence rules for durable and development storage. */
+export function activeModerationActions(actions: ModerationAction[], now = Date.now()): ModerationAction[] {
+  return actions
     .filter((action) => {
       if (action.reversedAt) return false;
+      if (Date.parse(action.startsAt) > now) return false;
       if (action.endsAt) {
         const endsAt = new Date(action.endsAt).getTime();
-        if (!Number.isNaN(endsAt) && endsAt < now) return false;
+        if (!Number.isNaN(endsAt) && endsAt <= now) return false;
       }
       return true;
     })
@@ -229,7 +243,11 @@ export function getActiveActionsForUser(userId: string): ModerationAction[] {
 }
 
 export function checkUserStatus(userId: string): UserStatus {
-  const activeActions = getActiveActionsForUser(userId);
+  return moderationStatusForActions(getActiveActionsForUser(userId));
+}
+
+export function moderationStatusForActions(actions: ModerationAction[], now = Date.now()): UserStatus {
+  const activeActions = activeModerationActions(actions, now);
 
   if (activeActions.length === 0) {
     return { status: "active" };
@@ -280,7 +298,7 @@ export function reverseModerationAction(input: {
   // Already reversed — return as-is to prevent overwriting original reversal metadata
   if (action.reversedAt) return action;
 
-  action.reversedAt = new Date().toISOString();
+  action.reversedAt = new Date(Math.max(Date.now(), Date.parse(action.createdAt))).toISOString();
   action.reversedBy = input.reversedBy;
   action.reversalReason = input.reason ?? null;
 

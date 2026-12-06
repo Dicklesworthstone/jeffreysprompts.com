@@ -27,6 +27,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useReviewVote } from "@/hooks/use-reviews";
+import { communityMutationError, ModerationRestrictionError } from "@/lib/moderation/moderation-client";
+import { RestrictionDetailsLink } from "@/components/moderation/RestrictionDetailsLink";
 import type { Review } from "@/lib/reviews/review-store";
 
 interface ReviewCardProps {
@@ -70,8 +72,9 @@ export function ReviewCard({
 }: ReviewCardProps) {
   const [showResponse, setShowResponse] = useState(true);
   const [reportSubmitted, setReportSubmitted] = useState(false);
-  const [reportFailed, setReportFailed] = useState(false);
-  const { userVote, review: liveReview, vote, loading: voteLoading } = useReviewVote({
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [reportRestricted, setReportRestricted] = useState(false);
+  const { userVote, review: liveReview, vote, loading: voteLoading, error: voteError, moderationRestricted: voteRestricted } = useReviewVote({
     reviewId: review.id,
   });
   const displayedReview = liveReview ?? review;
@@ -85,7 +88,8 @@ export function ReviewCard({
   );
 
   const handleReport = useCallback(async () => {
-    setReportFailed(false);
+    setReportError(null);
+    setReportRestricted(false);
     try {
       const res = await fetch(`/api/reviews/${review.id}/report`, {
         method: "POST",
@@ -93,13 +97,14 @@ export function ReviewCard({
         body: JSON.stringify({ reason: "Inappropriate content" }),
       });
 
-      if (res.ok) {
-        setReportSubmitted(true);
-      } else {
-        setReportFailed(true);
+      if (!res.ok) {
+        const data: unknown = await res.json().catch(() => null);
+        throw communityMutationError(res.status, data, "Failed to submit report. Please try again later.");
       }
-    } catch {
-      setReportFailed(true);
+      setReportSubmitted(true);
+    } catch (error) {
+      setReportError(error instanceof ModerationRestrictionError ? error.message : "Failed to submit report. Please try again later.");
+      setReportRestricted(error instanceof ModerationRestrictionError);
     }
   }, [review.id]);
 
@@ -261,6 +266,13 @@ export function ReviewCard({
         </div>
       )}
 
+      {!isOwn && voteError && (
+        <div role="alert" className="mb-4 space-y-2 text-sm text-rose-600 dark:text-rose-400">
+          <p>{voteError}</p>
+          {voteRestricted && <RestrictionDetailsLink />}
+        </div>
+      )}
+
       {/* Author Response */}
       <AnimatePresence>
         {hasResponse && (
@@ -311,14 +323,15 @@ export function ReviewCard({
               Thank you for your report. We&apos;ll review it shortly.
             </motion.div>
           )}
-          {reportFailed && (
+          {reportError && (
             <motion.div
               initial={{ opacity: 0, height: 0 }}
               animate={{ opacity: 1, height: "auto" }}
               className="text-sm text-rose-600 dark:text-rose-400 mt-2"
               role="alert"
             >
-              Failed to submit report. Please try again later.
+              <p>{reportError}</p>
+              {reportRestricted && <RestrictionDetailsLink />}
             </motion.div>
           )}
         </AnimatePresence>

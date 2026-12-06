@@ -1,17 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
-import { checkAdminPermission } from "@/lib/admin/permissions";
+import { checkAdminPermission, PERMISSIONS } from "@/lib/admin/permissions";
 import {
   listAppeals,
   getAppealStats,
   type AppealStatus,
 } from "@/lib/moderation/appeal-store";
 import {
-  getModerationAction,
   getModerationReasonLabel,
   getActionTypeLabel,
 } from "@/lib/moderation/action-store";
+import { getModerationAction, ModerationStoreUnavailableError, ModerationInputError } from "@/lib/moderation/action-repository";
 
-const ADMIN_HEADERS = { "Cache-Control": "no-store" };
+const ADMIN_HEADERS = { "Cache-Control": "private, no-store, max-age=0" };
 
 function adminJson(body: unknown, init?: ResponseInit) {
   const response = NextResponse.json(body, init);
@@ -75,8 +75,11 @@ export async function GET(request: NextRequest) {
   const now = Date.now();
 
   // Enrich appeals with action details
-  const payload = paginatedAppeals.map((appeal) => {
-    const action = getModerationAction(appeal.actionId);
+  let payload;
+  try {
+    payload = await Promise.all(paginatedAppeals.map(async (appeal) => {
+    const action = await getModerationAction(appeal.actionId);
+    if (action && action.userId !== appeal.userId) throw new ModerationStoreUnavailableError();
     const deadline = new Date(appeal.deadlineAt).getTime();
     const isOverdue = (appeal.status === "pending" || appeal.status === "under_review") && now > deadline;
 
@@ -107,12 +110,21 @@ export async function GET(request: NextRequest) {
           }
         : null,
     };
-  });
+    }));
+  } catch (error) {
+    if (error instanceof ModerationStoreUnavailableError || error instanceof ModerationInputError) {
+      return adminJson({ error: "Moderation is temporarily unavailable. Please try again later." }, {
+        status: 503, headers: { "Retry-After": "5" },
+      });
+    }
+    throw error;
+  }
 
   const stats = getAppealStats();
 
   return adminJson({
     appeals: payload,
+    permissions: { canReverseAction: PERMISSIONS["users.suspend"].includes(auth.role) },
     pagination: {
       page,
       limit,

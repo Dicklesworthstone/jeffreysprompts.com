@@ -4,6 +4,8 @@ import { useState } from "react";
 import { ChevronUp, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
+import { communityMutationError, ModerationRestrictionError } from "@/lib/moderation/moderation-client";
+import { RestrictionDetailsLink } from "@/components/moderation/RestrictionDetailsLink";
 
 interface FeatureVotePanelProps {
   featureId: string;
@@ -20,11 +22,13 @@ export function FeatureVotePanel({
   const [voteCount, setVoteCount] = useState(initialVoteCount);
   const [hasVoted, setHasVoted] = useState(initialHasVoted);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [moderationRestricted, setModerationRestricted] = useState(false);
 
   const handleVoteToggle = async () => {
     if (isSubmitting) return;
 
     setIsSubmitting(true);
+    setModerationRestricted(false);
     try {
       const response = await fetch(`/api/roadmap/${encodeURIComponent(featureId)}/vote`, {
         method: hasVoted ? "DELETE" : "POST",
@@ -35,9 +39,9 @@ export function FeatureVotePanel({
       };
 
       if (!response.ok || typeof payload.voteCount !== "number") {
-        throw new Error(
-          payload.message ??
-            (hasVoted ? "Failed to remove vote" : "Failed to register vote")
+        throw communityMutationError(
+          response.status, payload,
+          hasVoted ? "Failed to remove vote" : "Failed to register vote"
         );
       }
 
@@ -47,6 +51,7 @@ export function FeatureVotePanel({
       const message =
         error instanceof Error ? error.message : "Please try again in a moment.";
       toastError("Vote failed", message);
+      setModerationRestricted(error instanceof ModerationRestrictionError);
     } finally {
       setIsSubmitting(false);
     }
@@ -72,6 +77,11 @@ export function FeatureVotePanel({
       </Button>
       <span className="text-2xl font-bold">{voteCount}</span>
       <span className="text-xs text-muted-foreground">votes</span>
+      {moderationRestricted && (
+        <p role="status" className="mt-2 max-w-40 text-sm text-destructive">
+          <RestrictionDetailsLink />
+        </p>
+      )}
     </div>
   );
 }

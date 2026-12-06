@@ -57,6 +57,7 @@ interface AppealStore {
   appealsByAction: Map<string, string>;
   appealsByUser: Map<string, string[]>;
   order: string[];
+  reviewsInFlight?: Set<string>;
 }
 
 const STORE_KEY = "__jfp_moderation_appeal_store__";
@@ -195,6 +196,18 @@ export function createAppeal(input: {
 export function getAppeal(appealId: string): ModerationAppeal | null {
   const store = getStore();
   return store.appeals.get(appealId) ?? null;
+}
+
+/**
+ * Serialize a review while the route awaits durable action storage. Appeals
+ * currently live in this same process; every HTTP review uses this guard.
+ */
+export function beginAppealReview(appealId: string): (() => void) | null {
+  const store = getStore();
+  const reviews = store.reviewsInFlight ??= new Set<string>();
+  if (reviews.has(appealId)) return null;
+  reviews.add(appealId);
+  return () => { reviews.delete(appealId); };
 }
 
 export function getAppealByActionId(actionId: string): ModerationAppeal | null {

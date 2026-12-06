@@ -105,11 +105,11 @@ describe("written review moderation authorization and queue", () => {
     });
     const response = await GET(req);
     expect(response.status).toBe(200);
-    expect((await response.json()).permissions).toEqual({ canRestore, canRemove });
+    expect((await response.json()).permissions).toEqual({ canRestore, canRemove, canViewUser: true });
     expect(response.cookies.get("jfp_uid")).toBeUndefined();
   });
 
-  it("paginates reported reviews across content types and redacts ownership/reporting fields", async () => {
+  it("paginates reported reviews with the real author identity while redacting reporter identities", async () => {
     seed("prompt-owner");
     vi.setSystemTime(new Date("2026-03-02T00:00:00.000Z"));
     const bundle = seed("bundle-owner", "starter", "bundle");
@@ -125,7 +125,7 @@ describe("written review moderation authorization and queue", () => {
       id: bundle.id, contentType: "bundle", contentId: "starter", content: bundle.content,
       report: { reason: "Please review this text.", createdAt: bundle.reportInfo!.createdAt },
     });
-    expect(payload.reviews[0]).not.toHaveProperty("userId");
+    expect(payload.reviews[0].userId).toBe("bundle-owner");
     expect(payload.reviews[0]).not.toHaveProperty("reportInfo");
     expect(payload.reviews[0].report).not.toHaveProperty("reporterId");
     expect(JSON.stringify(payload)).not.toContain("private-reporter");

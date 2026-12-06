@@ -162,9 +162,9 @@ function clearState() {
 let mutationQueue: Promise<unknown> = Promise.resolve();
 
 function serializeMutation<T>(operation: () => Promise<T>): Promise<T> {
-  const next = mutationQueue.then(() => {
+  const next = mutationQueue.then(async (): Promise<T> => {
     const locks = window.navigator.locks;
-    return locks ? locks.request("jfp-history-mirror", operation) : operation();
+    return await (locks ? locks.request("jfp-history-mirror", operation) : operation());
   });
   mutationQueue = next.catch(() => {});
   return next;

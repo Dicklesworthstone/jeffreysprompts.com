@@ -6,18 +6,19 @@ import { GET as getReports, PUT as reviewReport } from "@/app/api/admin/reports/
 import { POST as reviewReports } from "@/app/api/admin/moderation/bulk-action/route";
 import { createReportRepository } from "@/lib/reporting/report-repository";
 
-const { toastError, toastSuccess } = vi.hoisted(() => ({
-  toastError: vi.fn(), toastSuccess: vi.fn(),
+const { toastError, toastSuccess, localeState } = vi.hoisted(() => ({
+  toastError: vi.fn(), toastSuccess: vi.fn(), localeState: { value: "en" },
 }));
 vi.mock("@/components/ui/toast", () => ({
   useToast: () => ({ error: toastError, success: toastSuccess }),
 }));
-vi.mock("next-intl", () => ({ useLocale: () => "en" }));
+vi.mock("next-intl", () => ({ useLocale: () => localeState.value }));
 
 const token = "test-moderation-token";
 const storageKey = "jfp_admin_token_v1";
 const review = {
   id: "review:prompt:idea-wizard:author",
+  userId: "a48dc26d-bc55-408b-b6f9-bbd38a2e969b",
   contentType: "prompt", contentId: "idea-wizard", displayName: "Reviewer",
   rating: "up", content: "A useful review under moderation.",
   createdAt: "2026-01-01T10:00:00.000Z", updatedAt: "2026-01-02T10:00:00.000Z",
@@ -31,7 +32,7 @@ const contentReport = {
 };
 let reviews: typeof review[];
 let genericReports: typeof contentReport[];
-let permissions: { canRestore: boolean; canRemove: boolean };
+let permissions: { canRestore: boolean; canRemove: boolean; canViewUser: boolean };
 let fetchMock: ReturnType<typeof vi.fn>;
 
 function queue(page = 1, total = reviews.length, totalPages = Math.ceil(total / 20)) {
@@ -67,10 +68,11 @@ async function defaultFetch(input: RequestInfo | URL, init?: RequestInit): Promi
 }
 
 beforeEach(() => {
+  localeState.value = "en";
   window.sessionStorage.clear();
   reviews = [{ ...review, report: { ...review.report } }];
   genericReports = [];
-  permissions = { canRestore: true, canRemove: true };
+  permissions = { canRestore: true, canRemove: true, canViewUser: true };
   toastError.mockClear();
   toastSuccess.mockClear();
   fetchMock = vi.fn(defaultFetch);
@@ -92,6 +94,8 @@ describe("moderation operator flows", () => {
     await screen.findByText(contentReport.contentTitle);
     expect(fetchMock.mock.calls.every(([, init]) => authorization(init) === token)).toBe(true);
     expect(screen.getByRole("link", { name: review.contentId })).toHaveAttribute("href", "/prompts/idea-wizard");
+    expect(screen.getByRole("link", { name: "Review restrictions for visitor " + review.userId }))
+      .toHaveAttribute("href", "/admin/users/" + encodeURIComponent(review.userId) + "/moderate");
 
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) =>
@@ -105,6 +109,25 @@ describe("moderation operator flows", () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) =>
       pathOf(url) === "/api/admin/moderation/bulk-action" && authorization(init) === token
     )).toBe(true));
+  });
+
+  it("links a known review author to localized visitor moderation with a safely encoded ID", async () => {
+    localeState.value = "es";
+    window.sessionStorage.setItem(storageKey, token);
+    reviews[0].userId = "visitor/with?special-characters";
+    render(<AdminModerationPage />);
+    await screen.findByText(review.content);
+    expect(screen.getByRole("link", { name: "Review restrictions for visitor " + reviews[0].userId }))
+      .toHaveAttribute("href", "/es/admin/users/" + encodeURIComponent(reviews[0].userId) + "/moderate");
+  });
+
+  it("hides the visitor identity link when the server does not grant user-view access", async () => {
+    window.sessionStorage.setItem(storageKey, token);
+    permissions.canViewUser = false;
+    render(<AdminModerationPage />);
+    await screen.findByText(review.content);
+    expect(screen.queryByRole("link", { name: /Review restrictions for visitor/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(review.userId)).not.toBeInTheDocument();
   });
 
   it("applies a token explicitly instead of sending partial tokens while typing", async () => {
@@ -142,7 +165,7 @@ describe("moderation operator flows", () => {
 
   it("requires confirmation for permanent removal and respects read-only roles", async () => {
     window.sessionStorage.setItem(storageKey, token);
-    permissions = { canRestore: false, canRemove: false };
+    permissions = { canRestore: false, canRemove: false, canViewUser: true };
     const view = render(<AdminModerationPage />);
     await screen.findByText(review.content);
     expect(screen.getByRole("button", { name: "Restore review" })).toBeDisabled();
@@ -150,7 +173,7 @@ describe("moderation operator flows", () => {
     expect(patchCalls()).toHaveLength(0);
     view.unmount();
 
-    permissions = { canRestore: true, canRemove: true };
+    permissions = { canRestore: true, canRemove: true, canViewUser: true };
     render(<AdminModerationPage />);
     await screen.findByText(review.content);
     fireEvent.click(screen.getByRole("button", { name: "Remove review" }));

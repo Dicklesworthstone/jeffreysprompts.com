@@ -4,6 +4,7 @@ import {
   REFERRAL_CONSTANTS,
 } from "@/lib/referral/referral-store";
 import { createSignedToken, getOrCreateUserId, parseSignedToken } from "@/lib/user-id";
+import { checkCommunityWriteAccess } from "@/lib/moderation/moderation-http";
 import { referralRepository } from "@/lib/referral/referral-repository";
 import { withReferralStore } from "@/lib/referral/referral-rate-limit";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
@@ -210,6 +211,9 @@ export const POST = withReferralStore(async function POST(request: NextRequest) 
       { status: 400 }
     );
   }
+
+  const moderationResponse = await checkCommunityWriteAccess(refereeId);
+  if (moderationResponse) return moderationResponse;
 
   const result = await referralRepository.apply({ code, refereeId });
 

@@ -31,7 +31,9 @@ function clearReviews() {
 beforeEach(() => {
   // Exercise real limiters and stores, isolated from other tests' request counts.
   vi.resetModules();
-  vi.stubEnv("NODE_ENV", "production");
+  // Local stores are explicit test-mode fixtures. The trusted Vercel header
+  // still takes precedence over every spoofed forwarding header below.
+  vi.stubEnv("NODE_ENV", "test");
   vi.stubEnv("JFP_USER_ID_SECRET", "review-quota-private-test-signing-secret");
   vi.stubEnv("JFP_ANON_ID_SECRET", undefined);
   vi.stubEnv("UPSTASH_REDIS_REST_URL", undefined);
@@ -157,6 +159,7 @@ describe("review mutation quotas", () => {
   it.each(["create", "edit", "delete", "vote", "report"] as const)(
     "returns 503 without issuing an identity or reaching review storage when the %s quota backend is unavailable",
     async (operation) => {
+      vi.stubEnv("NODE_ENV", "production");
       vi.stubEnv("UPSTASH_REDIS_REST_URL", "https://review-quota.test");
       vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", "review-quota-test-token");
       vi.stubEnv("JFP_USER_ID_SECRET", undefined);

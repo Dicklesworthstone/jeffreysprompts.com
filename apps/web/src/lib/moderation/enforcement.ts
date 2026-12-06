@@ -40,7 +40,11 @@ export interface SuspensionInfo {
  * Check if a user is allowed to access the system
  */
 export function enforceUserAccess(userId: string): EnforcementResult {
-  const status = checkUserStatus(userId);
+  return enforcementForStatus(checkUserStatus(userId));
+}
+
+/** Build the same access decision for the memory and durable repositories. */
+export function enforcementForStatus(status: UserStatus): EnforcementResult {
 
   if (status.status === "active") {
     return {

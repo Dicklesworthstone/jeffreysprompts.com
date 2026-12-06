@@ -2,17 +2,19 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
+import { localizeHref } from "@/i18n/config";
 import { Loader2, Send, FileText, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
 import { toast } from "@/components/ui/toast";
 import { APPEAL_SUBMISSION_WINDOW_DAYS } from "@/lib/moderation/appeal-store";
 
 interface AppealFormProps {
+  locale?: string;
   actionId: string;
-  userId: string;
-  userEmail: string;
+  userEmail?: string;
   userName?: string | null;
   actionType: string;
   reason: string;
@@ -24,9 +26,9 @@ const MIN_EXPLANATION_LENGTH = 50;
 const MAX_EXPLANATION_LENGTH = 2000;
 
 export function AppealForm({
+  locale = "en",
   actionId,
-  userId,
-  userEmail,
+  userEmail = "",
   userName,
   actionType,
   reason,
@@ -35,19 +37,21 @@ export function AppealForm({
 }: AppealFormProps) {
   const router = useRouter();
   const [explanation, setExplanation] = React.useState("");
+  const [contactEmail, setContactEmail] = React.useState(userEmail);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
-  const characterCount = explanation.length;
+  const characterCount = explanation.trim().length;
   const isValidLength = characterCount >= MIN_EXPLANATION_LENGTH && characterCount <= MAX_EXPLANATION_LENGTH;
-  const canSubmit = isValidLength && !isSubmitting;
+  const isValidEmail = contactEmail.trim().length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail.trim());
+  const canSubmit = isValidLength && isValidEmail && !isSubmitting;
 
   // Check if within appeal window
   const actionDateMs = new Date(actionDate).getTime();
   const windowMs = APPEAL_SUBMISSION_WINDOW_DAYS * 24 * 60 * 60 * 1000;
   const deadlineMs = actionDateMs + windowMs;
   const now = Date.now();
-  const isWithinWindow = now < deadlineMs;
+  const isWithinWindow = now <= deadlineMs;
   const daysRemaining = Math.max(0, Math.ceil((deadlineMs - now) / (24 * 60 * 60 * 1000)));
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -63,8 +67,7 @@ export function AppealForm({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           actionId,
-          userId,
-          userEmail,
+          userEmail: contactEmail.trim(),
           userName,
           explanation: explanation.trim(),
         }),
@@ -79,7 +82,7 @@ export function AppealForm({
         return;
       }
 
-      if (!data) {
+      if (typeof data?.appeal?.id !== "string" || typeof data?.appeal?.accessToken !== "string") {
         setError("Received an invalid response from the server.");
         toast.error("Error", "Received an invalid response from the server.");
         return;
@@ -88,7 +91,7 @@ export function AppealForm({
       toast.success("Appeal Submitted", "Your appeal has been submitted and will be reviewed.");
       onSuccess?.();
       router.push(
-        `/appeals/${data.appeal.id}?appealToken=${encodeURIComponent(data.appeal.accessToken)}`
+        localizeHref(locale, `/appeals/${encodeURIComponent(data.appeal.id)}?appealToken=${encodeURIComponent(data.appeal.accessToken)}`)
       );
     } catch {
       setError("An unexpected error occurred. Please try again.");
@@ -132,6 +135,18 @@ export function AppealForm({
           </div>
         </CardContent>
       </Card>
+
+      <Input
+        label="Contact email"
+        type="email"
+        autoComplete="email"
+        value={contactEmail}
+        onChange={(event) => setContactEmail(event.target.value)}
+        maxLength={254}
+        required
+        disabled={isSubmitting}
+        hint="Provide an email address where the review team can contact you about this appeal."
+      />
 
       {/* Explanation textarea */}
       <div className="space-y-2">

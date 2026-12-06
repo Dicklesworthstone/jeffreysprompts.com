@@ -9,6 +9,7 @@ import {
 } from "@/lib/ratings/rating-store";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
 import { getOrCreateUserId, getUserIdFromRequest, withUserId } from "@/lib/user-id";
+import { checkCommunityWriteAccess } from "@/lib/moderation/moderation-http";
 
 const MAX_ID_LENGTH = 200;
 
@@ -128,6 +129,9 @@ export const POST = withUserId(async function POST(request: NextRequest) {
   }
 
   const { userId, cookie } = getOrCreateUserId(request);
+  const moderationResponse = await checkCommunityWriteAccess(userId);
+  if (moderationResponse) return moderationResponse;
+
   let result;
   try {
     result = await submitRating({ contentType, contentId, userId, value });

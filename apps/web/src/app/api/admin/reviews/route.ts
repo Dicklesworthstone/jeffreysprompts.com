@@ -30,10 +30,12 @@ export const GET = withReviewStore(async function GET(request: NextRequest) {
   }
 
   const result = await listReportedReviews({ limit, offset: (page - 1) * limit });
+  const canViewUser = PERMISSIONS["users.view"].includes(auth.role);
   return NextResponse.json({
     success: true,
     reviews: result.reviews.map(review => ({
       id: review.id, contentType: review.contentType, contentId: review.contentId,
+      ...(canViewUser ? { userId: review.userId } : {}),
       displayName: review.displayName, rating: review.rating, content: review.content,
       createdAt: review.createdAt, updatedAt: review.updatedAt,
       helpfulCount: review.helpfulCount, notHelpfulCount: review.notHelpfulCount,
@@ -41,6 +43,7 @@ export const GET = withReviewStore(async function GET(request: NextRequest) {
     })),
     pagination: { page, limit, total: result.total, totalPages: Math.ceil(result.total / limit) },
     permissions: {
+      canViewUser,
       canRestore: PERMISSIONS["content.moderate"].includes(auth.role),
       canRemove: PERMISSIONS["content.delete"].includes(auth.role),
     },

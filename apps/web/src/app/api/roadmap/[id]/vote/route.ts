@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { roadmapRepository } from "@/lib/roadmap/roadmap-repository";
 import { withRoadmapStorage, getRoadmapVoteFingerprint } from "@/lib/roadmap/route-helpers";
 import { getOrCreateUserId, withUserId } from "@/lib/user-id";
+import { checkCommunityWriteAccess } from "@/lib/moderation/moderation-http";
 import {
   checkMultipleLimits,
   createRateLimiter,
@@ -69,6 +70,9 @@ export const POST = withRoadmapStorage(withUserId(async function POST(
     }
     return response;
   }
+
+  const moderationResponse = await checkCommunityWriteAccess(userId);
+  if (moderationResponse) return moderationResponse;
 
   const result = await roadmapRepository.vote(id, userId, clientFingerprint);
   if (result.error === "Feature not found") {
