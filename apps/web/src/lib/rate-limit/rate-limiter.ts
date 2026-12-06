@@ -47,57 +47,60 @@ class InMemoryRateLimiter {
   private maxBuckets: number;
   private lastPrune = 0;
   private pruneInterval = 60_000; // Prune expired buckets every minute
+  private nextExpiry = Infinity;
 
   constructor(config: RateLimitConfig) {
     this.config = config;
     this.maxBuckets = Math.max(1, config.maxBuckets ?? 10_000);
   }
 
-  private prune(now: number): void {
-    if (now - this.lastPrune < this.pruneInterval) return;
+  private prune(now: number, force = false): void {
+    // At capacity, unknown keys are rejected in constant time until a bucket
+    // can actually expire. Scanning every live bucket for every new key would
+    // turn the memory bound into an expensive request amplification.
+    if (now < this.nextExpiry) return;
+    if (!force && now - this.lastPrune < this.pruneInterval) return;
     this.lastPrune = now;
+    this.nextExpiry = Infinity;
 
-    const entries = Array.from(this.buckets.entries());
-    for (const [key, bucket] of entries) {
+    for (const [key, bucket] of this.buckets) {
       if (bucket.resetAt <= now) {
         this.buckets.delete(key);
+      } else {
+        this.nextExpiry = Math.min(this.nextExpiry, bucket.resetAt);
       }
     }
   }
 
-  private getBucket(key: string, now: number): Bucket {
+  private getBucket(key: string, now: number): Bucket | null {
     const existing = this.buckets.get(key);
     if (existing && now < existing.resetAt) {
       return existing;
     }
 
-    this.evictIfNeeded(now);
+    if (!existing && this.buckets.size >= this.maxBuckets) {
+      this.prune(now, true);
+      // Never discard an active quota to admit a new key. Otherwise cycling
+      // cookies, email addresses or share codes reopens exhausted quotas.
+      if (this.buckets.size >= this.maxBuckets) return null;
+    }
 
     const bucket: Bucket = {
       count: 0,
       resetAt: now + this.config.windowMs,
     };
     this.buckets.set(key, bucket);
+    this.nextExpiry = Math.min(this.nextExpiry, bucket.resetAt);
     return bucket;
   }
 
-  private evictIfNeeded(now: number): void {
-    if (this.buckets.size < this.maxBuckets) return;
-
-    // Prefer clearing naturally expired buckets first.
-    for (const [key, bucket] of this.buckets) {
-      if (bucket.resetAt <= now) {
-        this.buckets.delete(key);
-      }
-      if (this.buckets.size < this.maxBuckets) return;
-    }
-
-    // If still at capacity, drop oldest buckets to bound memory.
-    while (this.buckets.size >= this.maxBuckets) {
-      const oldestKey = this.buckets.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.buckets.delete(oldestKey);
-    }
+  private capacityLimit(now: number): RateLimitResult {
+    return {
+      allowed: false,
+      remaining: 0,
+      resetAt: this.nextExpiry,
+      retryAfterSeconds: Math.max(1, Math.ceil((this.nextExpiry - now) / 1000)),
+    };
   }
 
   async check(key: string): Promise<RateLimitResult> {
@@ -105,6 +108,7 @@ class InMemoryRateLimiter {
     this.prune(now);
 
     const bucket = this.getBucket(key, now);
+    if (!bucket) return this.capacityLimit(now);
     bucket.count += 1;
 
     const allowed = bucket.count <= this.config.maxRequests;
@@ -128,6 +132,10 @@ class InMemoryRateLimiter {
     const existing = this.buckets.get(key);
 
     if (!existing || now >= existing.resetAt) {
+      if (!existing && this.buckets.size >= this.maxBuckets) {
+        this.prune(now, true);
+        if (this.buckets.size >= this.maxBuckets) return this.capacityLimit(now);
+      }
       return {
         allowed: true,
         remaining: this.config.maxRequests,

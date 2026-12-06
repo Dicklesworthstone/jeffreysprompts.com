@@ -7,13 +7,21 @@ import {
   ShareLinkStoreUnavailableError,
 } from "@/lib/share-links/share-link-store";
 import { withShareLinkStore } from "@/lib/share-links/share-link-http";
-import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
+import { createRateLimiter, getTrustedClientIp, type RateLimitResult } from "@/lib/rate-limit";
 
 // Rate limiting for password verification to prevent brute-force attacks
 // More restrictive than general reports: 5 attempts per 15 minutes per IP+code combo
 const MAX_ATTEMPTS_PER_WINDOW = 5;
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_RATE_LIMIT_BUCKETS = 10_000;
+// Admit the client before allocating a code-specific bucket or reading storage.
+// Nonexistent codes and cookie resets share the same verification budget.
+const verifyIpRateLimiter = createRateLimiter({
+  windowMs: RATE_LIMIT_WINDOW_MS,
+  maxRequests: 20,
+  maxBuckets: MAX_RATE_LIMIT_BUCKETS,
+  name: "share-link-verify-ip",
+});
 const verifyRateLimiter = createRateLimiter({
   windowMs: RATE_LIMIT_WINDOW_MS,
   maxRequests: MAX_ATTEMPTS_PER_WINDOW,
@@ -24,6 +32,15 @@ const verifyRateLimiter = createRateLimiter({
 function getRateLimitKey(ip: string, code: string): string {
   // Rate limit per IP + share code combination to prevent targeted attacks
   return `${ip}:${code}`;
+}
+
+function rateLimitResponse(result: RateLimitResult): NextResponse | null {
+  if (result.backendUnavailable) throw new ShareLinkStoreUnavailableError();
+  if (result.allowed) return null;
+  return NextResponse.json(
+    { error: "Too many attempts. Please try again later." },
+    { status: 429, headers: { "Retry-After": result.retryAfterSeconds.toString() } }
+  );
 }
 
 function isExpired(expiresAt?: string | null): boolean {
@@ -37,6 +54,10 @@ export const POST = withShareLinkStore(async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ code: string }> }
 ) {
+  const clientIp = getTrustedClientIp(request);
+  const ipLimitResponse = rateLimitResponse(await verifyIpRateLimiter.check(clientIp));
+  if (ipLimitResponse) return ipLimitResponse;
+
   const { code: rawCode } = await params;
   const code = typeof rawCode === "string" ? rawCode.trim() : "";
   if (!code) {
@@ -44,20 +65,9 @@ export const POST = withShareLinkStore(async function POST(
   }
 
   // Apply rate limiting BEFORE processing to prevent enumeration attacks
-  const clientIp = getTrustedClientIp(request);
   const rateLimitKey = getRateLimitKey(clientIp, code);
-  const rateLimitResult = await verifyRateLimiter.check(rateLimitKey);
-  if (rateLimitResult.backendUnavailable) throw new ShareLinkStoreUnavailableError();
-
-  if (!rateLimitResult.allowed) {
-    return NextResponse.json(
-      { error: "Too many attempts. Please try again later." },
-      {
-        status: 429,
-        headers: { "Retry-After": rateLimitResult.retryAfterSeconds.toString() },
-      }
-    );
-  }
+  const codeLimitResponse = rateLimitResponse(await verifyRateLimiter.check(rateLimitKey));
+  if (codeLimitResponse) return codeLimitResponse;
 
   let payload: { password?: string | null };
   try {

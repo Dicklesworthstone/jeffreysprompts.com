@@ -98,7 +98,7 @@ describe("rate-limiter", () => {
       expect(denied.retryAfterSeconds).toBeLessThanOrEqual(30);
     });
 
-    it("evicts oldest active buckets when maxBuckets is reached", async () => {
+    it("preserves exhausted quotas when unrelated keys fill capacity", async () => {
       const limiter = createRateLimiter({
         windowMs: 60_000,
         maxRequests: 1,
@@ -108,15 +108,20 @@ describe("rate-limiter", () => {
       await limiter.check("ip-1");
       await limiter.check("ip-2");
 
-      // This adds a third distinct key and should evict the oldest (ip-1).
-      await limiter.check("ip-3");
+      for (let i = 0; i < 100; i++) {
+        const limited = await limiter.check(`unrelated-${i}`);
+        expect(limited.allowed).toBe(false);
+        expect(limited.remaining).toBe(0);
+        expect(limited.retryAfterSeconds).toBe(60);
+      }
 
       const ip1 = await limiter.check("ip-1");
-      expect(ip1.allowed).toBe(true);
+      expect(ip1.allowed).toBe(false);
       expect(ip1.remaining).toBe(0);
+      expect((await limiter.check("ip-2")).allowed).toBe(false);
     });
 
-    it("prefers removing expired buckets before evicting active ones", async () => {
+    it("reuses expired buckets to admit new clients", async () => {
       const limiter = createRateLimiter({
         windowMs: 1_000,
         maxRequests: 2,
@@ -132,6 +137,39 @@ describe("rate-limiter", () => {
       const ip1 = await limiter.check("ip-1");
       expect(ip1.allowed).toBe(true);
       expect(ip1.remaining).toBe(1);
+    });
+
+    it("keeps remaining allowances available to known clients at capacity", async () => {
+      const limiter = createRateLimiter({ windowMs: 60_000, maxRequests: 2, maxBuckets: 1 });
+      await limiter.check("known");
+      expect((await limiter.check("new")).allowed).toBe(false);
+      expect(await limiter.peek("known")).toMatchObject({ allowed: true, remaining: 1 });
+      expect(await limiter.check("known")).toMatchObject({ allowed: true, remaining: 0 });
+      expect((await limiter.check("known")).allowed).toBe(false);
+    });
+
+    it("admits new clients at the earliest expiry without resetting later quotas", async () => {
+      const limiter = createRateLimiter({ windowMs: 10_000, maxRequests: 1, maxBuckets: 2 });
+      await limiter.check("first");
+      vi.advanceTimersByTime(4_000);
+      await limiter.check("second");
+      expect((await limiter.peek("new")).retryAfterSeconds).toBe(6);
+      vi.advanceTimersByTime(6_000);
+      expect((await limiter.check("new")).allowed).toBe(true);
+      expect((await limiter.check("second")).allowed).toBe(false);
+      expect((await limiter.peek("another")).retryAfterSeconds).toBe(4);
+      vi.advanceTimersByTime(4_000);
+      expect((await limiter.check("another")).allowed).toBe(true);
+      expect((await limiter.check("new")).allowed).toBe(false);
+    });
+
+    it("renews an expired known key in place at capacity", async () => {
+      const limiter = createRateLimiter({ windowMs: 1_000, maxRequests: 1, maxBuckets: 1 });
+      await limiter.check("known");
+      vi.advanceTimersByTime(1_000);
+      expect((await limiter.check("known")).allowed).toBe(true);
+      expect((await limiter.check("other")).allowed).toBe(false);
+      expect((await limiter.check("known")).allowed).toBe(false);
     });
   });
 
@@ -163,6 +201,16 @@ describe("rate-limiter", () => {
       const result = await limiter.peek("unknown-ip");
       expect(result.allowed).toBe(true);
       expect(result.remaining).toBe(5);
+    });
+
+    it("reports capacity denial without consuming a slot that becomes available", async () => {
+      const limiter = createRateLimiter({ windowMs: 5_000, maxRequests: 1, maxBuckets: 1 });
+      await limiter.check("known");
+      expect(await limiter.peek("unknown")).toMatchObject({ allowed: false, remaining: 0, retryAfterSeconds: 5 });
+      vi.advanceTimersByTime(5_000);
+      expect((await limiter.peek("unknown")).allowed).toBe(true);
+      expect((await limiter.check("another")).allowed).toBe(true);
+      expect((await limiter.check("unknown")).allowed).toBe(false);
     });
   });
 
