@@ -11,7 +11,7 @@ import {
   createModerationRepository, enforceUserAccess, ModerationInputError,
   ModerationStoreUnavailableError, ModerationCapacityError, MAX_MODERATION_ACTIONS_PER_USER,
 } from "./action-repository";
-import { createModerationAction, type CreateModerationActionInput } from "./action-store";
+import { buildModerationAction, createModerationAction, type CreateModerationActionInput } from "./action-store";
 
 const visitor = "88e8ddaa-bc79-4c5d-9a38-c9baa33d76cd";
 const submission: CreateModerationActionInput = {
@@ -20,6 +20,27 @@ const submission: CreateModerationActionInput = {
 };
 const config = { url: "https://moderation-redis.test", token: "test-moderation-token" };
 const recordsKey = "jfp:{moderation:v1}:records";
+// The deployed full-string CAS protocol remains a compatibility fixture.
+const LEGACY_WRITE = `
+local kind = redis.call('TYPE', KEYS[1]).ok
+if kind ~= 'none' and kind ~= 'hash' then return redis.error_reply('Invalid moderation storage type') end
+local previous = redis.call('HGET', KEYS[1], ARGV[1]) or ''
+if previous ~= ARGV[2] then return 0 end
+local owner = redis.call('HGET', KEYS[1], ARGV[4])
+if ARGV[6] == 'create' then
+  if owner then return redis.error_reply('Moderation action already indexed') end
+elseif ARGV[6] == 'reverse' then
+  if owner ~= ARGV[5] then return redis.error_reply('Moderation action index mismatch') end
+else
+  return redis.error_reply('Invalid moderation operation')
+end
+if ARGV[6] == 'create' then
+  redis.call('HSET', KEYS[1], ARGV[1], ARGV[3], ARGV[4], ARGV[5])
+else
+  redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
+end
+return 1
+`;
 const userField = "user:" + createHash("sha256").update(visitor).digest("hex");
 function clearMemory() {
   delete (globalThis as unknown as Record<string, unknown>).__jfp_moderation_action_store__;
@@ -122,9 +143,29 @@ describe("moderation repository availability and development behavior", () => {
     expect(transport).toHaveBeenCalledTimes(1);
     expect(JSON.parse(transport.mock.calls[0][1].body)[0]).toBe("HGET");
 
-    for (const actionId of accepted) {
+    for (const actionId of accepted.slice(0, -1)) {
       await repository.reverse({ actionId, reversedBy: maximumActor, reason: maximumText });
     }
+    // Exercise the largest production write, not just the development adapter.
+    // Sending both documents here would exceed the provider's 10 MiB limit.
+    const lastId = accepted[accepted.length - 1];
+    const pendingRaw = JSON.stringify({ version: 1, userId: visitor, actions: (await repository.state(visitor)).actions });
+    transport.mockReset()
+      .mockResolvedValueOnce(Response.json({ result: visitor }))
+      .mockResolvedValueOnce(Response.json({ result: pendingRaw }))
+      .mockResolvedValueOnce(Response.json({ result: 1 }));
+    expect(await createModerationRepository(config).reverse({
+      actionId: lastId, reversedBy: maximumActor, reason: maximumText,
+    })).toMatchObject({ id: lastId, reversedBy: maximumActor, reversalReason: maximumText });
+    expect(transport).toHaveBeenCalledTimes(3);
+    const requestBody = String(transport.mock.calls[2][1].body);
+    const write = JSON.parse(requestBody);
+    expect(write[0]).toBe("EVAL");
+    expect(write[5]).toBe(createHash("sha1").update(pendingRaw, "utf8").digest("hex"));
+    expect(write[10]).toBe(Buffer.byteLength(pendingRaw, "utf8"));
+    expect(Buffer.byteLength(requestBody, "utf8")).toBeLessThan(10 * 1024 * 1024);
+
+    await repository.reverse({ actionId: lastId, reversedBy: maximumActor, reason: maximumText });
     const reversed = await repository.state(visitor);
     expect(reversed.status.status).toBe("active");
     expect(reversed.actions).toHaveLength(accepted.length);
@@ -203,6 +244,24 @@ describe("moderation repository availability and development behavior", () => {
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
+  it("compares the exact retrieved UTF-8 bytes without resending or changing the stored format", async () => {
+    const previous = buildModerationAction({ ...submission, details: "雪と café\nOriginal evidence" });
+    const raw = JSON.stringify({ version: 1, userId: visitor, actions: [previous] }, null, 2) + "\n";
+    const transport = vi.fn()
+      .mockResolvedValueOnce(Response.json({ result: raw }))
+      .mockResolvedValueOnce(Response.json({ result: 1 }));
+    vi.stubGlobal("fetch", transport);
+    const created = await createModerationRepository(config).create(submission);
+    expect(transport).toHaveBeenCalledTimes(2);
+    const command = JSON.parse(transport.mock.calls[1][1].body);
+    expect(command[0]).toBe("EVAL");
+    expect(command[5]).toBe(createHash("sha1").update(raw, "utf8").digest("hex"));
+    expect(command[5]).toMatch(/^[a-f0-9]{40}$/);
+    expect(command[10]).toBe(Buffer.byteLength(raw, "utf8"));
+    expect(command[10]).toBeGreaterThan(raw.length);
+    expect(JSON.parse(command[6])).toEqual({ version: 1, userId: visitor, actions: [created, previous] });
+  });
+
   it("does not replay a write after an unknown acknowledgment", async () => {
     const transport = vi.fn().mockResolvedValueOnce(Response.json({ result: null }))
       .mockResolvedValueOnce(Response.json({ result: "unknown" }));
@@ -225,6 +284,20 @@ describe.skipIf(!redisServerPath || !redisCliPath)("moderation with real Redis",
       ...connectionArgs, "-2", "--json", ...args.map(String),
     ], { timeout: 5000, maxBuffer: 8 * 1024 * 1024 });
     return JSON.parse(stdout);
+  }
+  async function legacyCreation(value: CreateModerationActionInput) {
+    const action = buildModerationAction(value);
+    const destination = "user:" + createHash("sha256").update(value.userId).digest("hex");
+    const pointer = "action:" + createHash("sha256").update(action.id).digest("hex");
+    const raw = await redis(["HGET", recordsKey, destination]);
+    if (raw !== null && typeof raw !== "string") throw new Error("Unexpected legacy history");
+    const prior = raw === null ? [] : JSON.parse(raw).actions;
+    const next = JSON.stringify({ version: 1, userId: value.userId, actions: [action, ...prior] });
+    return {
+      action,
+      save: () => redis(["EVAL", LEGACY_WRITE, 1, recordsKey, destination,
+        raw ?? "", next, pointer, value.userId, "create"]),
+    };
   }
   async function transport(url: unknown, init?: RequestInit) {
     expect(url).toBe(config.url);
@@ -315,6 +388,78 @@ describe.skipIf(!redisServerPath || !redisCliPath)("moderation with real Redis",
     ]);
     expect(results[0]).toEqual(results[1]);
     expect(await repository.get(ban.id)).toEqual(results[0]);
+  });
+
+  it("preserves restrictions when legacy full-string and fingerprint CAS workers interleave", async () => {
+    const repository = createModerationRepository(config);
+    const staleLegacy = await legacyCreation({ ...submission, details: "Stale legacy attempt" });
+    const first = await repository.create({ ...submission, details: "New worker" });
+    expect(await staleLegacy.save()).toBe(0);
+    const refreshedLegacy = await legacyCreation({ ...submission, details: "Legacy worker retry" });
+    expect(await refreshedLegacy.save()).toBe(1);
+
+    let insertedLegacyId: string | null = null;
+    const outcomes: unknown[] = [];
+    vi.stubGlobal("fetch", async (url: unknown, init?: RequestInit) => {
+      const args = JSON.parse(String(init?.body)) as Array<string | number>;
+      if (args[0] === "EVAL" && insertedLegacyId === null) {
+        const legacy = await legacyCreation({ ...submission, details: "Legacy writer during new CAS" });
+        expect(await legacy.save()).toBe(1);
+        insertedLegacyId = legacy.action.id;
+      }
+      const response = await transport(url, init);
+      if (args[0] === "EVAL") outcomes.push((await response.clone().json()).result);
+      return response;
+    });
+    const contended = await repository.create({ ...submission, details: "New worker retry" });
+    expect(outcomes).toEqual([0, 1]);
+    const state = await repository.state(visitor);
+    expect(new Set(state.actions.map(action => action.id))).toEqual(new Set([
+      first.id, refreshedLegacy.action.id, insertedLegacyId, contended.id,
+    ]));
+    expect(state.actions).toHaveLength(4);
+    expect(state.status.status).toBe("banned");
+  });
+
+  it("does not replay committed writes after lost acknowledgments and safely retries a reversal", async () => {
+    const repository = createModerationRepository(config);
+    let loseAcknowledgment = true;
+    let writes = 0;
+    vi.stubGlobal("fetch", async (url: unknown, init?: RequestInit) => {
+      const args = JSON.parse(String(init?.body)) as Array<string | number>;
+      const response = await transport(url, init);
+      if (args[0] === "EVAL") {
+        writes++;
+        if (loseAcknowledgment) {
+          loseAcknowledgment = false;
+          expect((await response.clone().json()).result).toBe(1);
+          throw new TypeError("Connection lost after Redis committed the write");
+        }
+      }
+      return response;
+    });
+    await expect(repository.create(submission)).rejects.toBeInstanceOf(ModerationStoreUnavailableError);
+    expect(writes).toBe(1);
+    const state = await repository.state(visitor);
+    expect(state.actions).toHaveLength(1);
+    expect(state.status.status).toBe("banned");
+    const actionId = state.actions[0].id;
+
+    loseAcknowledgment = true;
+    writes = 0;
+    await expect(repository.reverse({
+      actionId, reversedBy: "original-reviewer", reason: "Approved appeal",
+    })).rejects.toBeInstanceOf(ModerationStoreUnavailableError);
+    expect(writes).toBe(1);
+    const committed = await repository.get(actionId);
+    expect(committed).toMatchObject({
+      reversedAt: expect.any(String), reversedBy: "original-reviewer", reversalReason: "Approved appeal",
+    });
+    expect(await repository.reverse({
+      actionId, reversedBy: "retrying-reviewer", reason: "Must not replace the original decision",
+    })).toEqual(committed);
+    expect(writes).toBe(1);
+    expect((await repository.state(visitor)).status.status).toBe("active");
   });
 
   it("rejects corrupt histories instead of silently granting active status or overwriting evidence", async () => {

@@ -5,7 +5,7 @@ import { ArrowLeft, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { AppealStatus } from "@/components/moderation/appeal-status";
-import { getAppeal } from "@/lib/moderation/appeal-store";
+import { getAppeal, AppealInputError, AppealStoreUnavailableError } from "@/lib/moderation/appeal-repository";
 import {
   getModerationReasonLabel,
   getActionTypeLabel,
@@ -51,7 +51,23 @@ export default async function AppealStatusPage({
   }
 
   // Get the appeal
-  const appeal = getAppeal(id);
+  let appeal;
+  try { appeal = await getAppeal(id); }
+  catch (error) {
+    if (error instanceof AppealInputError) {
+      appeal = null;
+    } else {
+      if (!(error instanceof AppealStoreUnavailableError)) throw error;
+      return (
+        <div className="container max-w-2xl py-12">
+          <Card><CardContent className="pt-6 text-center">
+            <h2 className="text-xl font-bold mb-2">Temporarily Unavailable</h2>
+            <p className="text-muted-foreground">We could not load your appeal. Please try this private link again later.</p>
+          </CardContent></Card>
+        </div>
+      );
+    }
+  }
 
   if (!appeal) {
     return (

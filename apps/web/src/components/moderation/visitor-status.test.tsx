@@ -36,8 +36,10 @@ function renderStatus() {
 }
 
 function realStatusFetch(userId: string | null = VISITOR) {
-  return vi.fn((input: unknown, _init?: RequestInit) => {
-    const request = new NextRequest(new URL(String(input), "http://localhost"));
+  return vi.fn((input: unknown, init?: RequestInit) => {
+    const request = new NextRequest(new URL(String(input), "http://localhost"), {
+      ...init, signal: init?.signal ?? undefined,
+    });
     // Model the browser cookie jar: Happy DOM strips forbidden Cookie headers
     // supplied through RequestInit, while NextRequest exposes the real jar API.
     if (userId) request.cookies.set("jfp_uid", createUserIdCookieValue(userId));

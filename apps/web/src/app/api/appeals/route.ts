@@ -3,9 +3,13 @@ import type { NextRequest } from "next/server";
 import { timingSafeEqual } from "crypto";
 import {
   createAppeal,
-  canAppealAction,
   getAppeal,
-} from "@/lib/moderation/appeal-store";
+  getAppealByActionId,
+  AppealConflictError,
+  AppealStoreUnavailableError,
+} from "@/lib/moderation/appeal-repository";
+import type { ModerationAppeal } from "@/lib/moderation/appeal-store";
+import { withAppealStore } from "@/lib/moderation/appeal-http";
 import {
   getModerationAction,
   ModerationInputError,
@@ -46,6 +50,18 @@ function unavailable() {
 }
 const MIN_EXPLANATION_LENGTH = 50;
 
+function submitted(appeal: ModerationAppeal, existing = false) {
+  return appealJson({
+    success: true,
+    appeal: {
+      id: appeal.id, accessToken: appeal.accessToken, actionId: appeal.actionId,
+      status: appeal.status, submittedAt: appeal.submittedAt, deadlineAt: appeal.deadlineAt,
+    },
+    message: existing ? "Your appeal has already been submitted. Use this link to track its progress."
+      : "Your appeal has been submitted and will be reviewed.",
+  });
+}
+
 /**
  * POST /api/appeals
  * Submit a new moderation appeal.
@@ -57,9 +73,10 @@ const MIN_EXPLANATION_LENGTH = 50;
  * - userName: string (optional) - The user's display name
  * - explanation: string - Why the user is appealing (50-2000 chars)
  */
-export const POST = withUserId(async function POST(request: NextRequest) {
+export const POST = withUserId(withAppealStore(async function POST(request: NextRequest) {
   const clientIp = getTrustedClientIp(request);
   const rateLimit = await appealRateLimiter.check(clientIp);
+  if (rateLimit.backendUnavailable) throw new AppealStoreUnavailableError();
   if (!rateLimit.allowed) {
     return appealJson(
       { error: "Too many requests", message: "You have exceeded the maximum number of appeals." },
@@ -150,17 +167,15 @@ export const POST = withUserId(async function POST(request: NextRequest) {
     return appealJson({ error: "User identity mismatch." }, { status: 403 });
   }
 
+  // Recover a successful submission whose acknowledgment was lost. The signed
+  // action owner may recover its original private token; no new appeal is made.
+  const existing = await getAppealByActionId(actionId);
+  if (existing) {
+    if (existing.userId !== requesterUserId) return unavailable();
+    return submitted(existing, true);
+  }
   if (action.reversedAt) {
     return appealJson({ error: "This moderation action has already been reversed." }, { status: 400 });
-  }
-
-  // Check if appeal is allowed
-  const appealCheck = canAppealAction(actionId, action.createdAt);
-  if (!appealCheck.canAppeal) {
-    return appealJson(
-      { error: appealCheck.reason ?? "Cannot appeal this action." },
-      { status: 400 }
-    );
   }
 
   // Check for spam
@@ -175,33 +190,20 @@ export const POST = withUserId(async function POST(request: NextRequest) {
     );
   }
 
-  // Create the appeal
-  const result = createAppeal({
-    actionId,
-    actionCreatedAt: action.createdAt,
-    userId: requesterUserId,
-    userEmail,
-    userName: userName || null,
-    explanation,
-  });
-
-  if ("error" in result) {
-    return appealJson({ error: result.error }, { status: 400 });
+  try {
+    const appeal = await createAppeal({
+      actionId, userId: requesterUserId, userEmail, userName: userName || null, explanation,
+    });
+    return submitted(appeal);
+  } catch (error) {
+    // A concurrent request may have won the unique-action lease.
+    if (error instanceof AppealConflictError) {
+      const recovered = await getAppealByActionId(actionId);
+      if (recovered && recovered.userId === requesterUserId) return submitted(recovered, true);
+    }
+    throw error;
   }
-
-  return appealJson({
-    success: true,
-    appeal: {
-      id: result.id,
-      accessToken: result.accessToken,
-      actionId: result.actionId,
-      status: result.status,
-      submittedAt: result.submittedAt,
-      deadlineAt: result.deadlineAt,
-    },
-    message: "Your appeal has been submitted and will be reviewed.",
-  });
-});
+}));
 
 /**
  * GET /api/appeals
@@ -211,7 +213,7 @@ export const POST = withUserId(async function POST(request: NextRequest) {
  * - appealId: Get a specific appeal
  * - appealToken: Required access token for the appeal
  */
-export async function GET(request: NextRequest) {
+export const GET = withAppealStore(async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
   const appealId = searchParams.get("appealId")?.trim() ?? "";
   const appealToken = searchParams.get("appealToken")?.trim() ?? "";
@@ -223,7 +225,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const appeal = getAppeal(appealId);
+  const appeal = await getAppeal(appealId);
   if (!appeal || !safeTokenEqual(appeal.accessToken, appealToken)) {
     return appealJson(
       { error: "Appeal not found." },
@@ -263,4 +265,4 @@ export async function GET(request: NextRequest) {
     },
     { headers: { "Cache-Control": "no-store, max-age=0" } }
   );
-}
+});

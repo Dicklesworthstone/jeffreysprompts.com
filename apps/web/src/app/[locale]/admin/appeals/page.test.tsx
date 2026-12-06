@@ -5,7 +5,9 @@ import AdminAppealsPage from "./page";
 import { GET } from "@/app/api/admin/appeals/route";
 import { PATCH } from "@/app/api/admin/appeals/[id]/route";
 import { createModerationRepository, enforceUserAccess } from "@/lib/moderation/action-repository";
-import { createAppeal, getAppeal, type ModerationAppeal } from "@/lib/moderation/appeal-store";
+import { createAppealRepository, createAppeal, getAppeal } from "@/lib/moderation/appeal-repository";
+import type { ModerationAppeal } from "@/lib/moderation/appeal-store";
+import type { ModerationAction } from "@/lib/moderation/action-store";
 
 const { toastError, toastSuccess } = vi.hoisted(() => ({ toastError: vi.fn(), toastSuccess: vi.fn() }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ error: toastError, success: toastSuccess }) }));
@@ -33,6 +35,7 @@ beforeEach(async () => {
   const globals = globalThis as unknown as Record<string, unknown>;
   delete globals.__jfp_moderation_action_store__;
   delete globals.__jfp_moderation_appeal_store__;
+  delete globals.__jfp_moderation_appeal_repository__;
   vi.stubEnv("NODE_ENV", "test");
   vi.stubEnv("UPSTASH_REDIS_REST_URL", undefined);
   vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", undefined);
@@ -42,11 +45,10 @@ beforeEach(async () => {
   const action = await createModerationRepository({}).create({
     userId: visitor, actionType: "ban", reason: "spam", performedBy: "admin",
   });
-  const result = createAppeal({
+  const result = await createAppeal({
     actionId: action.id, actionCreatedAt: action.createdAt, userId: visitor,
     userEmail: "visitor@example.com", explanation: "Please reconsider my submission in its original context and review the information I provided.",
   });
-  if ("error" in result) throw new Error(result.error);
   appeal = result;
   transport = vi.fn(routeFetch);
   vi.stubGlobal("fetch", transport);
@@ -71,7 +73,7 @@ describe("authenticated appeal review", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Approve Appeal" }));
     await screen.findByText("No appeals to review");
-    expect(getAppeal(appeal.id)?.status).toBe("approved");
+    expect((await getAppeal(appeal.id))?.status).toBe("approved");
     expect((await enforceUserAccess(visitor)).allowed).toBe(true);
     expect(transport.mock.calls.every(([, init]) => new Headers(init?.headers).get("x-jfp-admin-token") === token)).toBe(true);
     expect(toastSuccess).toHaveBeenCalledWith("Appeal updated", "Appeal approved (action reversed)");
@@ -97,7 +99,7 @@ describe("authenticated appeal review", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Approve Appeal" }));
     await screen.findByText("No appeals to review");
-    expect(getAppeal(appeal.id)?.status).toBe("approved");
+    expect((await getAppeal(appeal.id))?.status).toBe("approved");
     expect((await enforceUserAccess(visitor)).allowed).toBe(false);
     expect(toastSuccess).toHaveBeenCalledWith("Appeal updated", "Appeal approved");
   });
@@ -129,8 +131,74 @@ describe("authenticated appeal review", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Deny Appeal" }));
     await screen.findByText("No appeals to review");
-    expect(getAppeal(appeal.id)?.status).toBe("denied");
+    expect((await getAppeal(appeal.id))?.status).toBe("denied");
     expect((await enforceUserAccess(visitor)).allowed).toBe(false);
+  });
+
+  it("offers a saved approval after an incomplete reversal and resumes it without the old form", async () => {
+    window.sessionStorage.setItem(storageKey, token);
+    const state = (globalThis as unknown as {
+      __jfp_moderation_action_store__: { actions: Map<string, ModerationAction> };
+    }).__jfp_moderation_action_store__;
+    const originalAction = state.actions.get(appeal.actionId)!;
+    state.actions.delete(appeal.actionId);
+    const first = render(<AdminAppealsPage />);
+    await screen.findByText("Appeal from visitor@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.change(screen.getByPlaceholderText("Explain your decision to the user..."), {
+      target: { value: "The original saved review response." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Approve Appeal" }));
+    await screen.findByRole("button", { name: "Resume approval" });
+    expect((await getAppeal(appeal.id))?.approvalPending).toBe(true);
+    expect(screen.queryByRole("button", { name: "Deny" })).not.toBeInTheDocument();
+    first.unmount();
+
+    state.actions.set(appeal.actionId, originalAction);
+    vi.stubEnv("JFP_ADMIN_ROLE", "super_admin");
+    render(<AdminAppealsPage />);
+    const resume = await screen.findByRole("button", { name: "Resume approval" });
+    fireEvent.click(resume);
+    await screen.findByText("No appeals to review");
+    const stored = await getAppeal(appeal.id);
+    expect(stored).toMatchObject({
+      status: "approved", approvalPending: false, reviewedBy: "admin",
+      adminResponse: "The original saved review response.",
+    });
+    expect((await enforceUserAccess(visitor)).allowed).toBe(true);
+    const patches = transport.mock.calls.filter(([, init]) => init?.method === "PATCH");
+    expect(JSON.parse(String(patches.at(-1)?.[1].body))).toEqual({ resumeApproval: true });
+  });
+
+  it("paginates open appeals and returns to the last page after its final decision", async () => {
+    const repository = createAppealRepository({});
+    const actions = createModerationRepository({});
+    for (let index = 0; index < 20; index++) {
+      const action = await actions.create({
+        userId: "queue-visitor-" + index, actionType: "ban", reason: "spam", performedBy: "admin",
+      });
+      await repository.create({
+        actionId: action.id, userId: action.userId, userEmail: "queue-" + index + "@example.com",
+        explanation: "Please review the original context of this contribution before reaching a final moderation decision.",
+      });
+    }
+    const last = (await repository.query({ status: "open", page: 2, limit: 20 })).appeals[0];
+    window.sessionStorage.setItem(storageKey, token);
+    render(<AdminAppealsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Next appeals" }));
+    await screen.findByText("Appeal from " + last.userEmail);
+    expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    fireEvent.change(screen.getByPlaceholderText("Explain your decision to the user..."), {
+      target: { value: "The original decision is upheld." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Deny Appeal" }));
+    await waitFor(() => {
+      const reads = transport.mock.calls.filter(([, init]) => !init?.method);
+      expect(new URL(String(reads.at(-1)?.[0]), "http://localhost").searchParams.get("page")).toBe("1");
+    });
+    expect((await getAppeal(last.id))?.status).toBe("denied");
+    expect((await repository.query({ status: "open" })).pagination.total).toBe(20);
   });
 
   it("discards a delayed private response from a previous token session", async () => {

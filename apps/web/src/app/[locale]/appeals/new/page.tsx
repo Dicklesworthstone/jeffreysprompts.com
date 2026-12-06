@@ -13,7 +13,7 @@ import {
   ModerationInputError,
   ModerationStoreUnavailableError,
 } from "@/lib/moderation/action-repository";
-import { canAppealAction, getAppealByActionId } from "@/lib/moderation/appeal-store";
+import { canAppealAction, getAppealByActionId, AppealStoreUnavailableError } from "@/lib/moderation/appeal-repository";
 import { parseUserIdCookie, USER_ID_COOKIE_NAME, UserIdConfigurationError } from "@/lib/user-id";
 
 export const metadata: Metadata = {
@@ -81,7 +81,12 @@ export default async function NewAppealPage({ searchParams, params }: NewAppealP
   }
 
   // Only the signed owner may receive the private appeal tracking link.
-  const existingAppeal = getAppealByActionId(action.id);
+  let existingAppeal;
+  try { existingAppeal = await getAppealByActionId(action.id); }
+  catch (error) {
+    if (!(error instanceof AppealStoreUnavailableError)) throw error;
+    return <AppealNotice locale={locale} title="Temporarily Unavailable" message="We could not load your appeal history. Please try again later." />;
+  }
   if (existingAppeal) {
     if (existingAppeal.userId !== visitorId) {
       return <AppealNotice locale={locale} title="Temporarily Unavailable" message="We could not verify this appeal. Please contact support." />;
@@ -92,7 +97,12 @@ export default async function NewAppealPage({ searchParams, params }: NewAppealP
     return <AppealNotice locale={locale} title="Action Already Reversed" message="This moderation action has already been lifted. You do not need to submit an appeal for it." />;
   }
 
-  const appealCheck = canAppealAction(action.id, action.createdAt);
+  let appealCheck;
+  try { appealCheck = await canAppealAction(action.id, action.createdAt); }
+  catch (error) {
+    if (!(error instanceof AppealStoreUnavailableError)) throw error;
+    return <AppealNotice locale={locale} title="Temporarily Unavailable" message="We could not load your appeal history. Please try again later." />;
+  }
   if (!appealCheck.canAppeal) {
     return <AppealNotice locale={locale} title="Cannot Submit Appeal" message={appealCheck.reason ?? "This action cannot be appealed. Please contact support."} />;
   }

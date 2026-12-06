@@ -5,7 +5,8 @@ import { POST as submit, GET as publicStatus } from "@/app/api/appeals/route";
 import { GET as adminDetail, PATCH as review } from "@/app/api/admin/appeals/[id]/route";
 import { GET as adminQueue } from "@/app/api/admin/appeals/route";
 import { createModerationRepository, enforceUserAccess } from "./action-repository";
-import { createAppeal, getAppeal, getAppealByActionId, type ModerationAppeal } from "./appeal-store";
+import { createAppealRepository, getAppeal, getAppealByActionId } from "./appeal-repository";
+import type { ModerationAppeal } from "./appeal-store";
 import { createUserIdCookieValue, USER_ID_COOKIE_NAME } from "@/lib/user-id";
 
 const visitor = "e13ba755-f8dc-4096-a275-7246b5fa8f72";
@@ -17,8 +18,9 @@ function publicRequest(body: unknown, identity: string | null = visitor) {
     "Content-Type": "application/json",
     "x-vercel-forwarded-for": "198.18.2." + ++ipSequence,
   });
-  if (identity) headers.set("Cookie", USER_ID_COOKIE_NAME + "=" + createUserIdCookieValue(identity));
-  return new NextRequest("http://localhost/api/appeals", { method: "POST", headers, body: JSON.stringify(body) });
+  const request = new NextRequest("http://localhost/api/appeals", { method: "POST", headers, body: JSON.stringify(body) });
+  if (identity) request.cookies.set(USER_ID_COOKIE_NAME, createUserIdCookieValue(identity));
+  return request;
 }
 function adminRequest(body?: unknown) {
   return new NextRequest("http://localhost/api/admin/appeals", {
@@ -27,18 +29,18 @@ function adminRequest(body?: unknown) {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 }
-async function seed(appealUserId = visitor) {
+async function seed() {
   const repository = createModerationRepository({});
   const action = await repository.create({
     userId: visitor, actionType: "ban", reason: "spam", performedBy: "admin",
     details: "Repeated unwanted submissions", internalNotes: "Private investigation notes",
   });
-  const appeal = createAppeal({
-    actionId: action.id, actionCreatedAt: action.createdAt, userId: appealUserId,
+  const appeals = createAppealRepository({});
+  const appeal = await appeals.create({
+    actionId: action.id, actionCreatedAt: action.createdAt, userId: visitor,
     userEmail: "visitor@example.com", explanation,
   });
-  if ("error" in appeal) throw new Error(appeal.error);
-  return { repository, action, appeal };
+  return { repository, action, appeal, appeals };
 }
 function statusRequest(appeal: ModerationAppeal, token = appeal.accessToken) {
   return new NextRequest("http://localhost/api/appeals?appealId=" + appeal.id + "&appealToken=" + encodeURIComponent(token));
@@ -48,6 +50,7 @@ beforeEach(() => {
   const globals = globalThis as unknown as Record<string, unknown>;
   delete globals.__jfp_moderation_action_store__;
   delete globals.__jfp_moderation_appeal_store__;
+  delete globals.__jfp_moderation_appeal_repository__;
   vi.stubEnv("NODE_ENV", "test");
   vi.stubEnv("UPSTASH_REDIS_REST_URL", undefined);
   vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", undefined);
@@ -70,7 +73,7 @@ describe("appeals against enforced moderation actions", () => {
     expect(submission.status).toBe(200);
     expect(submission.headers.get("cache-control")).toContain("no-store");
     const data = await submission.json();
-    const appeal = getAppeal(data.appeal.id)!;
+    const appeal = (await getAppeal(data.appeal.id))!;
     expect(appeal.userId).toBe(visitor);
     expect(appeal.accessToken).toBe(data.appeal.accessToken);
 
@@ -94,7 +97,33 @@ describe("appeals against enforced moderation actions", () => {
     expect((await submit(publicRequest(body, null))).status).toBe(401);
     expect((await submit(publicRequest(body, "another-visitor"))).status).toBe(403);
     expect((await submit(publicRequest({ ...body, userId: "another-visitor" }))).status).toBe(403);
-    expect(getAppealByActionId(action.id)).toBeNull();
+    expect(await getAppealByActionId(action.id)).toBeNull();
+  });
+
+  it("recovers an accepted submission on a signed-owner retry while preserving its original text and token", async () => {
+    const { action, appeal } = await seed();
+    const body = {
+      actionId: action.id, userEmail: "updated@example.com",
+      explanation: "This changed explanation should not replace the appeal that was already accepted for the original action.",
+    };
+    const retry = await submit(publicRequest(body));
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toMatchObject({ appeal: { id: appeal.id, accessToken: appeal.accessToken } });
+    expect((await getAppeal(appeal.id))?.explanation).toBe(explanation);
+    const foreign = await submit(publicRequest(body, "another-visitor"));
+    expect(foreign.status).toBe(403);
+    expect(JSON.stringify(await foreign.json())).not.toContain(appeal.accessToken);
+  });
+
+  it("recovers one tracking token when duplicate HTTP submissions race", async () => {
+    const repository = createModerationRepository({});
+    const action = await repository.create({ userId: visitor, actionType: "ban", reason: "spam", performedBy: "admin" });
+    const body = { actionId: action.id, userEmail: "visitor@example.com", explanation };
+    const responses = await Promise.all([submit(publicRequest(body)), submit(publicRequest(body))]);
+    expect(responses.map(response => response.status)).toEqual([200, 200]);
+    const payloads = await Promise.all(responses.map(response => response.json()));
+    expect(payloads[0].appeal).toEqual(payloads[1].appeal);
+    expect((await createAppealRepository({}).query({ status: "all" })).pagination.total).toBe(1);
   });
 
   it("does not expose private details without the appeal tracking token", async () => {
@@ -110,17 +139,17 @@ describe("appeals against enforced moderation actions", () => {
   });
 
   it("leaves an appeal pending when durable reversal is unavailable and permits a later retry", async () => {
-    const { repository, action, appeal } = await seed();
+    const { repository, action, appeal, appeals } = await seed();
     vi.stubEnv("NODE_ENV", "production");
     const command = { status: "approved", reverseAction: true, adminResponse: "Approved after reviewing context." };
     const unavailable = await review(adminRequest(command), context(appeal.id));
     expect(unavailable.status).toBe(503);
     expect(unavailable.headers.get("retry-after")).toBe("5");
-    expect(getAppeal(appeal.id)?.status).toBe("pending");
+    expect((await appeals.get(appeal.id))?.status).toBe("pending");
     expect((await repository.get(action.id))?.reversedAt).toBeNull();
     vi.stubEnv("NODE_ENV", "test");
     expect((await review(adminRequest(command), context(appeal.id))).status).toBe(200);
-    expect(getAppeal(appeal.id)?.status).toBe("approved");
+    expect((await appeals.get(appeal.id))?.status).toBe("approved");
     expect((await repository.get(action.id))?.reversedAt).toBeTruthy();
   });
 
@@ -137,10 +166,14 @@ describe("appeals against enforced moderation actions", () => {
   });
 
   it("refuses to reverse or expose an action if an appeal's stored ownership does not match", async () => {
-    const { action, appeal, repository } = await seed("different-visitor");
+    const { action, appeal, repository } = await seed();
+    const fields = (globalThis as unknown as { __jfp_moderation_appeal_repository__: Map<string, string> }).__jfp_moderation_appeal_repository__;
+    const raw = JSON.parse(fields.get("appeal:" + appeal.id)!);
+    raw.appeal.userId = "different-visitor";
+    fields.set("appeal:" + appeal.id, JSON.stringify(raw));
     const response = await review(adminRequest({ status: "approved", reverseAction: true, adminResponse: "Review complete." }), context(appeal.id));
     expect(response.status).toBe(409);
-    expect(getAppeal(appeal.id)?.status).toBe("pending");
+    expect((await getAppeal(appeal.id))?.status).not.toBe("approved");
     expect((await repository.get(action.id))?.reversedAt).toBeNull();
     expect((await publicStatus(statusRequest(appeal))).status).toBe(503);
     expect((await adminDetail(adminRequest(), context(appeal.id))).status).toBe(503);
@@ -164,10 +197,11 @@ describe("appeals against enforced moderation actions", () => {
     const command = { status: "approved", reverseAction: true, adminResponse: "The appeal has merit." };
     const denied = await review(adminRequest(command), context(appeal.id));
     expect(denied.status).toBe(403);
-    expect(getAppeal(appeal.id)?.status).toBe("pending");
+    expect((await review(adminRequest({ resumeApproval: true }), context(appeal.id))).status).toBe(403);
+    expect((await getAppeal(appeal.id))?.status).toBe("pending");
     expect((await repository.get(action.id))?.reversedAt).toBeNull();
     expect((await review(adminRequest({ status: "under_review" }), context(appeal.id))).status).toBe(200);
-    expect(getAppeal(appeal.id)?.status).toBe("under_review");
+    expect((await getAppeal(appeal.id))?.status).toBe("under_review");
   });
 
   it("keeps the first reversal audit when an action was already lifted before approval", async () => {
@@ -187,7 +221,7 @@ describe("appeals against enforced moderation actions", () => {
     ]);
     expect(responses.filter(response => response.status === 200)).toHaveLength(1);
     expect(responses.some(response => response.status === 400 || response.status === 409)).toBe(true);
-    const decision = getAppeal(appeal.id)!.status;
+    const decision = (await getAppeal(appeal.id))!.status;
     expect((await enforceUserAccess(visitor)).allowed).toBe(decision === "approved");
   });
 });

@@ -165,11 +165,18 @@ function decodeHistory(raw: unknown, userId: string): ModerationAction[] {
 // reversals across workers without contending on unrelated visitors' leases.
 // One HSET writes history plus its immutable action -> visitor pointer, so no
 // second write can fail after the restriction has already been stored.
+// Compare a fingerprint and byte length instead of resending the old history:
+// a write stays within the provider's request limit even near storage capacity.
+// Older full-string CAS workers still operate on the same stored JSON bytes.
 const WRITE = `
 local kind = redis.call('TYPE', KEYS[1]).ok
 if kind ~= 'none' and kind ~= 'hash' then return redis.error_reply('Invalid moderation storage type') end
-local previous = redis.call('HGET', KEYS[1], ARGV[1]) or ''
-if previous ~= ARGV[2] then return 0 end
+local previous = redis.call('HGET', KEYS[1], ARGV[1])
+if previous then
+  if #previous ~= tonumber(ARGV[7]) or redis.sha1hex(previous) ~= ARGV[2] then return 0 end
+elseif ARGV[2] ~= '' or tonumber(ARGV[7]) ~= 0 then
+  return 0
+end
 local owner = redis.call('HGET', KEYS[1], ARGV[4])
 if ARGV[6] == 'create' then
   if owner then return redis.error_reply('Moderation action already indexed') end
@@ -216,8 +223,10 @@ export function createModerationRepository(config: { url?: string; token?: strin
       const action = apply(snapshot.actions);
       if (JSON.stringify(snapshot.actions) === previous) return action;
       const next = encodeHistory(userId, snapshot.actions, operation === "create");
+      const fingerprint = snapshot.raw === null ? "" : createHash("sha1").update(snapshot.raw, "utf8").digest("hex");
+      const previousBytes = snapshot.raw === null ? 0 : Buffer.byteLength(snapshot.raw, "utf8");
       const saved = await command(["EVAL", WRITE, 1, KEY, field("user", userId),
-        snapshot.raw ?? "", next, field("action", actionId), userId, operation]);
+        fingerprint, next, field("action", actionId), userId, operation, previousBytes]);
       if (saved === 1) return action;
       // A lost acknowledgment might follow a successful write; retry only an
       // explicit failed lease, never timeouts or malformed transport responses.
