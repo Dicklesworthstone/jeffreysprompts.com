@@ -7,8 +7,95 @@ import { randomBytes } from "crypto";
 // This prevents "-flag" or empty strings or "--"
 const SAFE_SKILL_ID = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
-export function shouldOutputJson(options: { json?: boolean }): boolean {
-  return options.json === true || !process.stdout.isTTY;
+/** Explicit JSON wins; raw document streams opt out of automatic JSON. */
+export function shouldOutputJson(options: { json?: boolean; raw?: boolean }): boolean {
+  return options.json === true || (options.raw !== true && !process.stdout.isTTY);
+}
+
+export const MAX_STDIN_QUERY_BYTES = 16_384;
+
+export class StdinQueryError extends Error {
+  constructor(
+    readonly code: "stdin_timeout" | "stdin_too_large" | "invalid_stdin" | "stdin_error",
+    message: string
+  ) {
+    super(message);
+    this.name = "StdinQueryError";
+  }
+}
+
+/**
+ * Read a query only for a bare jfp invocation. Commands such as render --stdin
+ * and serve own their input streams; their handlers never call this reader.
+ */
+export function readStdinQuery(
+  input: NodeJS.ReadableStream & { isTTY?: boolean; readableEnded?: boolean; destroyed?: boolean } = process.stdin,
+  timeoutMs = 30_000
+): Promise<string | null> {
+  if (input.isTTY || input.readableEnded || input.destroyed) return Promise.resolve(null);
+
+  return new Promise((resolve, reject) => {
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    let settled = false;
+    const timer = setTimeout(() => {
+      finish(new StdinQueryError("stdin_timeout", "Timed out waiting for a search query on stdin. Close the pipe or use 'jfp search <query>'."));
+    }, timeoutMs);
+
+    function finish(error?: StdinQueryError, query: string | null = null) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      input.pause();
+      input.removeListener("data", onData);
+      input.removeListener("end", onEnd);
+      input.removeListener("error", onError);
+      input.removeListener("close", onClose);
+      if (error) reject(error);
+      else resolve(query);
+    }
+
+    function onData(chunk: Uint8Array | string) {
+      const bytes = typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk;
+      if (bytes.byteLength > MAX_STDIN_QUERY_BYTES - totalBytes) {
+        finish(new StdinQueryError("stdin_too_large", `Search input exceeds ${MAX_STDIN_QUERY_BYTES} bytes. Pass a shorter query to 'jfp search'.`));
+        return;
+      }
+      totalBytes += bytes.byteLength;
+      chunks.push(Uint8Array.from(bytes));
+    }
+
+    function onEnd() {
+      const bytes = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      try {
+        const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        if (text.includes("\0")) throw new Error("Binary input");
+        // Newlines and CRLF from shell producers are query whitespace.
+        finish(undefined, text.replace(/\s+/g, " ").trim() || null);
+      } catch {
+        finish(new StdinQueryError("invalid_stdin", "Standard input must contain a UTF-8 search query, not binary data."));
+      }
+    }
+
+    function onError(error: Error) {
+      finish(new StdinQueryError("stdin_error", `Could not read search input: ${error.message}`));
+    }
+
+    function onClose() {
+      finish(new StdinQueryError("stdin_error", "Search input closed before it was complete."));
+    }
+
+    input.on("data", onData);
+    input.once("end", onEnd);
+    input.once("error", onError);
+    input.once("close", onClose);
+    input.resume();
+  });
 }
 
 /**

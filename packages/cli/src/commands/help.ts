@@ -61,7 +61,7 @@ function getHelpData() {
       ],
       copying_exporting: [
         { name: "copy <id>", description: "Copy prompt to clipboard", options: ["--fill", "--json"] },
-        { name: "render <id>", description: "Render prompt with variables", options: ["--fill", "--context", "--stdin", "--json"] },
+        { name: "render <id>", description: "Render prompt with variables; --raw prints prepared text for piping", options: ["--fill", "--context", "--stdin", "--max-context", "--raw", "--json"] },
         { name: "export [...ids]", description: "Export prompts, bundles, or workflows as markdown", options: ["--format", "--output-dir", "--all", "--bundle", "--workflow", "--inputs", "--fill", "--stdout", "--json"] },
       ],
       bundles: [
@@ -104,7 +104,9 @@ function getHelpData() {
       { command: "jfp list --category ideation", description: "List all ideation prompts" },
       { command: "jfp search 'readme documentation'", description: "Search for documentation prompts" },
       { command: "jfp search 'improve' --category ideation --tag brainstorming,improvement", description: "Match a category and any listed tag before limiting results" },
-      { command: "jfp show idea-wizard --raw", description: "Show raw prompt content" },
+      { command: "jfp show idea-wizard --raw > prompt.txt", description: "Write only prompt text; errors go to stderr" },
+      { command: "printf 'readme documentation\\n' | jfp", description: "Search a piped UTF-8 query (16 KiB maximum; 30-second deadline)" },
+      { command: "jfp render my-prompt --TARGET=app --raw > prepared.txt", description: "Pipe rendered text; explicit --json takes precedence over --raw" },
       { command: "jfp export idea-wizard --format md", description: "Export a prompt as markdown" },
       { command: "jfp workflows --json", description: "Discover ordered prompt workflows" },
       { command: "jfp workflow new-feature --json", description: "Read every step and prompt in a workflow" },
@@ -235,7 +237,8 @@ JeffreysPrompts CLI v${version}
   sections.push(formatExample("jfp export idea-wizard --format md", "Export a prompt as markdown"));
   sections.push(formatExample("jfp export --workflow new-feature --stdout", "Export an ordered workflow with handoff notes"));
   sections.push(formatExample("jfp completion --shell zsh", "Generate zsh completion script"));
-  sections.push(formatExample("jfp render my-prompt --VAR=value", "Render with variables"));
+  sections.push(formatExample("jfp render my-prompt --VAR=value --raw > prepared.txt", "Write rendered prompt text"));
+  sections.push(formatExample("printf 'readme documentation\\n' | jfp", "Search a piped query"));
   sections.push(formatExample("jfp tags suggest idea-wizard --limit 6 --json", "Suggest tags/categories (Pro)"));
   sections.push(formatExample("jfp dedupe scan --min-score 0.9 --json", "Scan for duplicates (Pro)"));
   sections.push(formatExample("jfp copy idea-wizard --fill", "Copy with interactive variable fill"));
@@ -272,6 +275,8 @@ JeffreysPrompts CLI v${version}
   sections.push(chalk.dim("  • Read bundle://getting-started in an MCP client for the complete curated prompt collection"));
   sections.push(chalk.dim("  • Read workflow://new-feature in an MCP client for the ordered prompts and handoff notes"));
   sections.push(chalk.dim("  • Auto-JSON when stdout is not a TTY (piping)"));
+  sections.push(chalk.dim("  • show/render --raw writes only prompt text; errors go to stderr. Explicit --json takes precedence."));
+  sections.push(chalk.dim("  • Bare jfp searches piped UTF-8 input (16 KiB, 30-second deadline); empty stdin shows help."));
   sections.push(chalk.dim("  • Consistent error payloads: { error: \"type\" }"));
   sections.push(chalk.dim("  • Use 'jfp suggest <task>' to find relevant prompts"));
   sections.push("");

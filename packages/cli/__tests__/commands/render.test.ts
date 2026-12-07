@@ -395,7 +395,7 @@ describe("prompt compilation through the CLI parser", () => {
     };
   });
 
-  async function invoke(args: string[], stdin?: string) {
+  async function invoke(args: string[], stdin?: string | Uint8Array) {
     const child = Bun.spawn([process.execPath, cliPath, ...args], {
       env, stdin: stdin === undefined ? "ignore" : Buffer.from(stdin), stdout: "pipe", stderr: "pipe",
     });
@@ -404,6 +404,98 @@ describe("prompt compilation through the CLI parser", () => {
     ]);
     return { stdout, stderr, exitCode };
   }
+
+  it("pipes exactly the prepared prompt and leaves stdin to explicit context rendering", async () => {
+    const result = await invoke([
+      "render", "cli-template", "--TARGET=world", "--raw", "--stdin",
+    ], "literal context: {{TARGET}}\né🚀");
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toBe(
+      "Target world; token default-token; text default-text; project authored-project; mode brief"
+      + "\n\n---\n\n## Context\n\nliteral context: {{TARGET}}\né🚀\n"
+    );
+  }, 15000);
+
+  it("preserves the original template in show --raw and honors explicit JSON", async () => {
+    const raw = await invoke(["show", "cli-template", "--raw"]);
+    expect(raw.exitCode).toBe(0);
+    expect(raw.stderr).toBe("");
+    expect(raw.stdout).toBe(
+      "Target {{TARGET}}; token {{TOKEN}}; text {{TEXT}}; project {{PROJECT_NAME}}; mode {{MODE}}\n"
+    );
+    const json = await invoke(["render", "cli-template", "--TARGET=world", "--raw=true", "--json"]);
+    expect(json.exitCode).toBe(0);
+    const payload = JSON.parse(json.stdout);
+    expect(payload.rendered).toContain("Target world");
+    expect(payload.variables).not.toHaveProperty("raw");
+  }, 15000);
+
+  it("keeps raw stdout empty on missing prompts, inputs, and invalid values", async () => {
+    for (const args of [
+      ["show", "missing", "--raw"],
+      ["render", "cli-template", "--raw"],
+      ["render", "cli-template", "--TARGET=world", "--MODE=invalid", "--raw"],
+      ["render", "cli-template", "--TARGET=world", "--context", join(testDir, "missing-context.txt"), "--raw"],
+    ]) {
+      const result = await invoke(args);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stdout).toBe("");
+      expect(result.stderr.length).toBeGreaterThan(0);
+    }
+  }, 15000);
+
+  it("searches a piped query on a bare invocation and shows help on empty stdin", async () => {
+    const result = await invoke([], "  CLI\r\n template\t ");
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe("");
+    const payload = JSON.parse(result.stdout);
+    expect(payload.query).toBe("CLI template");
+    expect(payload.results.some((prompt: { id: string }) => prompt.id === "cli-template")).toBe(true);
+    for (const stdin of [undefined, " \r\n\t "]) {
+      const empty = await invoke([], stdin);
+      expect(empty.exitCode).toBe(0);
+      expect(empty.stdout).toContain("Usage:");
+      expect(empty.stderr).toBe("");
+    }
+  }, 15000);
+
+  it("rejects oversized and malformed piped queries before searching", async () => {
+    for (const [stdin, code] of [
+      [Buffer.from("🚀".repeat(4097)), "stdin_too_large"],
+      [Buffer.from([0xc3, 0x28]), "invalid_stdin"],
+    ] as const) {
+      const result = await invoke([], stdin);
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout).code).toBe(code);
+      expect(result.stderr).toBe("");
+    }
+  }, 15000);
+
+  it("never waits for stdin when a command or explicit help was requested", async () => {
+    for (const args of [
+      ["--help"],
+      ["show", "cli-template", "--raw"],
+      ["render", "cli-template", "--TARGET=world", "--raw"],
+    ]) {
+      const child = Bun.spawn([process.execPath, cliPath, ...args], {
+        env, stdin: "pipe", stdout: "pipe", stderr: "pipe",
+      });
+      // Leave the pipe open: these commands must never start the query reader.
+      const timeout = setTimeout(() => child.kill(), 5000);
+      try {
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+        ]);
+        expect(exitCode).toBe(0);
+        expect(stderr).toBe("");
+        expect(stdout.length).toBeGreaterThan(0);
+      } finally {
+        clearTimeout(timeout);
+        child.stdin.end();
+      }
+    }
+  }, 20000);
 
   it("accepts dynamic assignments with literal zeroes, newlines, and equals signs", async () => {
     const result = await invoke([

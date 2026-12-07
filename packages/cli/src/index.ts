@@ -18,6 +18,7 @@ import { exportCommand } from "./commands/export";
 import { renderCommand } from "./commands/render";
 import { copyCommand } from "./commands/copy";
 import { parseVariables } from "./lib/variables";
+import { readStdinQuery, shouldOutputJson, StdinQueryError, writeJsonStdout } from "./lib/utils";
 import { suggestCommand } from "./commands/suggest";
 import { interactiveCommand } from "./commands/interactive";
 import { bundlesCommand, bundleShowCommand } from "./commands/bundles";
@@ -121,7 +122,7 @@ cli
 cli
   .command("show <id>", "Show a prompt")
   .option("--json", "Output JSON")
-  .option("--raw", "Output raw content")
+  .option("--raw", "Output only prompt content, including when piped (--json takes precedence)")
   .action(showCommand);
 
 const workflowInputExample = [
@@ -155,6 +156,7 @@ const renderCli = cli
   .option("--context <path>", "Append file context")
   .option("--stdin", "Read context from stdin")
   .option("--max-context <bytes>", "Max context bytes (default: 200KB)")
+  .option("--raw", "Output only the rendered prompt, including when piped (--json takes precedence)")
   .option("--json", "Output JSON")
   .action(renderCommand);
 
@@ -570,7 +572,30 @@ for (const command of [renderCli, copyCli]) {
   }
 }
 
-// Default command (no args)
-cli.command("").action(() => {
-  cli.outputHelp();
+// Only a bare invocation treats stdin as a query. Explicit commands, flags,
+// --help, render --stdin and MCP keep their existing parsing/input ownership.
+cli.command("").action(async () => {
+  if (process.argv.length > 2) {
+    cli.outputHelp();
+    return;
+  }
+
+  let query: string | null;
+  try {
+    query = await readStdinQuery();
+  } catch (error) {
+    if (!(error instanceof StdinQueryError)) throw error;
+    if (shouldOutputJson({})) {
+      await writeJsonStdout({ error: true, code: error.code, message: error.message });
+    } else {
+      console.error(error.message);
+    }
+    process.exitCode = 2;
+    return;
+  }
+  if (query === null) {
+    cli.outputHelp();
+    return;
+  }
+  await searchCommand(query, {});
 });

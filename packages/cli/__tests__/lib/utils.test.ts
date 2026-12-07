@@ -9,8 +9,11 @@ import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { mkdirSync, rmSync, readFileSync, existsSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
+import { PassThrough } from "node:stream";
 import {
   shouldOutputJson,
+  readStdinQuery,
+  MAX_STDIN_QUERY_BYTES,
   writeStdout,
   isSafeSkillId,
   resolveSafeChildPath,
@@ -41,8 +44,21 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe("shouldOutputJson", () => {
-  it("returns true when json option is true", () => {
-    expect(shouldOutputJson({ json: true })).toBe(true);
+  it("respects explicit formats before the TTY default", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+    try {
+      for (const isTTY of [true, false]) {
+        Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: isTTY });
+        expect(shouldOutputJson({})).toBe(!isTTY);
+        expect(shouldOutputJson({ raw: true })).toBe(false);
+        expect(shouldOutputJson({ json: true })).toBe(true);
+        expect(shouldOutputJson({ raw: true, json: true })).toBe(true);
+        expect(shouldOutputJson({ raw: false, json: false })).toBe(!isTTY);
+      }
+    } finally {
+      if (descriptor) Object.defineProperty(process.stdout, "isTTY", descriptor);
+      else Reflect.deleteProperty(process.stdout, "isTTY");
+    }
   });
 
   it("returns false when json option is false and stdout is TTY", () => {
@@ -61,6 +77,85 @@ describe("shouldOutputJson", () => {
     const result = shouldOutputJson({});
     // Should depend on TTY status
     expect(typeof result).toBe("boolean");
+  });
+});
+
+describe("readStdinQuery", () => {
+  function expectReleased(input: PassThrough) {
+    for (const event of ["data", "end", "error", "close"]) {
+      expect(input.listenerCount(event)).toBe(0);
+    }
+    expect(input.destroyed || input.isPaused()).toBe(true);
+  }
+
+  it("does not read from a terminal", async () => {
+    const input = new PassThrough();
+    Object.defineProperty(input, "isTTY", { value: true });
+    expect(await readStdinQuery(input, 20)).toBeNull();
+    expect(input.listenerCount("data")).toBe(0);
+    input.destroy();
+  });
+
+  it("decodes code points split between chunks and normalizes query whitespace", async () => {
+    const input = new PassThrough();
+    const query = readStdinQuery(input);
+    const bytes = Buffer.from("  idée\r\n  wizard\t東京  ");
+    const split = bytes.indexOf(Buffer.from("é")) + 1;
+    input.write(bytes.subarray(0, split));
+    input.end(bytes.subarray(split));
+    expect(await query).toBe("idée wizard 東京");
+    expectReleased(input);
+  });
+
+  it("returns no query for EOF or whitespace-only input", async () => {
+    for (const value of ["", " \r\n\t "]) {
+      const input = new PassThrough();
+      const query = readStdinQuery(input);
+      input.end(value);
+      expect(await query).toBeNull();
+      expectReleased(input);
+    }
+  });
+
+  it("accepts exactly the byte limit and rejects excess multibyte input", async () => {
+    const input = new PassThrough();
+    const query = readStdinQuery(input);
+    input.end("x".repeat(MAX_STDIN_QUERY_BYTES));
+    expect((await query)?.length).toBe(MAX_STDIN_QUERY_BYTES);
+    expectReleased(input);
+
+    const oversized = new PassThrough();
+    const failure = readStdinQuery(oversized);
+    oversized.end("🚀".repeat(MAX_STDIN_QUERY_BYTES / 4) + "x");
+    await expect(failure).rejects.toMatchObject({ code: "stdin_too_large" });
+    expectReleased(oversized);
+  });
+
+  it("rejects malformed UTF-8 and binary input", async () => {
+    for (const bytes of [Buffer.from([0xc3, 0x28]), Buffer.from("query\0binary")]) {
+      const input = new PassThrough();
+      const query = readStdinQuery(input);
+      input.end(bytes);
+      await expect(query).rejects.toMatchObject({ code: "invalid_stdin" });
+      expectReleased(input);
+    }
+  });
+
+  it("stops waiting when an input producer leaves the pipe open", async () => {
+    const input = new PassThrough();
+    await expect(readStdinQuery(input, 20)).rejects.toMatchObject({ code: "stdin_timeout" });
+    expectReleased(input);
+    input.destroy();
+  });
+
+  it("reports input failures and premature close without leaking listeners", async () => {
+    for (const error of [undefined, new Error("read failed")]) {
+      const input = new PassThrough();
+      const query = readStdinQuery(input);
+      input.destroy(error);
+      await expect(query).rejects.toMatchObject({ code: "stdin_error" });
+      expectReleased(input);
+    }
   });
 });
 

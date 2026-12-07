@@ -15,6 +15,7 @@ import {
 import { resolvePromptById } from "../lib/prompt-resolution";
 
 interface RenderOptions {
+  raw?: boolean;
   context?: string;
   stdin?: boolean;
   maxContext?: string;
@@ -74,7 +75,8 @@ export async function renderCommand(id: string, options: RenderOptions) {
           process.exit(2);
         }
         try {
-          const value = await promptForVariable(varDef, variables[varDef.name]);
+          const value = await promptForVariable(varDef, variables[varDef.name],
+            options.raw === true && options.json !== true ? { output: process.stderr } : undefined);
           variables[varDef.name] = value;
         } catch (err) {
           // User cancelled (Ctrl+C)
@@ -104,7 +106,7 @@ export async function renderCommand(id: string, options: RenderOptions) {
     } else {
       console.error(chalk.red(`Missing required variables: ${missing.join(", ")}`));
       if (!options.fill) {
-        console.log(chalk.dim("Use --fill to prompt interactively or provide --VAR=value flags"));
+        console.error(chalk.dim("Use --fill to prompt interactively or provide --VAR=value flags"));
       }
     }
     process.exit(1);

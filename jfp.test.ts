@@ -267,6 +267,7 @@ describe("CLI (jfp)", () => {
           ["export-json", ["export", "--all", "--stdout", "--json"], true],
           ["export-raw", ["export", "--all", "--stdout"], false],
           ["render-json", ["render", "pipe-regression", "--json"], true],
+          ["render-raw", ["render", "pipe-regression", "--raw"], false],
         ] as const) {
           const outputPath = join(pipeHome, `${name}-${label}.out`);
           const { stderr, exitCode } = await runPipe([...command, ...args], reader, outputPath);
@@ -277,6 +278,8 @@ describe("CLI (jfp)", () => {
           if (expectJson) {
             const parsed = parseJson<Record<string, unknown>>(text);
             expect(parsed).toBeDefined();
+          } else if (label === "show-raw" || label === "render-raw") {
+            expect(text).toBe(prompt.content + "\n");
           }
         }
       }, 60000);

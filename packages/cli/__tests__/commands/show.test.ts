@@ -53,10 +53,18 @@ describe("showCommand", () => {
     expect(payload.title).toBe("The Idea Wizard");
   });
 
-  it("outputs raw content when --raw is set", async () => {
+  it("outputs only prompt content when --raw is set, including through a pipe", async () => {
+    await showCommand("idea-wizard", { json: true });
+    const expected = JSON.parse(output.join("")).content;
+    output = [];
     await showCommand("idea-wizard", { raw: true });
-    const text = output.join("");
-    expect(text).toContain("Come up with your very best ideas");
+    expect(output.join("")).toBe(expected + "\n");
+    expect(errors).toEqual([]);
+  });
+
+  it("honors an explicit --json override alongside --raw", async () => {
+    await showCommand("idea-wizard", { raw: true, json: true });
+    expect(JSON.parse(output.join("")).id).toBe("idea-wizard");
   });
 
   it("returns not_found JSON and exits for missing prompt", async () => {

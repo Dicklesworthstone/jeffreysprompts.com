@@ -60,7 +60,7 @@ const COMMAND_OPTIONS: Record<string, string[]> = {
   search: ["--limit", "--category", "--tag", "--mine", "--saved", "--all", "--local", "--json"],
   show: ["--json", "--raw"],
   export: ["--format", "--output-dir", "--all", "--bundle", "--workflow", "--inputs", "--fill", "--stdout", "--json"],
-  render: ["--fill", "--context", "--stdin", "--max-context", "--json"],
+  render: ["--fill", "--context", "--stdin", "--max-context", "--raw", "--json"],
   copy: ["--fill", "--json"],
   suggest: ["--json", "--limit", "--category", "--tag", "--semantic"],
   bundles: ["--json"],
