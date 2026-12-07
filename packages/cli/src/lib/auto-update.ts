@@ -70,6 +70,7 @@ export function checkForUpdatesInBackground(): void {
   if (
     process.argv.includes("--json") ||
     process.argv.includes("--local") ||
+    process.argv.includes("--offline") ||
     process.argv.includes("serve") ||
     !process.stdout.isTTY
   ) {

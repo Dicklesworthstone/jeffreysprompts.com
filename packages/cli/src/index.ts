@@ -104,6 +104,7 @@ cli
   .option("--tag <tag>", "Filter by tag")
   .option("--mine", "List only your personal prompts")
   .option("--saved", "List only your saved prompts")
+  .option("--offline", "List the local catalog, or a synced account scope, without network access")
   .option("--json", "Output JSON")
   .action(listCommand);
 
@@ -115,7 +116,8 @@ cli
   .option("--mine", "Search only your personal prompts")
   .option("--saved", "Search only your saved prompts")
   .option("--all", "Search everything (public + personal)")
-  .option("--local", "Search cached and local prompts without network access")
+  .option("--local", "Search downloaded device history and local prompts without network access")
+  .option("--offline", "Search the local catalog, or the synced --mine, --saved, or --all scope, without network access")
   .option("--json", "Output JSON")
   .action(searchCommand);
 

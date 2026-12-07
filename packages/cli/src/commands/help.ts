@@ -42,8 +42,8 @@ function getHelpData() {
       "Pro unlocks personal prompts and private vault features (list/search --mine/--saved/--all, save, sync, notes, collections). The CLI is free to build and use with public prompts: https://pro.jeffreysprompts.com/pricing",
     commands: {
       listing_searching: [
-        { name: "list", description: "List all prompts (Pro: --mine/--saved)", options: ["--category", "--tag", "--mine", "--saved", "--json"] },
-        { name: "search <query>", description: "Search prompts (Pro: --mine/--saved/--all)", options: ["--limit", "--category", "--tag", "--mine", "--saved", "--all", "--local", "--json"] },
+        { name: "list", description: "List all prompts (Pro: --mine/--saved)", options: ["--category", "--tag", "--mine", "--saved", "--offline", "--json"] },
+        { name: "search <query>", description: "Search prompts (Pro: --mine/--saved/--all)", options: ["--limit", "--category", "--tag", "--mine", "--saved", "--all", "--local", "--offline", "--json"] },
         { name: "suggest <task>", description: "Suggest prompts for a task", options: ["--limit", "--category", "--tag", "--semantic", "--json"] },
       ],
       analysis: [
@@ -154,6 +154,7 @@ JeffreysPrompts CLI v${version}
   sections.push(formatCommand("search <query>", "Search prompts by query"));
   sections.push(formatCommand("suggest <task>", "Suggest prompts for a task"));
   sections.push(chalk.dim("    Filters: --category <category> --tag <tag,tag> (category AND any listed tag)"));
+  sections.push(chalk.dim("    --offline reads the local catalog. Add a personal scope to use that account’s complete sync."));
   sections.push(chalk.dim("    Pro-only flags: list --mine/--saved, search --mine/--saved/--all"));
   sections.push("");
 

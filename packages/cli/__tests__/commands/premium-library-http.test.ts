@@ -117,6 +117,50 @@ function fixture() {
 const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
 
 describe("premium library commands through the executable and canonical HTTP API", () => {
+  it("reads complete account scopes with expired credentials without any network requests", async () => {
+    const test = fixture();
+    try {
+      delete test.env.JFP_TOKEN;
+      const credentials = {
+        access_token: test.state.expectedToken, refresh_token: "refresh", email: "offline@example.com",
+        user_id: "offline-user", tier: "premium", expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      };
+      const credentialsPath = join(test.config, "credentials.json");
+      writeFileSync(credentialsPath, JSON.stringify(credentials));
+      expect((await test.run("sync")).exit).toBe(0);
+      writeFileSync(credentialsPath, JSON.stringify({ ...credentials, expires_at: date }));
+      writeFileSync(join(test.config, "config.json"), JSON.stringify({ registry: { autoRefresh: true, cacheTtl: 0 } }));
+      test.state.requests.length = 0;
+
+      const saved = await test.run("list", "--offline", "--saved");
+      expect(saved.exit).toBe(0);
+      expect(saved.payload.offline).toBe(true);
+      expect(ids(saved.payload.prompts)).toEqual(["mine-saved", "public-saved", "saved-private"]);
+      const mine = await test.run("search", "nebula", "--mine", "--offline");
+      expect(mine.exit).toBe(0);
+      expect(mine.payload.offline).toBe(true);
+      expect(ids(mine.payload.results)).toEqual(["mine-only", "mine-saved"]);
+      const all = await test.run("search", "nebula", "--offline", "--all", "--limit", "20");
+      expect(all.exit).toBe(0);
+      expect(ids(all.payload.results)).toEqual(["mine-only", "mine-saved", "pack-only", "public-saved", "public-unsaved", "saved-private"]);
+
+      // Same device, different identity: private records cannot enter results.
+      test.env.JFP_TOKEN = "other-account";
+      for (const args of [["list", "--saved"], ["search", "nebula", "--all"]]) {
+        const other = await test.run(...args, "--offline");
+        expect(other.exit).not.toBe(0);
+        expect(other.payload.code).toBe("offline_scope_unavailable");
+      }
+      const catalog = await test.run("list", "--offline");
+      expect(ids(catalog.payload.prompts)).toEqual(["public-saved", "public-unsaved"]);
+      const publicSearch = await test.run("search", "nebula", "--offline");
+      expect(ids(publicSearch.payload.results)).toEqual(["public-saved", "public-unsaved"]);
+      expect(test.state.requests).toEqual([]);
+    } finally {
+      test.server.stop(true);
+    }
+  }, 30000);
+
   it("preserves category and tag filters across current-account scopes and offline fallback", async () => {
     const test = fixture();
     try {

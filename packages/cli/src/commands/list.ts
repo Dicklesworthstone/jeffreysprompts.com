@@ -4,10 +4,9 @@ import chalk from "chalk";
 import { isLoggedIn } from "../lib/credentials";
 import { shouldOutputJson, writeStdout } from "../lib/utils";
 import { loadRegistry } from "../lib/registry-loader";
-import { loadPremiumLibrary, PremiumLibraryError } from "../lib/premium-library";
+import { loadDiscoveryLibrary, PremiumLibraryError } from "../lib/premium-library";
 import {
   toOfflineLibraryPrompt,
-  readOfflineScopes,
   readSyncMeta,
   getLibraryAccount,
   formatSyncAge,
@@ -20,6 +19,7 @@ interface ListOptions {
   json?: boolean;
   mine?: boolean;
   saved?: boolean;
+  offline?: boolean;
 }
 
 function writeJson(payload: Record<string, unknown>): Promise<void> {
@@ -57,35 +57,20 @@ async function fetchPromptList(
 ): Promise<FetchResult> {
   let failure: unknown;
   try {
-    const prompts = await loadPremiumLibrary({
-      scope: scopes.length > 1 ? "all" : scopes[0] === "saved" ? "saved" : "mine",
-      registry,
-    });
+    const { prompts, offline } = await loadDiscoveryLibrary(scopes, registry, options.offline === true);
     return {
-      prompts: prompts.filter((prompt) => scopes.some((scope) => prompt.sources?.includes(scope)))
-        .map((prompt) => ({ ...toOfflineLibraryPrompt(prompt), sources: prompt.sources })),
+      prompts: prompts.map((prompt) => ({ ...toOfflineLibraryPrompt(prompt), sources: prompt.sources })),
+      offline,
+      offlineAge: offline ? formatSyncAge(readSyncMeta(process.env, await getLibraryAccount())?.lastSync) : undefined,
     };
   } catch (err) {
     failure = err;
   }
 
   const error = failure instanceof PremiumLibraryError ? failure : null;
-  let message = failure instanceof Error ? failure.message : "Failed to load your library";
-  let code = error?.status === 401 ? "not_authenticated"
-    : error?.status === 403 ? "premium_required"
-    : error?.code === "invalid_response" ? "invalid_response" : "api_error";
-  if (error?.status === 0 || (error?.status ?? 0) >= 500) {
-    const cached = await readOfflineScopes(scopes);
-    if (cached !== null) {
-      return {
-        prompts: cached.map((prompt) => ({ ...toOfflineLibraryPrompt(prompt), sources: prompt.sources })),
-        offline: true,
-        offlineAge: formatSyncAge(readSyncMeta(process.env, await getLibraryAccount())?.lastSync),
-      };
-    }
-    code = "offline_scope_unavailable";
-    message = "No complete offline snapshot exists for this scope and account. Run 'jfp sync' online, or use 'jfp search --local' to search cached content.";
-  }
+  const message = failure instanceof Error ? failure.message : "Failed to load your library";
+  const code = error?.status === 401 ? "not_authenticated"
+    : error?.status === 403 ? "premium_required" : error?.code ?? "api_error";
   if (allowFailure) return { prompts: [], warning: message };
 
   // Output errors must propagate rather than being mistaken for API failures.
@@ -98,12 +83,12 @@ async function fetchPromptList(
 }
 
 export async function listCommand(options: ListOptions) {
-  const loggedIn = await isLoggedIn();
-  const registry = await loadRegistry(process.env, { includeAccountCache: !loggedIn });
+  const loggedIn = !options.offline && await isLoggedIn();
+  const registry = await loadRegistry(process.env, { offline: options.offline, includeAccountCache: !loggedIn && !options.offline });
   let results = registry.prompts;
   const wantsMine = options.mine === true;
   const wantsSaved = options.saved === true;
-  if ((wantsMine || wantsSaved) && !loggedIn) {
+  if ((wantsMine || wantsSaved) && !loggedIn && !options.offline) {
     if (shouldOutputJson(options)) {
       await writeJsonError("not_authenticated", "You must be logged in to list personal prompts");
     } else {
@@ -114,7 +99,7 @@ export async function listCommand(options: ListOptions) {
   }
 
   let fetched: FetchResult | undefined;
-  if (loggedIn) {
+  if (loggedIn || (options.offline && (wantsMine || wantsSaved))) {
     const scopes: LibrarySource[] = wantsMine && wantsSaved ? ["mine", "saved"] : wantsSaved ? ["saved"] : ["mine"];
     fetched = await fetchPromptList(scopes, registry.prompts, options, !wantsMine && !wantsSaved);
     if (wantsMine || wantsSaved) {
@@ -129,7 +114,7 @@ export async function listCommand(options: ListOptions) {
     await writeJson({
       prompts: results,
       count: results.length,
-      ...(fetched?.offline ? { offline: true, offlineAge: fetched.offlineAge } : {}),
+      ...((options.offline || fetched?.offline) ? { offline: true, offlineAge: fetched?.offlineAge } : {}),
       ...(fetched?.warning ? { warning: fetched.warning } : {}),
     });
     return;

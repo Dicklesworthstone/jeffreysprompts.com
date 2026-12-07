@@ -7,9 +7,9 @@ import { type Prompt } from "@jeffreysprompts/core/prompts";
 import chalk from "chalk";
 import { shouldOutputJson, writeJsonStdout } from "../lib/utils";
 import { isLoggedIn, loadCredentials } from "../lib/credentials";
-import { toOfflineLibraryPrompt, readOfflineScopes, type LibrarySource, type SyncedPrompt } from "../lib/offline";
+import { toOfflineLibraryPrompt, type LibrarySource, type SyncedPrompt } from "../lib/offline";
 import { loadRegistry } from "../lib/registry-loader";
-import { loadPremiumLibrary, PremiumLibraryError } from "../lib/premium-library";
+import { loadDiscoveryLibrary, PremiumLibraryError } from "../lib/premium-library";
 
 function writeJson(payload: Record<string, unknown>, pretty = false): Promise<void> {
   return writeJsonStdout(payload, pretty);
@@ -28,6 +28,7 @@ interface SearchOptions {
   saved?: boolean;
   all?: boolean;
   local?: boolean;
+  offline?: boolean;
 }
 
 type SearchFilters = Pick<CoreSearchOptions, "category" | "tags">;
@@ -88,14 +89,16 @@ async function searchPersonal(
   scopes: LibrarySource[],
   registry: Prompt[],
   limit: number,
-  filters: SearchFilters
+  filters: SearchFilters,
+  offline: boolean,
 ): Promise<PersonalSearchResult> {
-  let records: SyncedPrompt[];
   try {
-    records = await loadPremiumLibrary({
-      scope: scopes.length > 1 ? "all" : scopes[0] === "saved" ? "saved" : "mine",
-      registry,
-    });
+    const library = await loadDiscoveryLibrary(scopes, registry, offline);
+    return {
+      results: searchLibrary(query, library.prompts, scopes, limit, filters),
+      offline: library.offline,
+      ...(library.offline && !offline ? { message: "Network unavailable; searching your complete synced library." } : {}),
+    };
   } catch (err) {
     const error = err instanceof PremiumLibraryError ? err : null;
     if (error?.status === 401) {
@@ -104,22 +107,11 @@ async function searchPersonal(
     if (error?.status === 403) {
       return { results: [], code: "premium_required", message: "Personal prompt search requires a premium subscription" };
     }
-    if (error?.status === 0 || (error?.status ?? 0) >= 500) {
-      const cached = await readOfflineScopes(scopes);
-      if (cached !== null) {
-        return { results: searchLibrary(query, cached, scopes, limit, filters), offline: true, message: "Network unavailable; searching your complete synced library." };
-      }
-      return {
-        results: [], code: "offline_scope_unavailable",
-        message: "No complete offline snapshot exists for this scope and account. Run 'jfp sync' online, or use 'jfp search --local' to search cached content.",
-      };
-    }
     return {
-      results: [], code: error?.code === "invalid_response" ? "invalid_response" : "api_error",
+      results: [], code: error?.code ?? "api_error",
       message: err instanceof Error ? err.message : "Failed to search your library",
     };
   }
-  return { results: searchLibrary(query, records, scopes, limit, filters) };
 }
 
 function mergeResults(local: MergedSearchResult[], personal: MergedSearchResult[], limit: number): MergedSearchResult[] {
@@ -153,21 +145,22 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
   const searchSaved = options.saved === true;
   const wantsLocalOnly = options.local === true;
   const searchAllExplicit = options.all === true;
-  if (wantsLocalOnly && (searchMine || searchSaved || searchAllExplicit)) {
-    const message = "--local cannot be combined with --mine, --saved, or --all.";
+  if (wantsLocalOnly && (searchMine || searchSaved || searchAllExplicit || options.offline)) {
+    const message = "--local cannot be combined with --mine, --saved, --all, or --offline.";
     if (shouldOutputJson(options)) await writeJsonError("invalid_scope", message);
     else console.error(chalk.red(message));
     process.exit(1);
   }
 
-  const loggedIn = wantsLocalOnly ? false : await isLoggedIn();
-  const registry = await loadRegistry(process.env, { offline: wantsLocalOnly, includeAccountCache: !loggedIn, includeDeviceHistory: wantsLocalOnly });
-  const creds = loggedIn ? await loadCredentials() : null;
+  const offline = options.offline === true;
+  const loggedIn = !offline && !wantsLocalOnly && await isLoggedIn();
+  const registry = await loadRegistry(process.env, { offline: wantsLocalOnly || offline, includeAccountCache: !loggedIn && !offline, includeDeviceHistory: wantsLocalOnly });
+  const creds = loggedIn && !process.env.JFP_TOKEN ? await loadCredentials() : null;
   const isPremium = creds?.tier === "premium";
   const canAttemptPersonalSearch = isPremium || Boolean(process.env.JFP_TOKEN);
   const searchAll = searchAllExplicit || (isPremium && !searchMine && !searchSaved && !wantsLocalOnly);
   const explicitPersonal = searchMine || searchSaved || searchAllExplicit;
-  if (explicitPersonal && !loggedIn) {
+  if (explicitPersonal && !loggedIn && !offline) {
     if (shouldOutputJson(options)) {
       await writeJsonError("not_authenticated", "You must be logged in to search personal prompts", { hint: "Run 'jfp login' to sign in" });
     } else {
@@ -189,7 +182,7 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
   }
 
   const shouldSearchLocal = wantsLocalOnly || searchAll || (!searchMine && !searchSaved);
-  const shouldSearchPersonal = canAttemptPersonalSearch && (searchMine || searchSaved || searchAll) && !wantsLocalOnly;
+  const shouldSearchPersonal = (canAttemptPersonalSearch || offline) && (searchMine || searchSaved || searchAll) && !wantsLocalOnly;
   const local = shouldSearchLocal
     ? searchLocal(query, limit * 2, buildScorerIndex(registry.prompts), new Map(registry.prompts.map((prompt) => [prompt.id, prompt])), filters)
     : [];
@@ -197,7 +190,7 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
   if (shouldSearchPersonal) {
     const scopes: LibrarySource[] = searchAll ? ["mine", "saved", "pack"]
       : searchMine && searchSaved ? ["mine", "saved"] : searchMine ? ["mine"] : ["saved"];
-    personal = await searchPersonal(query, scopes, registry.prompts, limit * 2, filters);
+    personal = await searchPersonal(query, scopes, registry.prompts, limit * 2, filters, offline);
   }
   if (personal.code && explicitPersonal) {
     if (shouldOutputJson(options)) await writeJsonError(personal.code, personal.message || "Personal search failed");
@@ -209,12 +202,12 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
   if (shouldOutputJson(options)) {
     await writeJson({
       results, query, authenticated: loggedIn,
-      ...(personal.offline ? { offline: true } : {}),
+      ...((offline || personal.offline) ? { offline: true } : {}),
       ...(personal.message ? { warning: personal.message } : {}),
     }, true);
     return;
   }
-  if (personal.offline) console.log(chalk.cyan(`📡 Offline mode: ${personal.message}\n`));
+  if (personal.offline && personal.message) console.log(chalk.cyan(`📡 Offline mode: ${personal.message}\n`));
   else if (personal.message) console.log(chalk.yellow(`Warning: ${personal.message}\n`));
   if (!results.length) {
     console.log(chalk.yellow("No prompts found."));
@@ -231,7 +224,7 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
     if (result.matchedFields?.length) console.log(chalk.dim(`Matched: ${result.matchedFields.join(", ")}`));
     console.log();
   }
-  if (!loggedIn && !wantsLocalOnly) {
+  if (!loggedIn && !wantsLocalOnly && !offline) {
     console.log(chalk.dim("Tip: Log in with 'jfp login' to search your personal prompts too"));
   }
 }

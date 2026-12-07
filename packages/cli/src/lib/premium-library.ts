@@ -1,11 +1,11 @@
 import type { Prompt } from "@jeffreysprompts/core/prompts";
 import { ApiClient } from "./api-client";
-import { getLibraryAccount, isLibrarySource, normalizeSyncedPrompt, type LibrarySource, type SyncedPrompt } from "./offline";
+import { getLibraryAccount, readOfflineScopes, isLibrarySource, normalizeSyncedPrompt, type LibrarySource, type SyncedPrompt } from "./offline";
 
 export type PremiumLibraryScope = "all" | "mine" | "saved";
 
 export class PremiumLibraryError extends Error {
-  constructor(message: string, readonly status: number, readonly code: "invalid_response" | "api_error" = "api_error") {
+  constructor(message: string, readonly status: number, readonly code: "invalid_response" | "api_error" | "offline_scope_unavailable" = "api_error") {
     super(message);
   }
 }
@@ -147,4 +147,25 @@ export async function loadPremiumLibrary(options: {
   }
   await checkAccount();
   return [...byId.values()].filter((prompt) => prompt.sources!.length > 0);
+}
+
+/** Discovery can use a complete account snapshot explicitly or during a network outage. */
+export async function loadDiscoveryLibrary(scopes: LibrarySource[], registry: Prompt[], offline: boolean) {
+  if (!offline) {
+    try {
+      const scope = scopes.length > 1 ? "all" : scopes[0] === "saved" ? "saved" : "mine";
+      const prompts = await loadPremiumLibrary({ scope, registry });
+      return { prompts: prompts.filter((prompt) => scopes.some((source) => prompt.sources?.includes(source))), offline: false };
+    } catch (error) {
+      if (!(error instanceof PremiumLibraryError) || (error.status !== 0 && error.status < 500)) throw error;
+    }
+  }
+  const prompts = await readOfflineScopes(scopes);
+  if (prompts === null) {
+    throw new PremiumLibraryError(
+      "No complete offline snapshot exists for this scope and account. Run 'jfp sync' online, or use 'jfp search --local' to search cached content.",
+      0, "offline_scope_unavailable",
+    );
+  }
+  return { prompts, offline: true };
 }
