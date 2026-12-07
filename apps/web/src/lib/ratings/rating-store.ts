@@ -3,20 +3,11 @@ import { z } from "zod";
 
 export type RatingValue = "up" | "down";
 
-export type RatingContentType =
-  | "prompt"
-  | "bundle"
-  | "workflow"
-  | "collection"
-  | "skill";
+export const RATING_CONTENT_TYPES = [
+  "prompt", "community-prompt", "bundle", "workflow", "collection", "skill",
+] as const;
 
-export const RATING_CONTENT_TYPES: RatingContentType[] = [
-  "prompt",
-  "bundle",
-  "workflow",
-  "collection",
-  "skill",
-];
+export type RatingContentType = (typeof RATING_CONTENT_TYPES)[number];
 
 export function isRatingContentType(value: string): value is RatingContentType {
   return RATING_CONTENT_TYPES.includes(value as RatingContentType);
@@ -210,7 +201,7 @@ export class RatingStoreUnavailableError extends Error {
 
 const ratingSchema = z.object({
   id: z.string(),
-  contentType: z.enum(["prompt", "bundle", "workflow", "collection", "skill"]),
+  contentType: z.enum(RATING_CONTENT_TYPES),
   contentId: z.string(),
   userId: z.string(),
   value: z.enum(["up", "down"]),

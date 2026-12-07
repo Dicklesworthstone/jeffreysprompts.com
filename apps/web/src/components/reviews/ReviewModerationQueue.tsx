@@ -40,7 +40,8 @@ function errorMessage(status: number, message?: string): string {
 }
 
 function contentPath(type: RatingContentType, id: string, locale: string): string | null {
-  const section = type === "prompt" ? "prompts" : type === "bundle" ? "bundles" : type === "workflow" ? "workflows" : null;
+  const section = type === "community-prompt" ? "swap-meet"
+    : type === "prompt" ? "prompts" : type === "bundle" ? "bundles" : type === "workflow" ? "workflows" : null;
   if (!section) return null;
   return (locale === "en" ? "" : "/" + locale) + "/" + section + "/" + encodeURIComponent(id);
 }

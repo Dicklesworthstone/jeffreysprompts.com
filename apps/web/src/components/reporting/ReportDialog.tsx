@@ -28,7 +28,7 @@ import { useToast } from "@/components/ui/toast";
 import { useIsSmallScreen } from "@/hooks/useIsMobile";
 import { cn } from "@/lib/utils";
 
-type ReportContentType = "prompt" | "bundle" | "workflow" | "collection";
+import type { ReportContentType } from "@/lib/reporting/report-store";
 
 const REPORT_REASONS = [
   { value: "spam", label: "Spam or misleading content" },

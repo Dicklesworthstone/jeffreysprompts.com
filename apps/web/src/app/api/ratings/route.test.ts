@@ -156,7 +156,7 @@ describe("ratings API route", () => {
     expect((await response.json()).success).toBeUndefined();
   });
 
-  it("accepts rating submissions and updates summary", async () => {
+  it.each(["prompt", "community-prompt"])("persists %s votes and reads back the user rating", async (contentType) => {
     const contentId = "prompt-3";
     const submitRequest = makeRequest("http://localhost/api/ratings", {
       method: "POST",
@@ -165,7 +165,7 @@ describe("ratings API route", () => {
         cookie: `${USER_ID_COOKIE_NAME}=${createUserIdCookieValue("user-3")}`,
       },
       body: JSON.stringify({
-        contentType: "prompt",
+        contentType,
         contentId,
         value: "up",
       }),
@@ -180,7 +180,7 @@ describe("ratings API route", () => {
     expect(submitPayload.summary.total).toBe(1);
 
     const getRequest = makeRequest(
-      `http://localhost/api/ratings?contentType=prompt&contentId=${contentId}`,
+      `http://localhost/api/ratings?contentType=${contentType}&contentId=${contentId}`,
       {
         headers: {
           cookie: `${USER_ID_COOKIE_NAME}=${createUserIdCookieValue("user-3")}`,

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { RATING_CONTENT_TYPES } from "../ratings/rating-store";
 import * as memory from "./review-store";
 import type {
   Review, ReviewSummary, ReviewVote, SubmitReviewInput, SubmitReviewResult,
@@ -31,7 +32,7 @@ export class ReviewStoreUnavailableError extends Error {
 const timestamp = z.iso.datetime().refine(value => new Date(value).toISOString() === value);
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const reviewSchema = z.object({
-  id: z.string(), contentType: z.enum(["prompt", "bundle", "workflow", "collection", "skill"]),
+  id: z.string(), contentType: z.enum(RATING_CONTENT_TYPES),
   contentId: z.string(), userId: z.string(), displayName: z.string().nullable(),
   rating: z.enum(["up", "down"]), content: z.string(), createdAt: timestamp, updatedAt: timestamp,
   helpfulCount: count, notHelpfulCount: count, reported: z.boolean(),

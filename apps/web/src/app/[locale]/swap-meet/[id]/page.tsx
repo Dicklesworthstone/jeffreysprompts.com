@@ -20,7 +20,6 @@ import {
   Eye,
   BookmarkPlus,
   Share2,
-  Flag,
   User,
   Calendar,
   Tag,
@@ -31,6 +30,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
+import { useRating } from "@/hooks/use-rating";
+import { ReportDialog } from "@/components/reporting/ReportDialog";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
@@ -58,14 +59,18 @@ function formatDate(dateString: string): string {
 
 export default function CommunityPromptDetailPage() {
   const params = useParams();
+  return <CommunityPromptDetail key={String(params.id)} promptId={String(params.id)} />;
+}
+
+function CommunityPromptDetail({ promptId }: { promptId: string }) {
   const router = useRouter();
   const locale = useLocale();
-  const { success, error: toastError, info, warning } = useToast();
+  const { success, error: toastError, info } = useToast();
   const [copied, setCopied] = useState(false);
-  const [userRating, setUserRating] = useState<"up" | "down" | null>(null);
-
-  const promptId = params.id as string;
   const prompt = getCommunityPrompt(promptId);
+  const { userRating, rate, remove, loading: ratingPending, error: ratingError } = useRating({
+    contentType: "community-prompt", contentId: promptId, enabled: !!prompt,
+  });
   const relatedPrompts: CommunityPrompt[] = getRelatedCommunityPrompts(promptId);
 
   useEffect(() => {
@@ -90,15 +95,6 @@ export default function CommunityPromptDetailPage() {
       toastError("Failed to copy", "Please try again");
     }
   }, [prompt, success, toastError]);
-
-  const handleRate = useCallback((rating: "up" | "down") => {
-    setUserRating((prev) => (prev === rating ? null : rating));
-    success(
-      rating === "up" ? "Thanks for the feedback!" : "Thanks for the feedback",
-      "Your rating helps improve recommendations",
-      { duration: 3000 }
-    );
-  }, [success]);
 
   const handleSaveUnavailable = useCallback(() => {
     info(
@@ -132,14 +128,6 @@ export default function CommunityPromptDetailPage() {
 
     toastError("Unable to share", "Please try again.");
   }, [promptId, success, toastError]);
-
-  const handleReportUnavailable = useCallback(() => {
-    warning(
-      "Reporting not available",
-      "Reporting community prompts from Swap Meet is not wired up yet.",
-      { duration: 3500 }
-    );
-  }, [warning]);
 
   if (!prompt) {
     return (
@@ -355,7 +343,9 @@ export default function CommunityPromptDetailPage() {
                 <Button
                   variant={userRating === "up" ? "default" : "outline"}
                   size="lg"
-                  onClick={() => handleRate("up")}
+                  disabled={ratingPending}
+                  aria-pressed={userRating === "up"}
+                  onClick={() => void (userRating === "up" ? remove() : rate("up"))}
                   className={cn(
                     userRating === "up" && "bg-emerald-600 hover:bg-emerald-700"
                   )}
@@ -366,7 +356,9 @@ export default function CommunityPromptDetailPage() {
                 <Button
                   variant={userRating === "down" ? "default" : "outline"}
                   size="lg"
-                  onClick={() => handleRate("down")}
+                  disabled={ratingPending}
+                  aria-pressed={userRating === "down"}
+                  onClick={() => void (userRating === "down" ? remove() : rate("down"))}
                   className={cn(
                     userRating === "down" && "bg-red-600 hover:bg-red-700"
                   )}
@@ -375,17 +367,11 @@ export default function CommunityPromptDetailPage() {
                   Not helpful
                 </Button>
                 <div className="ml-auto">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="text-neutral-500"
-                    onClick={handleReportUnavailable}
-                  >
-                    <Flag className="mr-2 h-4 w-4" />
-                    Report
-                  </Button>
+                  <ReportDialog contentType="community-prompt" contentId={prompt.id}
+                    contentTitle={prompt.title} triggerSize="sm" showLabel />
                 </div>
               </div>
+              {ratingError && <p role="alert" className="mt-3 text-sm text-red-600">{ratingError}</p>}
             </CardContent>
           </Card>
 

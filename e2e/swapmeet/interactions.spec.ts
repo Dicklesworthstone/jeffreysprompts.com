@@ -38,7 +38,9 @@ test.describe("Swap Meet - Interactions", () => {
 
     await logger.step("switch to not helpful", async () => {
       await notHelpfulButton.click();
-      await expect(notHelpfulButton).toHaveClass(/bg-red-600/);
+      await expect(notHelpfulButton).toHaveAttribute("aria-pressed", "true");
+      await page.reload();
+      await expect(notHelpfulButton).toHaveAttribute("aria-pressed", "true");
     });
   });
 
@@ -52,7 +54,8 @@ test.describe("Swap Meet - Interactions", () => {
 
   test("report action is available", async ({ page, logger }) => {
     await logger.step("verify report button", async () => {
-      await expect(page.getByRole("button", { name: "Report" })).toBeVisible();
+      await page.getByRole("button", { name: "Report this content" }).click();
+      await expect(page.getByRole("dialog", { name: "Report this content" })).toBeVisible();
     });
   });
 });

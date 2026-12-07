@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { getRatingSummaries, RatingStoreUnavailableError, type RatingSummary, type RatingContentType } from "@/lib/ratings/rating-store";
+import { getRatingSummaries, RatingStoreUnavailableError, type RatingSummary, isRatingContentType } from "@/lib/ratings/rating-store";
+import { communityPrompts } from "@/lib/swap-meet/data";
 import { prompts } from "@jeffreysprompts/core/prompts/registry";
 import { bundles } from "@jeffreysprompts/core/prompts/bundles";
 import { workflows } from "@jeffreysprompts/core/prompts/workflows";
@@ -28,21 +29,17 @@ export async function GET(request: NextRequest) {
       status: 400, headers: { "Cache-Control": "no-store" },
     });
   }
-  const contentTypeParam = searchParams.get("contentType") ?? "prompt";
-
-  // Validate content type before casting
-  const validTypes: RatingContentType[] = ["prompt", "bundle", "workflow", "collection", "skill"];
-  if (!validTypes.includes(contentTypeParam as RatingContentType)) {
+  const contentType = searchParams.get("contentType") ?? "prompt";
+  if (!isRatingContentType(contentType)) {
     return NextResponse.json({ error: "Invalid content type." }, { status: 400 });
   }
-
-  // Safe to cast after validation
-  const contentType = contentTypeParam as RatingContentType;
 
   // Get all content IDs based on type
   let contentIds: string[] = [];
   if (contentType === "prompt") {
     contentIds = prompts.map((p) => p.id);
+  } else if (contentType === "community-prompt") {
+    contentIds = communityPrompts.map((prompt) => prompt.id);
   } else if (contentType === "bundle") {
     contentIds = bundles.map((bundle) => bundle.id);
   } else if (contentType === "workflow") {

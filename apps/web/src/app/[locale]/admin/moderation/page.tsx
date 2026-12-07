@@ -630,6 +630,7 @@ function ContentReportsPanel({ authHeaders }: { authHeaders: Record<string, stri
               >
                 <option value="all">All types</option>
                 <option value="prompt">Prompts</option>
+                <option value="community-prompt">Community prompts</option>
                 <option value="bundle">Bundles</option>
                 <option value="workflow">Workflows</option>
                 <option value="collection">Collections</option>
@@ -919,7 +920,8 @@ function ReportCard({
   onNotesChange: (value: string) => void;
 }) {
   const locale = useLocale();
-  const section = report.contentType === "prompt" ? "prompts"
+  const section = report.contentType === "community-prompt" ? "swap-meet"
+    : report.contentType === "prompt" ? "prompts"
     : report.contentType === "bundle" ? "bundles" : report.contentType === "workflow" ? "workflows" : null;
   const href = section
     ? (locale === "en" ? "" : "/" + locale) + "/" + section + "/" + encodeURIComponent(report.contentId)

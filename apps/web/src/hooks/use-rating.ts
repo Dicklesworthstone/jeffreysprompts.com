@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useCallback, useEffect, useRef } from "react";
-import type { RatingValue, RatingSummary } from "@/lib/ratings/rating-store";
+import type { RatingValue, RatingSummary, RatingContentType } from "@/lib/ratings/rating-store";
 import { publishRatingUpdate, subscribeToRatingUpdates } from "@/lib/ratings/rating-events";
 
 interface RatingState {
@@ -12,7 +12,7 @@ interface RatingState {
 }
 
 interface UseRatingOptions {
-  contentType: "prompt" | "bundle" | "workflow" | "collection" | "skill";
+  contentType: RatingContentType;
   contentId: string;
   enabled?: boolean;
 }
