@@ -8,6 +8,7 @@ import { workflows } from "@jeffreysprompts/core/prompts/workflows";
 export interface RatingSummariesResponse {
   summaries: Record<string, RatingSummary>;
   generated_at: string;
+  refresh_nonce?: string;
 }
 
 /**
@@ -21,6 +22,12 @@ export interface RatingSummariesResponse {
  */
 export async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
+  const refreshNonce = searchParams.get("_refresh");
+  if (refreshNonce !== null && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(refreshNonce)) {
+    return NextResponse.json({ error: "Invalid refresh token." }, {
+      status: 400, headers: { "Cache-Control": "no-store" },
+    });
+  }
   const contentTypeParam = searchParams.get("contentType") ?? "prompt";
 
   // Validate content type before casting
@@ -61,11 +68,13 @@ export async function GET(request: NextRequest) {
     {
       summaries,
       generated_at: new Date().toISOString(),
+      ...(refreshNonce ? { refresh_nonce: refreshNonce } : {}),
     } satisfies RatingSummariesResponse,
     {
       headers: {
-        // Cache for 30 seconds on edge, allow stale while revalidate for 60s
-        "Cache-Control": "public, s-maxage=30, stale-while-revalidate=60",
+        // A unique refresh after voting must observe a fresh snapshot. Normal
+        // catalog reads retain the shared edge cache.
+        "Cache-Control": refreshNonce ? "no-store" : "public, s-maxage=30, stale-while-revalidate=60",
       },
     }
   );

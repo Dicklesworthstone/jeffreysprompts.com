@@ -5,6 +5,7 @@ import {
   getUserRating,
   isRatingContentType,
   RatingStoreUnavailableError,
+  removeRating,
   submitRating,
 } from "@/lib/ratings/rating-store";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
@@ -28,6 +29,28 @@ function unavailableResponse() {
     { error: new RatingStoreUnavailableError().message },
     { status: 503, headers: { "Retry-After": "5", "Cache-Control": "no-store" } }
   );
+}
+
+function mutationResponse(body: unknown, init?: ResponseInit) {
+  const response = NextResponse.json(body, init);
+  response.headers.set("Cache-Control", "private, no-store");
+  return response;
+}
+
+async function checkWriteQuota(request: NextRequest) {
+  const clientIp = getTrustedClientIp(request);
+  const rateLimit = await ratingRateLimiter.check(clientIp);
+  if (rateLimit.backendUnavailable) return unavailableResponse();
+  if (!rateLimit.allowed) {
+    return mutationResponse(
+      { error: "Too many requests. Please try again later." },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
+      }
+    );
+  }
+  return null;
 }
 
 export const GET = withUserId(async function GET(request: NextRequest) {
@@ -80,18 +103,8 @@ export const GET = withUserId(async function GET(request: NextRequest) {
 });
 
 export const POST = withUserId(async function POST(request: NextRequest) {
-  const clientIp = getTrustedClientIp(request);
-  const rateLimit = await ratingRateLimiter.check(clientIp);
-  if (rateLimit.backendUnavailable) return unavailableResponse();
-  if (!rateLimit.allowed) {
-    return NextResponse.json(
-      { error: "Too many requests. Please try again later." },
-      {
-        status: 429,
-        headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
-      }
-    );
-  }
+  const quotaResponse = await checkWriteQuota(request);
+  if (quotaResponse) return quotaResponse;
 
   let payload: Record<string, unknown>;
 
@@ -151,4 +164,47 @@ export const POST = withUserId(async function POST(request: NextRequest) {
   }
 
   return response;
+});
+
+/** Remove only the signed visitor's vote; repeating the request is harmless. */
+export const DELETE = withUserId(async function DELETE(request: NextRequest) {
+  const quotaResponse = await checkWriteQuota(request);
+  if (quotaResponse) return quotaResponse;
+
+  let payload: Record<string, unknown>;
+  try {
+    payload = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return mutationResponse({ error: "Invalid JSON body." }, { status: 400 });
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return mutationResponse({ error: "Invalid JSON body." }, { status: 400 });
+  }
+
+  const contentType = typeof payload.contentType === "string" ? normalizeText(payload.contentType) : "";
+  const contentId = typeof payload.contentId === "string" ? normalizeText(payload.contentId) : "";
+  if (!contentType || !contentId) {
+    return mutationResponse({ error: "contentType and contentId are required." }, { status: 400 });
+  }
+  if (!isRatingContentType(contentType)) {
+    return mutationResponse({ error: "Invalid content type." }, { status: 400 });
+  }
+  if (contentId.length > MAX_ID_LENGTH) {
+    return mutationResponse({ error: "Invalid content id." }, { status: 400 });
+  }
+
+  // Never create an identity for removal or accept ownership from the body.
+  // Restricted visitors may still withdraw their own contributions.
+  const userId = getUserIdFromRequest(request);
+  if (!userId) {
+    return mutationResponse({ error: "Authentication required to remove a rating." }, { status: 401 });
+  }
+
+  try {
+    const result = await removeRating({ contentType, contentId, userId });
+    return mutationResponse({ success: true, rating: result.rating, summary: result.summary });
+  } catch (error) {
+    if (error instanceof RatingStoreUnavailableError) return unavailableResponse();
+    throw error;
+  }
 });

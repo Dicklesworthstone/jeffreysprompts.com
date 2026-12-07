@@ -52,6 +52,30 @@ describe("GET /api/ratings/summaries", () => {
     expect(cacheControl).toContain("s-maxage=30");
   });
 
+  it("echoes a unique refresh receipt and bypasses caching after a vote changes", async () => {
+    const contentId = prompts[0].id;
+    const refreshNonce = crypto.randomUUID();
+    await ratingStore.submitRating({ contentType: "prompt", contentId, userId: "reader", value: "up" });
+    const response = await GET(makeRequest(`_refresh=${refreshNonce}`));
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(await response.json()).toMatchObject({
+      refresh_nonce: refreshNonce,
+      summaries: { [contentId]: { upvotes: 1, total: 1 } },
+    });
+
+    await ratingStore.removeRating({ contentType: "prompt", contentId, userId: "reader" });
+    const nextNonce = crypto.randomUUID();
+    const afterRemoval = await GET(makeRequest(`_refresh=${nextNonce}`));
+    expect(await afterRemoval.json()).toMatchObject({ refresh_nonce: nextNonce, summaries: {} });
+  });
+
+  it("rejects malformed refresh receipts without caching or echoing them", async () => {
+    const response = await GET(makeRequest("_refresh=invalid"));
+    expect(response.status).toBe(400);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect((await response.json()).refresh_nonce).toBeUndefined();
+  });
+
   it.each([
     ["prompt", prompts[0].id], ["bundle", bundles[0].id], ["workflow", workflows[0].id],
   ] as const)("returns real %s summaries and omits unrated content", async (contentType, contentId) => {

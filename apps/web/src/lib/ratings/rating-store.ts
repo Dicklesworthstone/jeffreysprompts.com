@@ -39,12 +39,13 @@ export interface RatingSummary {
   downvotes: number;
   total: number;
   approvalRate: number; // 0-100
-  lastUpdated: string | null;
+  lastUpdated: string | null; // Latest vote mutation; null when no votes remain.
 }
 
 interface RatingStore {
   ratings: Map<string, ContentRating>;
   order: string[];
+  contentUpdatedAt: Map<string, string>;
 }
 
 const STORE_KEY = "__jfp_rating_store__";
@@ -59,10 +60,14 @@ function getStore(): RatingStore {
     globalStore[STORE_KEY] = {
       ratings: new Map(),
       order: [],
+      contentUpdatedAt: new Map(),
     };
   }
 
-  return globalStore[STORE_KEY];
+  const store = globalStore[STORE_KEY];
+  // Preserve already-loaded ratings across a development module reload.
+  store.contentUpdatedAt ??= new Map();
+  return store;
 }
 
 function makeRatingKey(input: {
@@ -71,6 +76,10 @@ function makeRatingKey(input: {
   userId: string;
 }) {
   return JSON.stringify([input.contentType, input.contentId, input.userId]);
+}
+
+function makeContentKey(input: RatingTarget): string {
+  return JSON.stringify([input.contentType, input.contentId]);
 }
 
 function touchRating(store: RatingStore, ratingId: string) {
@@ -82,12 +91,18 @@ function evictOldestRatingsIfNeeded(store: RatingStore): void {
 
   // order is newest first, pop from end
   const numToRemove = Math.ceil(MAX_RATINGS_IN_MEMORY * 0.1);
+  const affectedContent = new Set<string>();
   for (let i = 0; i < numToRemove; i++) {
     const oldestId = store.order.pop();
     if (oldestId) {
+      const rating = store.ratings.get(oldestId);
+      if (rating) affectedContent.add(makeContentKey(rating));
       store.ratings.delete(oldestId);
     }
   }
+  // Timestamp metadata must stay bounded with the ratings it describes.
+  for (const rating of store.ratings.values()) affectedContent.delete(makeContentKey(rating));
+  for (const key of affectedContent) store.contentUpdatedAt.delete(key);
 }
 
 function getMemoryUserRating(input: {
@@ -120,7 +135,9 @@ function getMemoryRatingSummary(input: {
   const downvotes = ratings.filter((rating) => rating.value === "down").length;
   const total = upvotes + downvotes;
   const approvalRate = total === 0 ? 0 : Math.round((upvotes / total) * 100);
-  const lastUpdated = ratings[0]?.updatedAt ?? null;
+  const lastUpdated = total === 0
+    ? null
+    : getStore().contentUpdatedAt.get(makeContentKey(input)) ?? ratings[0]?.updatedAt ?? null;
 
   return {
     contentType: input.contentType,
@@ -159,12 +176,25 @@ function submitMemoryRating(input: {
       };
 
   store.ratings.set(key, rating);
+  store.contentUpdatedAt.set(makeContentKey(input), now);
   touchRating(store, key);
 
   return {
     rating,
     summary: getMemoryRatingSummary({ contentType: input.contentType, contentId: input.contentId }),
   };
+}
+
+function removeMemoryRating(input: UserRatingTarget): { rating: null; summary: RatingSummary } {
+  const store = getStore();
+  const key = makeRatingKey(input);
+  if (store.ratings.delete(key)) {
+    store.order = store.order.filter((id) => id !== key);
+    store.contentUpdatedAt.set(makeContentKey(input), new Date().toISOString());
+  }
+  const summary = getMemoryRatingSummary(input);
+  if (summary.total === 0) store.contentUpdatedAt.delete(makeContentKey(input));
+  return { rating: null, summary };
 }
 
 type RatingTarget = Pick<ContentRating, "contentType" | "contentId">;
@@ -193,7 +223,7 @@ function hash(value: string): string {
 }
 
 function contentKey(input: RatingTarget): string {
-  return `jfp:ratings:v1:${hash(JSON.stringify([input.contentType, input.contentId]))}`;
+  return `jfp:ratings:v1:${hash(makeContentKey(input))}`;
 }
 
 function voteField(userId: string): string {
@@ -242,9 +272,10 @@ function decodeSummary(value: unknown, input: RatingTarget): RatingSummary {
 }
 
 // The vote and its counters live in one Redis hash. A single script serializes
-// repeat votes and vote changes across instances, without read/modify/write races.
-// Validate everything before HSET: Redis script errors do not roll back writes.
-const SUBMIT_RATING_SCRIPT = `
+// setting, changing and removing votes across instances without read/modify/write
+// races. Ownership comes only from the signed user ID, never a client fingerprint.
+// Validate everything before writes: Redis script errors do not roll back writes.
+const MUTATE_RATING_SCRIPT = `
 local function validTimestamp(value)
   if type(value) ~= 'string' then return false end
   local year, month, day, hour, minute, second = string.match(value,
@@ -271,14 +302,19 @@ local stats = redis.call('HMGET', KEYS[1], 'upvotes', 'downvotes', 'lastUpdated'
 local up = keyType == 'none' and 0 or counter(stats[1])
 local down = keyType == 'none' and 0 or counter(stats[2])
 if not up or not down or up + down > 9007199254740991 or
-    (keyType == 'hash' and not validTimestamp(stats[3])) then
+    (keyType == 'hash' and (up + down == 0 or not validTimestamp(stats[3]))) then
   return redis.error_reply('Invalid rating counters')
 end
 if keyType == 'hash' and redis.call('HLEN', KEYS[1]) ~= up + down + 3 then
   return redis.error_reply('Rating counts do not match stored votes')
 end
+local operation = ARGV[3]
+if operation ~= 'submit' and operation ~= 'remove' then
+  return redis.error_reply('Invalid rating operation')
+end
 local rating = cjson.decode(ARGV[2])
-if not validTimestamp(rating.createdAt) or not validTimestamp(rating.updatedAt) then
+if not validTimestamp(rating.updatedAt) or
+    (operation == 'submit' and not validTimestamp(rating.createdAt)) then
   return redis.error_reply('Invalid rating timestamp')
 end
 local previous = redis.call('HGET', KEYS[1], ARGV[1])
@@ -295,6 +331,21 @@ if previous then
   rating.createdAt = old.createdAt
 end
 if up < 0 or down < 0 then return redis.error_reply('Invalid rating counters') end
+if operation == 'remove' then
+  -- Replayed removals and callers without a vote are read-only. Do not change
+  -- another owner's record or its lastUpdated timestamp.
+  if not previous then return {false, stats[1], stats[2], stats[3]} end
+  if up + down == 0 then
+    -- The hash-length invariant guarantees that only this caller's vote and
+    -- its three summary fields remain. Restore the canonical unrated state.
+    redis.call('DEL', KEYS[1])
+    return {false, false, false, false}
+  end
+  redis.call('HDEL', KEYS[1], ARGV[1])
+  redis.call('HSET', KEYS[1], 'upvotes', string.format('%.0f', up),
+    'downvotes', string.format('%.0f', down), 'lastUpdated', rating.updatedAt)
+  return {false, string.format('%.0f', up), string.format('%.0f', down), rating.updatedAt}
+end
 if rating.value == 'up' then up = up + 1
 elseif rating.value == 'down' then down = down + 1
 else return redis.error_reply('Invalid rating value') end
@@ -383,7 +434,7 @@ export function createRatingStore(config: { url?: string; token?: string } = {
       const now = new Date().toISOString();
       const rating: ContentRating = { ...input, id: makeRatingKey(input), createdAt: now, updatedAt: now };
       const result = await command([
-        "EVAL", SUBMIT_RATING_SCRIPT, 1, contentKey(input), voteField(input.userId), JSON.stringify(rating),
+        "EVAL", MUTATE_RATING_SCRIPT, 1, contentKey(input), voteField(input.userId), JSON.stringify(rating), "submit",
       ]);
       if (!Array.isArray(result) || result.length !== 4) throw new RatingStoreUnavailableError();
       const saved = decodeRating(result[0], input);
@@ -392,7 +443,20 @@ export function createRatingStore(config: { url?: string; token?: string } = {
         contentType: input.contentType, contentId: input.contentId,
       }) };
     },
+    async removeRating(input: UserRatingTarget): Promise<{ rating: null; summary: RatingSummary }> {
+      if (useMemory) return removeMemoryRating(input);
+      const result = await command([
+        "EVAL", MUTATE_RATING_SCRIPT, 1, contentKey(input), voteField(input.userId),
+        JSON.stringify({ ...input, id: makeRatingKey(input), updatedAt: new Date().toISOString() }), "remove",
+      ]);
+      if (!Array.isArray(result) || result.length !== 4 || result[0] !== null) {
+        throw new RatingStoreUnavailableError();
+      }
+      return { rating: null, summary: decodeSummary(result.slice(1), {
+        contentType: input.contentType, contentId: input.contentId,
+      }) };
+    },
   };
 }
 
-export const { getUserRating, getRatingSummary, getRatingSummaries, submitRating } = createRatingStore();
+export const { getUserRating, getRatingSummary, getRatingSummaries, submitRating, removeRating } = createRatingStore();

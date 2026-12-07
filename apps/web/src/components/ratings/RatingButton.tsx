@@ -10,7 +10,7 @@
  * - Accessible with keyboard navigation
  */
 
-import { useCallback } from "react";
+import { useCallback, useId } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { ThumbsUp, ThumbsDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -40,23 +40,24 @@ export function RatingButton({
   size = "default",
   className,
 }: RatingButtonProps) {
-  const { summary, userRating, loading, rate } = useRating({
+  const { summary, userRating, loading, error, rate, remove, refresh } = useRating({
     contentType,
     contentId,
   });
   const prefersReducedMotion = useReducedMotion();
+  const errorId = useId();
 
   const handleRate = useCallback(
     (value: RatingValue) => {
-      if (loading) return;
-      rate(value);
+      if (loading || !summary) return;
+      void (userRating === value ? remove() : rate(value));
 
       // Haptic feedback for mobile
       if ("vibrate" in navigator) {
         navigator.vibrate(30);
       }
     },
-    [loading, rate]
+    [loading, summary, userRating, remove, rate]
   );
 
   const upvotes = summary?.upvotes ?? 0;
@@ -68,7 +69,8 @@ export function RatingButton({
   const iconSize = size === "sm" ? "w-4 h-4" : "w-5 h-5";
 
   return (
-    <div className={cn("flex items-center gap-1", className)}>
+    <div role="group" aria-label="Rate this content" aria-busy={loading}
+      className={cn("flex flex-wrap items-center gap-1", className)}>
       {/* Upvote Button */}
       <div className="flex items-center gap-1">
         <Button
@@ -81,7 +83,8 @@ export function RatingButton({
             !isUpvoted && "text-neutral-500 hover:text-emerald-600 dark:hover:text-emerald-400"
           )}
           onClick={() => handleRate("up")}
-          disabled={loading}
+          disabled={loading || !summary}
+          aria-describedby={error ? errorId : undefined}
           aria-label={isUpvoted ? "Remove upvote" : "Upvote"}
           aria-pressed={isUpvoted}
         >
@@ -126,7 +129,8 @@ export function RatingButton({
             !isDownvoted && "text-neutral-500 hover:text-rose-600 dark:hover:text-rose-400"
           )}
           onClick={() => handleRate("down")}
-          disabled={loading}
+          disabled={loading || !summary}
+          aria-describedby={error ? errorId : undefined}
           aria-label={isDownvoted ? "Remove downvote" : "Downvote"}
           aria-pressed={isDownvoted}
         >
@@ -158,6 +162,15 @@ export function RatingButton({
           </span>
         )}
       </div>
+      {loading && !summary && <span role="status" className="sr-only">Loading ratings…</span>}
+      {error && (
+        <div className="basis-full max-w-xs space-y-1">
+          <p id={errorId} role="alert" className="text-xs text-destructive">{error}</p>
+          <Button type="button" variant="ghost" size="sm" disabled={loading} onClick={() => void refresh()}>
+            Reload ratings
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

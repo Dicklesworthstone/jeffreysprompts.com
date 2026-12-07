@@ -18,6 +18,7 @@ vi.mock("@/hooks/use-rating", () => ({
     userRating: null,
     error: null,
     rate: vi.fn(),
+    remove: vi.fn(),
     refresh: vi.fn(),
   })),
 }));
@@ -33,6 +34,7 @@ describe("RatingDisplay", () => {
       userRating: null,
       error: null,
       rate: vi.fn(),
+      remove: vi.fn(),
       refresh: vi.fn(),
     });
   });
@@ -61,6 +63,7 @@ describe("RatingDisplay", () => {
       userRating: null,
       error: null,
       rate: vi.fn(),
+      remove: vi.fn(),
       refresh: vi.fn(),
     });
     render(
@@ -76,6 +79,7 @@ describe("RatingDisplay", () => {
       userRating: null,
       error: null,
       rate: vi.fn(),
+      remove: vi.fn(),
       refresh: vi.fn(),
     });
     render(<RatingDisplay contentType="prompt" contentId="idea-wizard" />);
@@ -89,6 +93,7 @@ describe("RatingDisplay", () => {
       userRating: null,
       error: null,
       rate: vi.fn(),
+      remove: vi.fn(),
       refresh: vi.fn(),
     });
     const { container } = render(
@@ -104,6 +109,7 @@ describe("RatingDisplay", () => {
       userRating: null,
       error: null,
       rate: vi.fn(),
+      remove: vi.fn(),
       refresh: vi.fn(),
     });
     const { container } = render(

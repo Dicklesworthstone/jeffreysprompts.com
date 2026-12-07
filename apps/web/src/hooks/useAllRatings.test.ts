@@ -4,6 +4,7 @@
 import { renderHook, waitFor, act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { useAllRatings } from "./useAllRatings";
+import { publishRatingUpdate } from "@/lib/ratings/rating-events";
 import {
   setFetchMock,
   mockFetchSuccess,
@@ -104,5 +105,111 @@ describe("useAllRatings", () => {
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("updates prompt sorting/filtering summaries after confirmed votes and removes an empty summary", async () => {
+    const fetchMock = mockFetchSuccess(allRatingsResponse);
+    setFetchMock(fetchMock);
+    const { result } = renderHook(() => useAllRatings());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const updated = fixtures.ratingSummaryAfterUpvote;
+    act(() => publishRatingUpdate({ summary: updated, userRating: "up" }));
+    expect(result.current.getRating("idea-wizard")).toEqual(updated);
+    expect(result.current.getRating("code-review-checklist")).toEqual(allRatingsSummaries["code-review-checklist"]);
+
+    act(() => publishRatingUpdate({ summary: { ...updated, contentType: "workflow" }, userRating: "down" }));
+    expect(result.current.getRating("idea-wizard")).toEqual(updated);
+    act(() => publishRatingUpdate({
+      summary: { ...updated, upvotes: 0, downvotes: 0, total: 0, approvalRate: 0, lastUpdated: null },
+      userRating: null,
+    }));
+    expect(result.current.getRating("idea-wizard")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("keeps confirmed votes and removals when an older bulk read finishes later", async () => {
+    const resolveRequests: Array<(value: Response) => void> = [];
+    const fetchMock = vi.fn<(url: string) => Promise<Response>>(
+      () => new Promise<Response>((resolve) => resolveRequests.push(resolve)),
+    );
+    setFetchMock(fetchMock);
+    const { result } = renderHook(() => useAllRatings());
+    const updated = fixtures.ratingSummaryAfterUpvote;
+    act(() => publishRatingUpdate({ summary: updated, userRating: "up" }));
+    await act(async () => {
+      resolveRequests[0](new Response(JSON.stringify(allRatingsResponse)));
+    });
+    expect(result.current.getRating("idea-wizard")).toEqual(updated);
+    expect(result.current.getRating("code-review-checklist")).toEqual(allRatingsSummaries["code-review-checklist"]);
+    expect(result.current.loading).toBe(false);
+
+    let refreshing!: Promise<void>;
+    act(() => { refreshing = result.current.refresh(); });
+    act(() => publishRatingUpdate({
+      summary: { ...updated, upvotes: 0, downvotes: 0, total: 0, approvalRate: 0, lastUpdated: null },
+      userRating: null,
+    }));
+    await act(async () => {
+      const refreshUrl = new URL(fetchMock.mock.calls[1][0], "http://localhost");
+      resolveRequests[1](new Response(JSON.stringify({
+        ...allRatingsResponse, refresh_nonce: refreshUrl.searchParams.get("_refresh"),
+      })));
+      await refreshing;
+    });
+    expect(result.current.getRating("idea-wizard")).toBeNull();
+    expect(result.current.getRating("code-review-checklist")).toEqual(allRatingsSummaries["code-review-checklist"]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves confirmed counts and final removal when a subsequent refresh receives an older edge snapshot", async () => {
+    const cached = {
+      ...allRatingsResponse,
+      generated_at: "2026-01-15T00:00:00Z",
+    };
+    const updated = { ...fixtures.ratingSummaryAfterUpvote, lastUpdated: "2026-01-15T00:01:00Z" };
+    const fresh = (url: string, summaries: typeof allRatingsSummaries) => ({
+      ok: true,
+      json: async () => ({
+        summaries, generated_at: "2026-01-15T00:04:00Z",
+        refresh_nonce: new URL(url, "http://localhost").searchParams.get("_refresh"),
+      }),
+    });
+    const withoutPrompt = { "code-review-checklist": allRatingsSummaries["code-review-checklist"] };
+    const externalVote = { ...updated, upvotes: 7, total: 8, approvalRate: 88, lastUpdated: "2026-01-15T00:03:00Z" };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => cached })
+      .mockResolvedValueOnce({ ok: true, json: async () => cached })
+      .mockImplementationOnce((url: string) => fresh(url, { ...allRatingsSummaries, "idea-wizard": updated }))
+      .mockResolvedValueOnce({ ok: true, json: async () => cached })
+      .mockImplementationOnce((url: string) => fresh(url, withoutPrompt))
+      .mockImplementationOnce((url: string) => fresh(url, { ...allRatingsSummaries, "idea-wizard": externalVote }));
+    setFetchMock(fetchMock);
+    const { result } = renderHook(() => useAllRatings());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    act(() => publishRatingUpdate({ summary: updated, userRating: "up" }));
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.getRating("idea-wizard")).toEqual(updated);
+    expect(result.current.error).toContain("could not be refreshed");
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.getRating("idea-wizard")).toEqual(updated);
+    expect(result.current.error).toBeNull();
+
+    act(() => publishRatingUpdate({
+      summary: { ...updated, upvotes: 0, downvotes: 0, total: 0, approvalRate: 0, lastUpdated: null },
+      userRating: null,
+    }));
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.getRating("idea-wizard")).toBeNull();
+    expect(result.current.error).toContain("could not be refreshed");
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.getRating("idea-wizard")).toBeNull();
+    expect(result.current.error).toBeNull();
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.getRating("idea-wizard")).toEqual(externalVote);
+
+    const nonces = fetchMock.mock.calls.slice(1).map(([url]) => new URL(url, "http://localhost").searchParams.get("_refresh"));
+    expect(nonces.every((nonce) => nonce !== null)).toBe(true);
+    expect(new Set(nonces).size).toBe(5);
   });
 });

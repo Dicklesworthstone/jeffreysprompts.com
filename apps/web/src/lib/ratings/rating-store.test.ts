@@ -11,6 +11,7 @@ import {
   getUserRating,
   RatingStoreUnavailableError,
   submitRating,
+  removeRating,
 } from "./rating-store";
 
 function clearMemoryStore() {
@@ -81,6 +82,82 @@ describe("rating store", () => {
   });
 });
 
+describe("rating removal", () => {
+  beforeEach(clearMemoryStore);
+  afterEach(() => vi.useRealTimers());
+
+  it("removes only the caller's vote, updates counts and preserves timestamps on a replay", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-01T12:00:00.000Z"));
+    const item = { contentType: "prompt" as const, contentId: "remove-one" };
+    await submitRating({ ...item, userId: "reader-one", value: "up" });
+    await submitRating({ ...item, userId: "reader-two", value: "down" });
+
+    vi.setSystemTime(new Date("2026-12-01T12:01:00.000Z"));
+    const removed = await removeRating({ ...item, userId: "reader-one" });
+    expect(removed).toEqual({
+      rating: null,
+      summary: {
+        ...item, upvotes: 0, downvotes: 1, total: 1, approvalRate: 0,
+        lastUpdated: "2026-12-01T12:01:00.000Z",
+      },
+    });
+    expect(await getUserRating({ ...item, userId: "reader-one" })).toBeNull();
+    expect(await getUserRating({ ...item, userId: "reader-two" })).toBe("down");
+    expect(await getRatingSummary(item)).toEqual(removed.summary);
+
+    vi.setSystemTime(new Date("2026-12-01T12:02:00.000Z"));
+    expect(await removeRating({ ...item, userId: "reader-one" })).toEqual(removed);
+    expect(await removeRating({ ...item, userId: "stranger" })).toEqual(removed);
+    expect(await getUserRating({ ...item, userId: "reader-two" })).toBe("down");
+  });
+
+  it("preserves existing votes when a module reload adds mutation timestamp metadata", async () => {
+    const item = { contentType: "prompt" as const, contentId: "module-reload" };
+    await submitRating({ ...item, userId: "first-reader", value: "up" });
+    await submitRating({ ...item, userId: "second-reader", value: "down" });
+    const before = await getRatingSummary(item);
+    const globalStore = globalThis as unknown as Record<string, unknown>;
+    const previous = globalStore["__jfp_rating_store__"] as {
+      ratings: Map<string, unknown>; order: string[];
+    };
+    globalStore["__jfp_rating_store__"] = { ratings: previous.ratings, order: previous.order };
+    expect(await getRatingSummary(item)).toEqual(before);
+    const removed = await removeRating({ ...item, userId: "first-reader" });
+    expect(removed.summary).toMatchObject({ upvotes: 0, downvotes: 1, total: 1 });
+    expect(await getUserRating({ ...item, userId: "second-reader" })).toBe("down");
+  });
+
+  it.each(["up", "down"] as const)("returns to the empty state after the last %s vote and allows rating again", async (value) => {
+    const item = { contentType: "prompt" as const, contentId: "remove-last" };
+    const owner = { ...item, userId: "only-reader" };
+    const empty = await getRatingSummary(item);
+    expect(await removeRating(owner)).toEqual({ rating: null, summary: empty });
+    await submitRating({ ...owner, value });
+    expect(await removeRating(owner)).toEqual({ rating: null, summary: empty });
+    expect(await getRatingSummary(item)).toEqual(empty);
+    expect(await getUserRating(owner)).toBeNull();
+    expect(await removeRating(owner)).toEqual({ rating: null, summary: empty });
+
+    const ratedAgain = await submitRating({ ...owner, value });
+    expect(ratedAgain.summary).toMatchObject({ total: 1 });
+    expect(await getUserRating(owner)).toBe(value);
+  });
+
+  it("keeps other content types and delimiter-containing identities independent", async () => {
+    const first = { contentType: "prompt" as const, contentId: "a:b", userId: "c", value: "up" as const };
+    const second = { contentType: "prompt" as const, contentId: "a", userId: "b:c", value: "down" as const };
+    const bundle = { ...first, contentType: "bundle" as const };
+    await submitRating(first);
+    await submitRating(second);
+    await submitRating(bundle);
+    await removeRating(first);
+    expect(await getUserRating(first)).toBeNull();
+    expect(await getUserRating(second)).toBe("down");
+    expect(await getUserRating(bundle)).toBe("up");
+  });
+});
+
 const redisConfig = { url: "https://ratings-redis.test", token: "test-ratings-token" };
 const target = { contentType: "prompt" as const, contentId: "persisted-prompt" };
 const submission = { ...target, userId: "reader", value: "up" as const };
@@ -103,6 +180,7 @@ describe("rating persistence failure handling", () => {
     vi.stubGlobal("fetch", fetchMock);
     const client = createRatingStore(config);
     await expect(client.submitRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
+    await expect(client.removeRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
     await expect(client.getRatingSummary(target)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -120,6 +198,21 @@ describe("rating persistence failure handling", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { body: "offline", status: 503 },
+    { body: JSON.stringify({ error: "Redis failed" }), status: 200 },
+    { body: JSON.stringify({ result: true }), status: 200 },
+    { body: JSON.stringify({ result: [null, "0", "0", null] }), status: 200 },
+    { body: JSON.stringify({ result: [null, "0", "0", "2026-01-01T00:00:00.000Z"] }), status: 200 },
+    { body: JSON.stringify({ result: ["unexpected vote", "1", "0", "2026-01-01T00:00:00.000Z"] }), status: 200 },
+    { body: "not json", status: 200 },
+  ])("never acknowledges a failed or malformed removal %j", async ({ body, status }) => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(body, { status }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(createRatingStore(redisConfig).removeRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("bounds stalled requests and does not retry an ambiguous network failure", async () => {
     vi.useFakeTimers();
     const stalled = vi.fn((_url, init: RequestInit) => new Promise((_, reject) => {
@@ -131,11 +224,18 @@ describe("rating persistence failure handling", () => {
     await vi.advanceTimersByTimeAsync(2_000);
     await pending;
     expect(stalled).toHaveBeenCalledTimes(1);
+    const removal = expect(client.removeRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await removal;
+    expect(stalled).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
 
     const disconnected = vi.fn().mockRejectedValue(new Error("connection closed after write"));
     vi.stubGlobal("fetch", disconnected);
     await expect(client.submitRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
+    expect(disconnected).toHaveBeenCalledTimes(1);
+    disconnected.mockClear();
+    await expect(client.removeRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
     expect(disconnected).toHaveBeenCalledTimes(1);
   });
 
@@ -303,6 +403,67 @@ describe.skipIf(!redisServerPath || !redisCliPath)("rating persistence with real
     expect(finalSummary.downvotes).toBe(finalVote === "down" ? 20 : 19);
   });
 
+  it("removes persisted votes across independent clients, preserves other owners and deletes the last vote atomically", async () => {
+    const first = createRatingStore(redisConfig);
+    const second = createRatingStore(redisConfig);
+    const other = { ...submission, userId: "other-reader", value: "down" as const };
+    await first.submitRating(submission);
+    await second.submitRating(other);
+    clearMemoryStore();
+    const keys = await redis(["KEYS", "jfp:ratings:v1:*"]) as string[];
+
+    const removed = await first.removeRating(submission);
+    expect(removed.rating).toBeNull();
+    expect(removed.summary).toMatchObject({ upvotes: 0, downvotes: 1, total: 1, approvalRate: 0 });
+    expect(await second.getUserRating(submission)).toBeNull();
+    expect(await second.getUserRating(other)).toBe("down");
+    expect(await second.getRatingSummary(target)).toEqual(removed.summary);
+    const remaining = await redis(["HGETALL", keys[0]]);
+    expect(await second.removeRating(submission)).toEqual(removed);
+    expect(await first.removeRating({ ...submission, userId: "stranger" })).toEqual(removed);
+    expect(await redis(["HGETALL", keys[0]])).toEqual(remaining);
+
+    const emptied = await second.removeRating(other);
+    expect(emptied).toEqual({
+      rating: null,
+      summary: { ...target, upvotes: 0, downvotes: 0, total: 0, approvalRate: 0, lastUpdated: null },
+    });
+    expect(await redis(["EXISTS", keys[0]])).toBe(0);
+    expect(await first.getRatingSummary(target)).toEqual(emptied.summary);
+    expect(await first.removeRating(other)).toEqual(emptied);
+    expect(await redis(["EXISTS", keys[0]])).toBe(0);
+    const ratedAgain = await second.submitRating(other);
+    expect(ratedAgain.summary).toMatchObject({ upvotes: 0, downvotes: 1, total: 1 });
+    expect(await first.getUserRating(other)).toBe("down");
+  });
+
+  it("serializes duplicate removals and competing rating changes without affecting other voters", async () => {
+    const first = createRatingStore(redisConfig);
+    const second = createRatingStore(redisConfig);
+    await Promise.all(Array.from({ length: 40 }, (_, index) => (index % 2 ? first : second).submitRating({
+      ...target, userId: `reader-${index}`, value: index % 2 ? "down" : "up",
+    })));
+    await Promise.all(Array.from({ length: 40 }, (_, index) => (index % 2 ? first : second).removeRating({
+      ...target, userId: `reader-${Math.floor(index / 2) * 2}`,
+    })));
+    expect(await first.getRatingSummary(target)).toMatchObject({ upvotes: 0, downvotes: 20, total: 20 });
+
+    const owner = { ...target, userId: "reader-1" };
+    await Promise.all(Array.from({ length: 30 }, (_, index) => index % 3 === 0
+      ? first.removeRating(owner)
+      : second.submitRating({ ...owner, value: index % 3 === 1 ? "up" : "down" })));
+    const value = await first.getUserRating(owner);
+    const summary = await second.getRatingSummary(target);
+    expect(summary).toMatchObject({
+      upvotes: value === "up" ? 1 : 0,
+      downvotes: 19 + (value === "down" ? 1 : 0),
+      total: 19 + (value === null ? 0 : 1),
+    });
+    expect(await first.getUserRating({ ...target, userId: "reader-3" })).toBe("down");
+    await second.removeRating(owner);
+    expect(await first.getRatingSummary(target)).toMatchObject({ upvotes: 0, downvotes: 19, total: 19 });
+  });
+
   it("keeps content types and IDs containing delimiters independent", async () => {
     const client = createRatingStore(redisConfig);
     await client.submitRating({ contentType: "prompt", contentId: "a:b", userId: "c", value: "up" });
@@ -311,6 +472,10 @@ describe.skipIf(!redisServerPath || !redisCliPath)("rating persistence with real
     expect(await client.getRatingSummary({ contentType: "prompt", contentId: "a:b" })).toMatchObject({ upvotes: 1, downvotes: 0 });
     expect(await client.getUserRating({ contentType: "prompt", contentId: "a", userId: "b:c" })).toBe("down");
     expect(await client.getRatingSummary({ contentType: "bundle", contentId: "a:b" })).toMatchObject({ upvotes: 0, downvotes: 1 });
+    await client.removeRating({ contentType: "prompt", contentId: "a:b", userId: "c" });
+    expect(await client.getUserRating({ contentType: "prompt", contentId: "a:b", userId: "c" })).toBeNull();
+    expect(await client.getUserRating({ contentType: "prompt", contentId: "a", userId: "b:c" })).toBe("down");
+    expect(await client.getUserRating({ contentType: "bundle", contentId: "a:b", userId: "c" })).toBe("down");
   });
 
   it("reads ordered summaries in bounded pipelines, including empty and duplicate targets", async () => {
@@ -337,6 +502,7 @@ describe.skipIf(!redisServerPath || !redisCliPath)("rating persistence with real
     await redis(["HSET", keys[0], "upvotes", invalid]);
     const before = await redis(["HGETALL", keys[0]]);
     await expect(client.submitRating({ ...submission, value: "down" })).rejects.toBeInstanceOf(RatingStoreUnavailableError);
+    await expect(client.removeRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
     expect(await redis(["HGETALL", keys[0]])).toEqual(before);
   });
 
@@ -352,6 +518,7 @@ describe.skipIf(!redisServerPath || !redisCliPath)("rating persistence with real
     await redis(["HSET", keys[0], field, JSON.stringify({ ...rating, ...invalid })]);
     const before = await redis(["HGETALL", keys[0]]);
     await expect(client.submitRating({ ...submission, value: "down" })).rejects.toBeInstanceOf(RatingStoreUnavailableError);
+    await expect(client.removeRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
     expect(await redis(["HGETALL", keys[0]])).toEqual(before);
   });
 
@@ -362,10 +529,25 @@ describe.skipIf(!redisServerPath || !redisCliPath)("rating persistence with real
     await redis(["HDEL", keys[0], "lastUpdated"]);
     const before = await redis(["HGETALL", keys[0]]);
     await expect(client.submitRating({ ...submission, userId: "new-reader" })).rejects.toBeInstanceOf(RatingStoreUnavailableError);
+    await expect(client.removeRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
     expect(await redis(["HGETALL", keys[0]])).toEqual(before);
     await redis(["SET", keys[0], "incompatible value"]);
     await expect(client.submitRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
+    await expect(client.removeRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
     expect(await redis(["GET", keys[0]])).toBe("incompatible value");
+  });
+
+  it("rejects an empty hash retaining summary metadata without mutating it", async () => {
+    const client = createRatingStore(redisConfig);
+    await client.submitRating(submission);
+    const keys = await redis(["KEYS", "jfp:ratings:v1:*"]) as string[];
+    const fields = await redis(["HKEYS", keys[0]]) as string[];
+    await redis(["HDEL", keys[0], fields.find((field) => field.startsWith("vote:"))!]);
+    await redis(["HSET", keys[0], "upvotes", "0"]);
+    const before = await redis(["HGETALL", keys[0]]);
+    await expect(client.removeRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
+    await expect(client.submitRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
+    expect(await redis(["HGETALL", keys[0]])).toEqual(before);
   });
 
   it("rejects a corrupt lastUpdated timestamp without changing any vote", async () => {
@@ -375,6 +557,7 @@ describe.skipIf(!redisServerPath || !redisCliPath)("rating persistence with real
     await redis(["HSET", keys[0], "lastUpdated", "2026-02-30T00:00:00.000Z"]);
     const before = await redis(["HGETALL", keys[0]]);
     await expect(client.submitRating({ ...submission, userId: "new-reader" })).rejects.toBeInstanceOf(RatingStoreUnavailableError);
+    await expect(client.removeRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
     expect(await redis(["HGETALL", keys[0]])).toEqual(before);
   });
 
@@ -385,6 +568,7 @@ describe.skipIf(!redisServerPath || !redisCliPath)("rating persistence with real
     await expect(client.getRatingSummary(target)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
     await expect(client.getUserRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
     await expect(client.submitRating({ ...submission, value: "down" })).rejects.toBeInstanceOf(RatingStoreUnavailableError);
+    await expect(client.removeRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
     expect(await createRatingStore({}).getRatingSummary(target)).toMatchObject({ total: 0 });
     vi.stubGlobal("fetch", vi.fn(restTransport));
     expect(await createRatingStore(redisConfig).getUserRating(submission)).toBe("up");
