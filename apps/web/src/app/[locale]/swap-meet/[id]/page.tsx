@@ -104,14 +104,6 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
     );
   }, [info]);
 
-  const handleForkUnavailable = useCallback(() => {
-    info(
-      "Fork & Edit not available",
-      "Forking community prompts from Swap Meet is not wired up yet.",
-      { duration: 3500 }
-    );
-  }, [info]);
-
   const handleShare = useCallback(async () => {
     const shareUrl = typeof window === "undefined" ? "" : window.location.href;
     if (!shareUrl) {
@@ -323,9 +315,11 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
               <BookmarkPlus className="mr-2 h-5 w-5" />
               Save to Library
             </Button>
-            <Button variant="outline" size="lg" onClick={handleForkUnavailable}>
-              <GitFork className="mr-2 h-5 w-5" />
-              Fork & Edit
+            <Button variant="outline" size="lg" asChild>
+              <Link href={localizeHref(locale, `/contribute?fork=${encodeURIComponent(prompt.id)}`)}>
+                <GitFork className="mr-2 h-5 w-5" />
+                Fork &amp; Edit
+              </Link>
             </Button>
             <Button variant="outline" size="lg" onClick={handleShare}>
               <Share2 className="mr-2 h-5 w-5" />

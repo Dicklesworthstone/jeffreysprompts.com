@@ -6,7 +6,16 @@ import { CONTRIBUTION_DRAFT_KEY, createContributionDraft } from "@/lib/contribut
 import * as clipboard from "@/lib/clipboard";
 import ContributePage from "./page";
 
-beforeEach(() => localStorage.clear());
+const navigation = vi.hoisted(() => ({ query: "" }));
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(navigation.query),
+  usePathname: () => "/contribute",
+}));
+
+beforeEach(() => {
+  localStorage.clear();
+  navigation.query = "";
+});
 
 afterEach(() => {
   cleanup();
@@ -265,4 +274,36 @@ it("clears the saved definition and discards a pending preview file read when st
   expect(screen.getByLabelText("Preview Source")).toHaveValue("");
   expect(screen.queryByRole("button", { name: "Copy prepared Markdown" })).toBeNull();
   expect(await screen.findByText("Required inputs: Source.")).toBeInTheDocument();
+});
+
+
+it("resumes each community fork separately and credits its source at submission", async () => {
+  function editor() { return <ToastProvider><ContributePage /></ToastProvider>; }
+  const view = render(editor());
+  fill(/^Title$/, "Unrelated draft");
+
+  navigation.query = "fork=comm-1";
+  view.rerender(editor());
+  expect(screen.getByLabelText(/^Title$/)).toHaveValue("Ultimate Code Review Assistant");
+  expect((screen.getByLabelText(/^Prompt content/) as HTMLTextAreaElement).value).toContain("Review this code");
+  expect(new URL(screen.getByRole("link", { name: "Open GitHub issue" }).getAttribute("href")!)
+    .searchParams.get("body")).toContain("https://jeffreysprompts.com/swap-meet/comm-1");
+  fill(/^Title$/, "My adapted review");
+
+  navigation.query = "fork=comm-2";
+  view.rerender(editor());
+  expect(screen.getByLabelText(/^Title$/)).not.toHaveValue("My adapted review");
+  navigation.query = "fork=comm-1";
+  view.rerender(editor());
+  expect(screen.getByLabelText(/^Title$/)).toHaveValue("My adapted review");
+
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  fireEvent.click(screen.getByRole("button", { name: "Reset fork" }));
+  expect(screen.getByLabelText(/^Title$/)).toHaveValue("Ultimate Code Review Assistant");
+  navigation.query = "fork=missing";
+  view.rerender(editor());
+  expect(screen.getByRole("heading", { name: "Community prompt unavailable" })).toBeInTheDocument();
+  navigation.query = "";
+  view.rerender(editor());
+  expect(screen.getByLabelText(/^Title$/)).toHaveValue("Unrelated draft");
 });

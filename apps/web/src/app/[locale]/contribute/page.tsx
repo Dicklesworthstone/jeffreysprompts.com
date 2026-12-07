@@ -1,7 +1,10 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
+import { usePathname, useSearchParams } from "next/navigation";
+import { getCommunityPrompt } from "@/lib/swap-meet/data";
+import type { CommunityPrompt } from "@/lib/swap-meet/types";
 import { PromptCategorySchema, PromptSchema } from "@jeffreysprompts/core/prompts";
 import { useRegistry } from "@/contexts/registry-context";
 import type { PromptCategory } from "@jeffreysprompts/core/prompts/types";
@@ -65,26 +68,62 @@ function parseLineList(value: string): string[] {
 }
 
 export default function ContributePage() {
+  return (
+    <Suspense fallback={
+      <main className="container-wide py-12" aria-busy="true">
+        <h1 className="text-2xl font-bold">Contribute a prompt</h1>
+        <p role="status">Loading prompt editor…</p>
+      </main>
+    }>
+      <ContributionBySource />
+    </Suspense>
+  );
+}
+
+function ContributionBySource() {
+  const sourceId = useSearchParams()?.get("fork");
+  const pathname = usePathname();
+  if (sourceId == null) return <ContributionEditor key="new" />;
+  const source = getCommunityPrompt(sourceId);
+  if (!source) return (
+    <main className="container-wide py-12">
+      <h1 className="text-2xl font-bold">Community prompt unavailable</h1>
+      <Link className="underline" href={pathname || "/contribute"}>Start a new contribution</Link>
+    </main>
+  );
+  return <ContributionEditor key={source.id} source={source} />;
+}
+
+function ContributionEditor({ source }: { source?: CommunityPrompt }) {
   const { promptsMap } = useRegistry();
-  const emptyDraft = useMemo(() => createContributionDraft(new Date().toISOString().slice(0, 10)), []);
-  const [storedDraft, setStoredDraft, clearStoredDraft] = useLocalStorage<ContributionDraft>(CONTRIBUTION_DRAFT_KEY, emptyDraft);
-  const form = useMemo(() => restoreContributionDraft(storedDraft, emptyDraft), [storedDraft, emptyDraft]);
+  const initialDraft = useMemo(() => {
+    const empty = createContributionDraft(new Date().toISOString().slice(0, 10));
+    if (!source) return empty;
+    return { ...empty, title: source.title, description: source.description,
+      category: source.category, tagsInput: source.tags.join(", "),
+      author: source.author.displayName, content: source.content };
+  }, [source]);
+  // Resume each fork independently, including when the author opens multiple tabs.
+  const draftKey = source ? `${CONTRIBUTION_DRAFT_KEY}:fork:${source.id}` : CONTRIBUTION_DRAFT_KEY;
+  const [storedDraft, setStoredDraft, clearStoredDraft] = useLocalStorage<ContributionDraft>(draftKey, initialDraft);
+  const form = useMemo(() => restoreContributionDraft(storedDraft, initialDraft), [storedDraft, initialDraft]);
   const { title, id, idTouched, description, category, tagsInput, author, twitter, content, whenToUseInput, tipsInput } = form;
   const [previewGeneration, setPreviewGeneration] = useState(0);
 
   function updateDraft(changes: Partial<ContributionDraft>) {
-    setStoredDraft((current) => ({ ...restoreContributionDraft(current, emptyDraft), ...changes }));
+    setStoredDraft((current) => ({ ...restoreContributionDraft(current, initialDraft), ...changes }));
   }
 
   function updateVariable(variable: ContributionVariableDraft) {
     setStoredDraft((current) => {
-      const restored = restoreContributionDraft(current, emptyDraft);
+      const restored = restoreContributionDraft(current, initialDraft);
       return { ...restored, variables: [...restored.variables.filter((item) => item.name !== variable.name), variable] };
     });
   }
 
   function clearDraft() {
-    if (!window.confirm("Clear this saved prompt draft and its preview values?")) return;
+    const message = source ? "Discard your edits and restore the original community prompt?" : "Clear this saved prompt draft and its preview values?";
+    if (!window.confirm(message)) return;
     clearStoredDraft();
     setPreviewGeneration((current) => current + 1);
   }
@@ -132,7 +171,8 @@ export default function ContributePage() {
   const issueBody = [
     "## Prompt submission", "", "Registry entry", "",
     "```ts", tsEntry, "```", "", "## Notes", "",
-    "- Why this prompt is useful:", "- Example usage:", "- Attribution:",
+    "- Why this prompt is useful:", "- Example usage:",
+    source ? `- Adapted from [${source.title}](https://jeffreysprompts.com/swap-meet/${source.id}) by ${source.author.displayName}.` : "- Attribution:",
   ].join("\n");
   const params = new URLSearchParams({ title: "Prompt submission: " + draft.title, body: issueBody });
   const needsPaste =
@@ -166,13 +206,14 @@ export default function ContributePage() {
               Contribute a prompt
             </div>
             <h1 className="text-4xl font-bold text-neutral-900 dark:text-white">
-              Share your favorite prompt
+              {source ? "Edit your copy" : "Share your favorite prompt"}
             </h1>
             <p className="text-lg text-neutral-600 dark:text-neutral-400 max-w-2xl">
               Use this page to format a prompt submission for JeffreysPrompts.com. No database, no
               account, just a clean GitHub issue or pull request with a ready-to-paste TypeScript
               entry.
             </p>
+            {source && <p className="text-sm">Adapted from {source.title} by {source.author.displayName}.</p>}
             <div className="flex flex-wrap items-center gap-3 text-sm text-neutral-500 dark:text-neutral-400">
               <span className="inline-flex items-center gap-2">
                 <Github className="h-4 w-4" />
@@ -197,7 +238,7 @@ export default function ContributePage() {
             <CardHeader>
               <div className="flex items-center justify-between gap-4">
                 <CardTitle>Prompt details</CardTitle>
-                <Button variant="ghost" size="sm" onClick={clearDraft}>Clear draft</Button>
+                <Button variant="ghost" size="sm" onClick={clearDraft}>{source ? "Reset fork" : "Clear draft"}</Button>
               </div>
               <p className="text-sm text-muted-foreground">Your prompt definition is saved in this browser as you edit.</p>
             </CardHeader>

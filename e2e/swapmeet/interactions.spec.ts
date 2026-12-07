@@ -47,7 +47,7 @@ test.describe("Swap Meet - Interactions", () => {
   test("action buttons are present", async ({ page, logger }) => {
     await logger.step("verify action buttons", async () => {
       await expect(page.getByRole("button").filter({ hasText: "Save to Library" }).first()).toBeVisible();
-      await expect(page.getByRole("button").filter({ hasText: "Fork & Edit" }).first()).toBeVisible();
+      await expect(page.getByRole("link", { name: "Fork & Edit" })).toBeVisible();
       await expect(page.getByRole("button").filter({ hasText: "Share" }).first()).toBeVisible();
     });
   });
