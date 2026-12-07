@@ -1,5 +1,7 @@
 //! Search, prepare, copy, and export prompts from a terminal.
 
+mod picker;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
@@ -314,6 +316,27 @@ fn browse_prompts(
     Ok(())
 }
 
+fn browse_terminal(db: &Database, prompts: &[Prompt]) -> anyhow::Result<()> {
+    let mut picker = picker::Picker::default();
+    if std::env::var("TERM").as_deref() != Ok("dumb") {
+        loop {
+            match picker.choose(db, prompts)? {
+                picker::Choice::Plain => break,
+                picker::Choice::Exit => return Ok(()),
+                picker::Choice::Prompt(prompt) => {
+                    let action = prompt_actions(prompt, &mut io::stdin().lock(), &mut io::stdout().lock(),
+                        &mut copy_to_clipboard, Path::new("."))?;
+                    if action == NextAction::Quit {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+    browse_prompts(db, prompts, &mut io::stdin().lock(), &mut io::stdout().lock(),
+        &mut copy_to_clipboard, Path::new("."))
+}
+
 pub fn run(use_json: bool) -> ExitCode {
     if use_json {
         println!(
@@ -343,10 +366,7 @@ pub fn run(use_json: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
     prompts.sort_by_cached_key(|prompt| prompt.title.to_lowercase());
-    let result = browse_prompts(
-        &db, &prompts, &mut io::stdin().lock(), &mut io::stdout().lock(),
-        &mut copy_to_clipboard, Path::new("."),
-    );
+    let result = browse_terminal(&db, &prompts);
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
