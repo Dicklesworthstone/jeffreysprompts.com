@@ -32,6 +32,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { useRating } from "@/hooks/use-rating";
 import { ReportDialog } from "@/components/reporting/ReportDialog";
+import { CommunityBookmarkButton } from "@/components/swap-meet/CommunityBookmarkButton";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
@@ -65,7 +66,7 @@ export default function CommunityPromptDetailPage() {
 function CommunityPromptDetail({ promptId }: { promptId: string }) {
   const router = useRouter();
   const locale = useLocale();
-  const { success, error: toastError, info } = useToast();
+  const { success, error: toastError } = useToast();
   const [copied, setCopied] = useState(false);
   const prompt = getCommunityPrompt(promptId);
   const { userRating, rate, remove, loading: ratingPending, error: ratingError } = useRating({
@@ -95,14 +96,6 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
       toastError("Failed to copy", "Please try again");
     }
   }, [prompt, success, toastError]);
-
-  const handleSaveUnavailable = useCallback(() => {
-    info(
-      "Save to library not available",
-      "Saving community prompts to your library is not wired up yet.",
-      { duration: 3500 }
-    );
-  }, [info]);
 
   const handleShare = useCallback(async () => {
     const shareUrl = typeof window === "undefined" ? "" : window.location.href;
@@ -311,10 +304,7 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
                 </>
               )}
             </Button>
-            <Button variant="outline" size="lg" onClick={handleSaveUnavailable}>
-              <BookmarkPlus className="mr-2 h-5 w-5" />
-              Save to Library
-            </Button>
+            <CommunityBookmarkButton id={prompt.id} />
             <Button variant="outline" size="lg" asChild>
               <Link href={localizeHref(locale, `/contribute?fork=${encodeURIComponent(prompt.id)}`)}>
                 <GitFork className="mr-2 h-5 w-5" />

@@ -11,6 +11,7 @@ import { useState, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useLocale } from "next-intl";
 import {
+  Bookmark,
   Search,
   SlidersHorizontal,
   TrendingUp,
@@ -34,7 +35,12 @@ import { CommunityPromptCard } from "@/components/swap-meet/CommunityPromptCard"
 import type { CommunityPrompt } from "@/lib/swap-meet/types";
 import { sortByTrending } from "@/lib/discovery/trending";
 import { localizeHref } from "@/i18n/config";
+import { useCommunityBookmarks } from "@/hooks/use-community-bookmarks";
 import { communityPrompts } from "@/lib/swap-meet/data";
+
+const PAGE_SIZE = 12;
+const contributorCount = new Set(communityPrompts.map((prompt) => prompt.author.id)).size;
+const totalCopies = communityPrompts.reduce((total, prompt) => total + prompt.stats.copies, 0);
 
 const categories = [
   { value: "all", label: "All Categories" },
@@ -63,13 +69,17 @@ export default function SwapMeetPage() {
   const [sortBy, setSortBy] = useState("trending");
   const [showFilters, setShowFilters] = useState(false);
 
+  const savedIds = useCommunityBookmarks();
+  const [savedOnly, setSavedOnly] = useState(false);
+  const [resultLimit, setResultLimit] = useState(PAGE_SIZE);
+
   // Filter and sort prompts
   const filteredPrompts = useMemo(() => {
-    let results = [...communityPrompts];
+    let results = savedOnly ? communityPrompts.filter((prompt) => savedIds.has(prompt.id)) : [...communityPrompts];
 
     // Filter by search query
     if (searchQuery.trim()) {
-      const query = searchQuery.toLowerCase();
+      const query = searchQuery.trim().toLowerCase();
       results = results.filter(
         (p) =>
           p.title.toLowerCase().includes(query) ||
@@ -101,7 +111,9 @@ export default function SwapMeetPage() {
     }
 
     return results;
-  }, [searchQuery, selectedCategory, sortBy]);
+  }, [searchQuery, selectedCategory, sortBy, savedOnly, savedIds]);
+
+  const visiblePrompts = filteredPrompts.slice(0, resultLimit);
 
   const featuredPrompts = useMemo(
     () => communityPrompts.filter((p) => p.featured),
@@ -166,15 +178,15 @@ export default function SwapMeetPage() {
             className="mt-8 flex flex-wrap items-center justify-center gap-6 text-sm text-neutral-600 dark:text-neutral-400"
           >
             <div className="flex items-center gap-2">
-              <span className="font-semibold text-neutral-900 dark:text-white">2,847</span>
+              <span className="font-semibold text-neutral-900 dark:text-white">{communityPrompts.length}</span>
               Community Prompts
             </div>
             <div className="flex items-center gap-2">
-              <span className="font-semibold text-neutral-900 dark:text-white">1,234</span>
+              <span className="font-semibold text-neutral-900 dark:text-white">{contributorCount}</span>
               Contributors
             </div>
             <div className="flex items-center gap-2">
-              <span className="font-semibold text-neutral-900 dark:text-white">45.2K</span>
+              <span className="font-semibold text-neutral-900 dark:text-white">{totalCopies.toLocaleString("en-US")}</span>
               Total Copies
             </div>
           </motion.div>
@@ -182,7 +194,7 @@ export default function SwapMeetPage() {
       </section>
 
       {/* Featured Section */}
-      {featuredPrompts.length > 0 && !searchQuery && selectedCategory === "all" && (
+      {featuredPrompts.length > 0 && !savedOnly && !searchQuery && selectedCategory === "all" && (
         <section className="border-b border-neutral-200 bg-neutral-50/50 py-12 dark:border-neutral-800 dark:bg-neutral-900/50">
           <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
             <div className="mb-6 flex items-center gap-2">
@@ -212,6 +224,16 @@ export default function SwapMeetPage() {
           <div className="flex flex-wrap items-center justify-between gap-4">
             {/* Category Pills */}
             <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant={savedOnly ? "default" : "outline"}
+                size="sm"
+                aria-pressed={savedOnly}
+                onClick={() => setSavedOnly((value) => !value)}
+                className="rounded-full"
+              >
+                <Bookmark className="mr-2 h-4 w-4" />
+                Saved on this device
+              </Button>
               {categories.slice(0, 5).map((cat) => (
                 <Button
                   key={cat.value}
@@ -285,7 +307,7 @@ export default function SwapMeetPage() {
           {/* Results Header */}
           <div className="mb-6 flex items-center justify-between">
             <p className="text-sm text-neutral-600 dark:text-neutral-400">
-              Showing <span className="font-medium text-neutral-900 dark:text-white">{filteredPrompts.length}</span> prompts
+              Showing <span className="font-medium text-neutral-900 dark:text-white">{visiblePrompts.length}</span> prompts
               {searchQuery && (
                 <span>
                   {" "}for &quot;<span className="font-medium">{searchQuery}</span>&quot;
@@ -297,7 +319,7 @@ export default function SwapMeetPage() {
           {/* Prompt Grid */}
           {filteredPrompts.length > 0 ? (
             <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-              {filteredPrompts.map((prompt, index) => (
+              {visiblePrompts.map((prompt, index) => (
                 <CommunityPromptCard
                   key={prompt.id}
                   prompt={prompt}
@@ -312,16 +334,19 @@ export default function SwapMeetPage() {
                 <Search className="h-8 w-8 text-neutral-400" />
               </div>
               <h3 className="mb-2 text-lg font-semibold text-neutral-900 dark:text-white">
-                No prompts found
+                {savedOnly && savedIds.size === 0 ? "No saved prompts on this device" : "No prompts found"}
               </h3>
               <p className="text-neutral-600 dark:text-neutral-400">
-                Try adjusting your search or filters to find what you&apos;re looking for.
+                {savedOnly && savedIds.size === 0
+                  ? "Use the bookmark on a community prompt to find it here."
+                  : "Try adjusting your search or filters to find what you're looking for."}
               </p>
               <Button
                 variant="outline"
                 className="mt-4"
                 onClick={() => {
                   setSearchQuery("");
+                  setSavedOnly(false);
                   setSelectedCategory("all");
                 }}
               >
@@ -330,10 +355,9 @@ export default function SwapMeetPage() {
             </div>
           )}
 
-          {/* Load More (placeholder for infinite scroll) */}
-          {filteredPrompts.length > 0 && (
+          {visiblePrompts.length < filteredPrompts.length && (
             <div className="mt-12 text-center">
-              <Button variant="outline" size="lg">
+              <Button variant="outline" size="lg" onClick={() => setResultLimit((limit) => limit + PAGE_SIZE)}>
                 Load More Prompts
               </Button>
             </div>

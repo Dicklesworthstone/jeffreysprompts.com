@@ -1,7 +1,7 @@
+import { communityPrompts } from "../../apps/web/src/lib/swap-meet/data";
 import { test, expect } from "../lib/playwright-logger";
 import {
   gotoSwapMeet,
-  getCommunityPromptCards,
   getCommunityPromptTitles,
   openMoreFilters,
   selectSortOption,
@@ -83,15 +83,17 @@ test.describe("Swap Meet - Browse", () => {
     });
   });
 
-  test("load more button is visible", async ({ page, logger }) => {
-    await logger.step("verify load more prompt button", async () => {
-      await expect(page.getByRole("button", { name: "Load More Prompts" })).toBeVisible();
-    });
-
-    await logger.step("ensure prompts are rendered", async () => {
-      const cards = getCommunityPromptCards(page);
-      const count = await cards.count();
-      expect(count).toBeGreaterThanOrEqual(3);
-    });
+  test("shows each catalog item and offers more only while results remain", async ({ page }) => {
+    const cards = page.locator("[data-testid='community-prompt-card']:not([data-featured])");
+    const more = page.getByRole("button", { name: "Load More Prompts" });
+    await expect(cards.first()).toBeVisible();
+    let count = await cards.count();
+    while (count < communityPrompts.length) {
+      await more.click();
+      await expect.poll(() => cards.count()).toBeGreaterThan(count);
+      count = await cards.count();
+    }
+    await expect(cards).toHaveCount(communityPrompts.length);
+    await expect(more).toHaveCount(0);
   });
 });

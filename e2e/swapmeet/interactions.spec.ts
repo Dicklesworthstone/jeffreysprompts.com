@@ -46,10 +46,29 @@ test.describe("Swap Meet - Interactions", () => {
 
   test("action buttons are present", async ({ page, logger }) => {
     await logger.step("verify action buttons", async () => {
-      await expect(page.getByRole("button").filter({ hasText: "Save to Library" }).first()).toBeVisible();
+      await expect(page.getByRole("button").filter({ hasText: "Save on this device" }).first()).toBeVisible();
       await expect(page.getByRole("link", { name: "Fork & Edit" })).toBeVisible();
       await expect(page.getByRole("button").filter({ hasText: "Share" }).first()).toBeVisible();
     });
+  });
+
+  test("fork opens a private draft containing the community source", async ({ page }) => {
+    await page.getByRole("link", { name: "Fork & Edit" }).click();
+    await expect(page).toHaveURL(/\/contribute\?fork=comm-1$/);
+    await expect(page.getByLabel(/^Title$/)).toHaveValue("Ultimate Code Review Assistant");
+    await expect(page.getByLabel(/^Prompt content/)).toHaveValue(/Review this code/);
+  });
+
+  test("saved prompts can be found and removed from the marketplace", async ({ page }) => {
+    await page.getByRole("button", { name: "Save on this device", exact: true }).click();
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Remove from saved prompts" })).toBeVisible();
+    await page.goto("/swap-meet");
+    await page.getByRole("button", { name: "Saved on this device", exact: true }).click();
+    await expect(page.getByTestId("community-prompt-card")).toHaveCount(1);
+    await expect(page.getByTestId("community-prompt-card")).toContainText("Ultimate Code Review Assistant");
+    await page.getByRole("button", { name: "Remove from saved prompts" }).click();
+    await expect(page.getByTestId("community-prompt-card")).toHaveCount(0);
   });
 
   test("report action is available", async ({ page, logger }) => {

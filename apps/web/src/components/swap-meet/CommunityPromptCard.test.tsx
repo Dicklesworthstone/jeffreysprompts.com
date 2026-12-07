@@ -34,13 +34,11 @@ vi.mock("@/lib/analytics", () => ({
 
 const mockSuccess = vi.fn();
 const mockError = vi.fn();
-const mockInfo = vi.fn();
 
 vi.mock("@/components/ui/toast", () => ({
   useToast: () => ({
     success: mockSuccess,
     error: mockError,
-    info: mockInfo,
   }),
 }));
 
@@ -70,6 +68,7 @@ const mockPrompt = {
 
 describe("CommunityPromptCard", () => {
   beforeEach(() => {
+    localStorage.clear();
     vi.clearAllMocks();
     vi.mocked(copyToClipboard).mockResolvedValue({ success: true });
     Object.defineProperty(navigator, "vibrate", {
@@ -141,16 +140,32 @@ describe("CommunityPromptCard", () => {
     );
   });
 
-  it("shows an unavailable message instead of fake save success", async () => {
-    render(<CommunityPromptCard prompt={mockPrompt as never} />);
-    await act(async () => {
-      fireEvent.click(screen.getByLabelText("Save to library"));
+  it("saves across remounts and keeps duplicate cards in sync", () => {
+    const onClick = vi.fn();
+    const card = <CommunityPromptCard prompt={mockPrompt as never} onClick={onClick} />;
+    const first = render(card);
+    fireEvent.click(screen.getByRole("button", { name: "Save on this device" }));
+    expect(onClick).not.toHaveBeenCalled();
+    first.unmount();
+    render(<>{card}{card}</>);
+    const buttons = screen.getAllByRole("button", { name: "Remove from saved prompts" });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[0]);
+    expect(screen.getAllByRole("button", { name: "Save on this device" })).toHaveLength(2);
+  });
+
+  it("reports storage failure and keeps the prompt unsaved", () => {
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage full", "QuotaExceededError");
     });
-    expect(mockInfo).toHaveBeenCalledWith(
-      "Save to library not available",
-      "Saving community prompts to your library is not wired up yet.",
-      { duration: 3500 }
-    );
+    try {
+      render(<CommunityPromptCard prompt={mockPrompt as never} />);
+      fireEvent.click(screen.getByRole("button", { name: "Save on this device" }));
+      expect(mockError).toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Save on this device" })).toHaveAttribute("aria-pressed", "false");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("renders content preview", () => {
