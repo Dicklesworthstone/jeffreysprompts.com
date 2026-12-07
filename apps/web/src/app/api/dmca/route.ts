@@ -1,296 +1,161 @@
-import { NextResponse } from "next/server";
-import type { NextRequest } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { checkAdminPermission } from "@/lib/admin/permissions";
 import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
-import type { DmcaStatus } from "@/lib/legal/dmca";
+import { isDmcaStatus } from "@/lib/legal/dmca";
 import {
-  createDmcaRequest,
-  getDmcaRequest,
-  getDmcaStats,
-  isDmcaStatus,
-  listDmcaRequests,
-  submitCounterNotice,
-  updateDmcaRequestStatus,
-} from "@/lib/legal/dmca";
+  createDmcaRepository, DmcaCapacityError, DmcaConflictError,
+  DmcaInputError, DmcaStoreUnavailableError,
+} from "@/lib/legal/dmca-repository";
 
 const dmcaRateLimiter = createRateLimiter({
-  name: "dmca",
-  windowMs: 60 * 60 * 1000, // 1 hour
-  maxRequests: 10,
+  name: "dmca", windowMs: 60 * 60 * 1000, maxRequests: 10,
 });
+const MAX_BODY_BYTES = 32 * 1024;
+class BodyTooLargeError extends Error {}
 
-const MAX_TEXT_LENGTH = 2000;
-const MAX_NAME_LENGTH = 140;
-const MAX_ADDRESS_LENGTH = 300;
-const MAX_SIGNATURE_LENGTH = 140;
-const MAX_URL_LENGTH = 500;
-
-function normalizeEmail(value: string) {
-  return value.trim().toLowerCase();
+/** Notice evidence and contact information must never be cached or logged. */
+function withDmcaStore(handler: (request: NextRequest) => Promise<NextResponse>) {
+  return async (request: NextRequest): Promise<NextResponse> => {
+    let response: NextResponse;
+    try {
+      response = await handler(request);
+    } catch (error) {
+      if (error instanceof DmcaStoreUnavailableError) {
+        response = NextResponse.json({ error: error.message, code: "storage_unavailable" },
+          { status: 503, headers: { "Retry-After": "5" } });
+      } else if (error instanceof DmcaCapacityError) {
+        response = NextResponse.json({ error: error.message, code: "storage_capacity" }, { status: 503 });
+      } else if (error instanceof DmcaConflictError) {
+        response = NextResponse.json({ error: error.message, code: "conflict" }, { status: 409 });
+      } else if (error instanceof DmcaInputError) {
+        response = NextResponse.json({ error: error.message }, { status: 400 });
+      } else if (error instanceof BodyTooLargeError) {
+        response = NextResponse.json({ error: "Request body is too large." }, { status: 413 });
+      } else throw error;
+    }
+    response.headers.set("Cache-Control", "private, no-store, max-age=0");
+    return response;
+  };
 }
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-function isValidEmail(value: string) {
-  return EMAIL_REGEX.test(normalizeEmail(value));
-}
-
-function normalizeUrl(value: string) {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  if (trimmed.length > MAX_URL_LENGTH) return null;
+async function readPayload(request: NextRequest): Promise<Record<string, unknown>> {
+  const declaredLength = Number(request.headers.get("content-length"));
+  if (declaredLength > MAX_BODY_BYTES) throw new BodyTooLargeError();
+  const reader = request.body?.getReader();
+  if (!reader) throw new DmcaInputError("Invalid JSON body.");
+  const chunks: Uint8Array[] = [];
+  let length = 0;
   try {
-    const url = new URL(trimmed);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return url.toString();
-  } catch {
-    return null;
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      length += chunk.value.byteLength;
+      if (length > MAX_BODY_BYTES) {
+        await reader.cancel();
+        throw new BodyTooLargeError();
+      }
+      chunks.push(chunk.value);
+    }
+  } finally { reader.releaseLock(); }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  let payload: unknown;
+  try { payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+  catch { throw new DmcaInputError("Invalid JSON body."); }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new DmcaInputError("A JSON object is required.");
   }
+  return payload as Record<string, unknown>;
 }
 
-function normalizeDate(value?: string | null) {
-  if (!value) return null;
+function stringValue(value: unknown): string { return typeof value === "string" ? value.trim() : ""; }
+function signatureDate(value: unknown): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string" || value.length > 64) throw new DmcaInputError("Invalid signature date.");
   const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return null;
+  if (!Number.isFinite(parsed.getTime())) throw new DmcaInputError("Invalid signature date.");
   return parsed.toISOString();
 }
+function normalizeUrl(value: unknown, required = false): string | null {
+  if (!required && (value === undefined || value === null || value === "")) return null;
+  const raw = stringValue(value);
+  if (!raw || raw.length > 500) throw new DmcaInputError("Invalid URL.");
+  try {
+    const url = new URL(raw);
+    if (!["http:", "https:"].includes(url.protocol) || url.toString().length > 500) throw new Error("Invalid URL");
+    return url.toString();
+  } catch { throw new DmcaInputError("Invalid URL."); }
+}
 
-export async function POST(request: NextRequest) {
-  const clientIp = getTrustedClientIp(request);
-  const rateLimit = await dmcaRateLimiter.check(clientIp);
+export const POST = withDmcaStore(async (request: NextRequest) => {
+  const rateLimit = await dmcaRateLimiter.check(getTrustedClientIp(request));
   if (!rateLimit.allowed) {
+    if (rateLimit.backendUnavailable) throw new DmcaStoreUnavailableError();
     return NextResponse.json(
       { error: "Too many requests", message: "You have exceeded the maximum number of DMCA requests." },
       { status: 429, headers: { "Retry-After": String(rateLimit.retryAfterSeconds) } }
     );
   }
-
-  let payload: Record<string, unknown>;
-
-  try {
-    payload = (await request.json()) as Record<string, unknown>;
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-  }
-
-  const mode = typeof payload.type === "string" ? payload.type : "request";
-
+  const payload = await readPayload(request);
+  const mode = payload.type ?? "request";
+  const repository = createDmcaRepository();
   if (mode === "counter") {
-    const requestId = typeof payload.requestId === "string" ? payload.requestId.trim() : "";
-    const name = typeof payload.name === "string" ? payload.name.trim() : "";
-    const email = typeof payload.email === "string" ? payload.email.trim() : "";
-    const address = typeof payload.address === "string" ? payload.address.trim() : "";
-    const statement = typeof payload.statement === "string" ? payload.statement.trim() : "";
-    const signature = typeof payload.signature === "string" ? payload.signature.trim() : "";
-    const signatureDate = normalizeDate(
-      typeof payload.signatureDate === "string" ? payload.signatureDate : null
-    );
-
-    if (!requestId || !name || !email || !address || !statement || !signature) {
-      return NextResponse.json({ error: "Missing required counter-notice fields." }, { status: 400 });
-    }
-    if (!isValidEmail(email)) {
-      return NextResponse.json({ error: "Invalid email address." }, { status: 400 });
-    }
-    if (statement.length > MAX_TEXT_LENGTH) {
-      return NextResponse.json({ error: "Counter-notice is too long." }, { status: 400 });
-    }
-
-    const existing = getDmcaRequest(requestId);
-    if (!existing) {
-      return NextResponse.json({ error: "Request not found." }, { status: 404 });
-    }
-
-    const updated = submitCounterNotice({
-      requestId,
-      name,
-      email,
-      address,
-      statement,
-      signature,
-      signatureDate,
+    const updated = await repository.submitCounterNotice({
+      requestId: stringValue(payload.requestId), name: stringValue(payload.name),
+      email: stringValue(payload.email), address: stringValue(payload.address),
+      statement: stringValue(payload.statement), signature: stringValue(payload.signature),
+      signatureDate: signatureDate(payload.signatureDate),
     });
-
-    if (!updated) {
-      return NextResponse.json(
-        { error: "Unable to submit counter-notice for this request." },
-        { status: 409 }
-      );
-    }
-
-    return NextResponse.json({
-      success: true,
-      requestId: updated.id,
-      status: updated.status,
-    });
+    if (!updated) return NextResponse.json({ error: "Request not found." }, { status: 404 });
+    return NextResponse.json({ success: true, requestId: updated.id, status: updated.status });
   }
-
-  const claimantName = typeof payload.claimantName === "string" ? payload.claimantName.trim() : "";
-  const claimantEmail = typeof payload.claimantEmail === "string" ? payload.claimantEmail.trim() : "";
-  const claimantAddress = typeof payload.claimantAddress === "string" ? payload.claimantAddress.trim() : "";
-  const copyrightedWorkDescription =
-    typeof payload.copyrightedWorkDescription === "string"
-      ? payload.copyrightedWorkDescription.trim()
-      : "";
-  const copyrightedWorkUrl =
-    typeof payload.copyrightedWorkUrl === "string"
-      ? normalizeUrl(payload.copyrightedWorkUrl)
-      : null;
-  const infringingContentUrl =
-    typeof payload.infringingContentUrl === "string"
-      ? normalizeUrl(payload.infringingContentUrl)
-      : null;
-  const signature = typeof payload.signature === "string" ? payload.signature.trim() : "";
-  const signatureDate = normalizeDate(
-    typeof payload.signatureDate === "string" ? payload.signatureDate : null
-  );
-  const goodFaithStatement = payload.goodFaithStatement === true;
-  const accuracyStatement = payload.accuracyStatement === true;
-  const ownershipStatement = payload.ownershipStatement === true;
-
-  if (
-    !claimantName ||
-    !claimantEmail ||
-    !claimantAddress ||
-    !copyrightedWorkDescription ||
-    !infringingContentUrl ||
-    !signature
-  ) {
-    return NextResponse.json({ error: "Missing required DMCA fields." }, { status: 400 });
+  if (mode !== "request") throw new DmcaInputError("Invalid request type.");
+  if (payload.goodFaithStatement !== true || payload.accuracyStatement !== true || payload.ownershipStatement !== true) {
+    throw new DmcaInputError("All legal attestations must be accepted.");
   }
-
-  if (!isValidEmail(claimantEmail)) {
-    return NextResponse.json({ error: "Invalid email address." }, { status: 400 });
-  }
-
-  if (
-    claimantName.length > MAX_NAME_LENGTH ||
-    claimantAddress.length > MAX_ADDRESS_LENGTH ||
-    signature.length > MAX_SIGNATURE_LENGTH
-  ) {
-    return NextResponse.json({ error: "One or more fields are too long." }, { status: 400 });
-  }
-
-  if (copyrightedWorkDescription.length > MAX_TEXT_LENGTH) {
-    return NextResponse.json({ error: "Description is too long." }, { status: 400 });
-  }
-
-  if (!goodFaithStatement || !accuracyStatement || !ownershipStatement) {
-    return NextResponse.json(
-      { error: "All legal attestations must be accepted." },
-      { status: 400 }
-    );
-  }
-
-  if (!infringingContentUrl) {
-    return NextResponse.json({ error: "Invalid infringing URL." }, { status: 400 });
-  }
-
-  const normalizedSignatureDate = signatureDate ?? new Date().toISOString();
-
-  const requestRecord = createDmcaRequest({
-    claimantName,
-    claimantEmail,
-    claimantAddress,
-    copyrightedWorkDescription,
-    copyrightedWorkUrl,
-    infringingContentUrl,
-    signature,
-    signatureDate: normalizedSignatureDate,
+  const record = await repository.create({
+    claimantName: stringValue(payload.claimantName), claimantEmail: stringValue(payload.claimantEmail),
+    claimantAddress: stringValue(payload.claimantAddress),
+    copyrightedWorkDescription: stringValue(payload.copyrightedWorkDescription),
+    copyrightedWorkUrl: normalizeUrl(payload.copyrightedWorkUrl),
+    infringingContentUrl: normalizeUrl(payload.infringingContentUrl, true)!,
+    signature: stringValue(payload.signature),
+    signatureDate: signatureDate(payload.signatureDate) ?? new Date().toISOString(),
   });
+  return NextResponse.json({ success: true, requestId: record.id, status: record.status, signatureDate: record.signatureDate });
+});
 
-  return NextResponse.json({
-    success: true,
-    requestId: requestRecord.id,
-    status: requestRecord.status,
-    signatureDate: normalizedSignatureDate,
-  });
-}
-
-export async function GET(request: NextRequest) {
+export const GET = withDmcaStore(async (request: NextRequest) => {
   const auth = checkAdminPermission(request, "content.view_reported");
-  if (!auth.ok) {
-    const status = auth.reason === "unauthorized" ? 401 : 403;
-    return NextResponse.json({ error: auth.reason ?? "forbidden" }, { status });
-  }
-
-  const searchParams = request.nextUrl.searchParams;
-  const status = searchParams.get("status") ?? "all";
-  const search = searchParams.get("search") ?? "";
-  const parsedPage = parseInt(searchParams.get("page") ?? "1", 10);
-  const page = Number.isFinite(parsedPage) ? Math.max(1, parsedPage) : 1;
-  const parsedLimit = parseInt(searchParams.get("limit") ?? "20", 10);
-  const limit = Number.isFinite(parsedLimit) ? Math.min(50, Math.max(1, parsedLimit)) : 20;
-
-  const normalizedStatus: DmcaStatus | "all" =
-    status === "all" || isDmcaStatus(status) ? status : "all";
-
-  const requests = listDmcaRequests({
-    status: normalizedStatus,
-    search,
-    page,
-    limit,
+  if (!auth.ok) return NextResponse.json({ error: auth.reason ?? "forbidden" }, { status: auth.reason === "unauthorized" ? 401 : 403 });
+  const params = request.nextUrl.searchParams;
+  const status = params.get("status") ?? "all";
+  const parsedPage = Number(params.get("page") ?? "1");
+  const parsedLimit = Number(params.get("limit") ?? "20");
+  const result = await createDmcaRepository().query({
+    status: status === "all" || isDmcaStatus(status) ? status : "all",
+    search: params.get("search") ?? "",
+    page: Number.isFinite(parsedPage) ? Math.max(1, Math.floor(parsedPage)) : 1,
+    limit: Number.isFinite(parsedLimit) ? Math.min(50, Math.max(1, Math.floor(parsedLimit))) : 20,
   });
+  return NextResponse.json({ ...result, canModerate: checkAdminPermission(request, "content.moderate").ok });
+});
 
-  const totalCount = listDmcaRequests({
-    status: normalizedStatus,
-    search,
-    page: 1,
-    limit: 2000,
-  }).length;
-
-  return NextResponse.json({
-    requests,
-    stats: getDmcaStats(),
-    pagination: {
-      page,
-      limit,
-      total: totalCount,
-      totalPages: Math.ceil(totalCount / limit),
-    },
-  });
-}
-
-export async function PUT(request: NextRequest) {
+export const PUT = withDmcaStore(async (request: NextRequest) => {
   const auth = checkAdminPermission(request, "content.moderate");
-  if (!auth.ok) {
-    const status = auth.reason === "unauthorized" ? 401 : 403;
-    return NextResponse.json({ error: auth.reason ?? "forbidden" }, { status });
+  if (!auth.ok) return NextResponse.json({ error: auth.reason ?? "forbidden" }, { status: auth.reason === "unauthorized" ? 401 : 403 });
+  const payload = await readPayload(request);
+  const status = stringValue(payload.status);
+  if (!isDmcaStatus(status)) throw new DmcaInputError("Invalid status value.");
+  if (payload.reviewNotes !== undefined && payload.reviewNotes !== null && typeof payload.reviewNotes !== "string") {
+    throw new DmcaInputError("Invalid review notes.");
   }
-
-  let payload: Record<string, unknown>;
-
-  try {
-    payload = (await request.json()) as Record<string, unknown>;
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-  }
-
-  const requestId = typeof payload.requestId === "string" ? payload.requestId.trim() : "";
-  const status = typeof payload.status === "string" ? payload.status : "";
-  const reviewNotes = typeof payload.reviewNotes === "string" ? payload.reviewNotes.trim() : null;
-
-  if (!requestId || !status) {
-    return NextResponse.json({ error: "requestId and status are required." }, { status: 400 });
-  }
-
-  if (!isDmcaStatus(status)) {
-    return NextResponse.json({ error: "Invalid status value." }, { status: 400 });
-  }
-
-  const updated = updateDmcaRequestStatus({
-    requestId,
-    status,
-    resolvedBy: auth.role,
-    reviewNotes,
+  const updated = await createDmcaRepository().review({
+    requestId: stringValue(payload.requestId), status,
+    expectedUpdatedAt: stringValue(payload.expectedUpdatedAt),
+    resolvedBy: auth.role, reviewNotes: payload.reviewNotes as string | null | undefined,
   });
-
-  if (!updated) {
-    return NextResponse.json({ error: "DMCA request not found." }, { status: 404 });
-  }
-
-  return NextResponse.json({
-    success: true,
-    request: updated,
-  });
-}
+  if (!updated) return NextResponse.json({ error: "DMCA request not found." }, { status: 404 });
+  return NextResponse.json({ success: true, request: updated });
+});

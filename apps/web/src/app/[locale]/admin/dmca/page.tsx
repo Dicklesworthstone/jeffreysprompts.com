@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileWarning, Gavel, RefreshCw, Search, Scale, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
 
 interface DmcaRequest {
@@ -16,6 +17,8 @@ interface DmcaRequest {
   copyrightedWorkDescription: string;
   copyrightedWorkUrl?: string | null;
   infringingContentUrl: string;
+  signature: string;
+  signatureDate: string;
   status: "pending" | "removed" | "counter_pending" | "restored" | "dismissed";
   createdAt: string;
   updatedAt: string;
@@ -23,6 +26,9 @@ interface DmcaRequest {
   counterNoticeContent?: string | null;
   counterName?: string | null;
   counterEmail?: string | null;
+  counterAddress?: string | null;
+  counterSignature?: string | null;
+  counterSignatureDate?: string | null;
   resolvedAt?: string | null;
   resolvedBy?: string | null;
   resolution?: string | null;
@@ -39,6 +45,18 @@ interface DmcaResponse {
     total: number;
     totalPages: number;
   };
+  canModerate: boolean;
+}
+
+const TOKEN_STORAGE_KEY = "jfp_admin_token_v1";
+
+function responseError(payload: { error?: unknown } | null, fallback: string): string {
+  switch (payload?.error) {
+    case "unauthorized": return "Enter a valid administrator token above to load DMCA requests.";
+    case "admin_token_not_configured": return "Administrator access has not been configured on this server.";
+    case "forbidden": return "Your administrator role does not have permission for this action.";
+    default: return typeof payload?.error === "string" ? payload.error : fallback;
+  }
 }
 
 const STATUS_LABELS: Record<DmcaRequest["status"], string> = {
@@ -64,49 +82,118 @@ function formatDate(value: string) {
 }
 
 export default function AdminDmcaPage() {
+  const [ready, setReady] = useState(false);
+  const [adminToken, setAdminToken] = useState("");
+  const [tokenInput, setTokenInput] = useState("");
+  const [accessRevision, setAccessRevision] = useState(0);
+  useEffect(() => {
+    try {
+      const token = window.sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? "";
+      setAdminToken(token);
+      setTokenInput(token);
+    } catch {
+      // Access can stay in memory if browser storage is unavailable.
+    } finally { setReady(true); }
+  }, []);
+  const authHeaders = useMemo<Record<string, string>>(
+    (): Record<string, string> => adminToken ? { "x-jfp-admin-token": adminToken } : {}, [adminToken]
+  );
+  function applyToken(value: string) {
+    const token = value.trim();
+    setAdminToken(token);
+    setTokenInput(token);
+    // Clear private notices and cancel pending work whenever access changes.
+    setAccessRevision(current => current + 1);
+    try {
+      if (token) window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+      else window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch { /* The current tab can continue without persisted access. */ }
+  }
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-3xl font-bold text-foreground">DMCA requests</h1>
+        <p className="mt-1 text-muted-foreground">Review takedown notices, counter-notices, and recorded decisions.</p>
+      </div>
+      <Card><CardContent className="space-y-3 p-6">
+        <h2 className="text-lg font-semibold">Administrator access</h2>
+        <p className="text-sm text-muted-foreground">Your token authorizes access for this browser tab.</p>
+        <form className="flex flex-wrap items-end gap-3" onSubmit={event => {
+          event.preventDefault(); applyToken(tokenInput);
+        }}>
+          <div className="min-w-56 flex-1 space-y-2">
+            <label htmlFor="dmca-admin-token" className="text-sm font-medium">Admin token</label>
+            <Input id="dmca-admin-token" type="password" autoComplete="off" spellCheck={false}
+              value={tokenInput} onChange={event => setTokenInput(event.target.value)}
+              placeholder="Enter your administrator token" disabled={!ready} />
+          </div>
+          <Button type="submit" disabled={!ready || !tokenInput.trim()}>Apply token</Button>
+          <Button type="button" variant="outline" disabled={!ready || (!adminToken && !tokenInput)}
+            onClick={() => applyToken("")}>Clear token</Button>
+        </form>
+      </CardContent></Card>
+      {ready && <DmcaQueue key={accessRevision} authHeaders={authHeaders} />}
+    </div>
+  );
+}
+
+function DmcaQueue({ authHeaders }: { authHeaders: Record<string, string> }) {
   const { error: toastError, success: toastSuccess } = useToast();
   const [requests, setRequests] = useState<DmcaRequest[]>([]);
   const [stats, setStats] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [canModerate, setCanModerate] = useState(false);
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
+  const [pagination, setPagination] = useState<DmcaResponse["pagination"] | null>(null);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const [conflicts, setConflicts] = useState<Set<string>>(new Set());
+  const mutation = useRef<AbortController | null>(null);
   const [filters, setFilters] = useState({
     status: "all",
     search: "",
   });
 
-  const loadRequests = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-
-    try {
-      const params = new URLSearchParams({
-        status: filters.status,
-        search: filters.search,
-      });
-      const response = await fetch(`/api/dmca?${params.toString()}`, { cache: "no-store" });
-      const payload = (await response.json().catch(() => null)) as DmcaResponse & { error?: string } | null;
-
-      if (!response.ok) {
-        setRequests([]);
-        setStats({});
-        setLoadError(payload?.error ?? "Unable to load DMCA requests.");
-        return;
-      }
-
-      setRequests(payload?.requests ?? []);
-      setStats(payload?.stats ?? {});
-    } catch {
-      setRequests([]);
-      setStats({});
-      setLoadError("Unable to load DMCA requests.");
-    } finally {
-      setLoading(false);
-    }
-  }, [filters]);
-
+  const loadRequests = useCallback(() => setRevision(current => current + 1), []);
   useEffect(() => {
-    loadRequests();
-  }, [loadRequests]);
+    const controller = new AbortController();
+    async function load() {
+      setLoading(true);
+      setLoadError(null);
+      setCanModerate(false);
+      setRequests([]);
+      try {
+        const params = new URLSearchParams({ ...filters, page: String(page), limit: "20" });
+        const response = await fetch(`/api/dmca?${params.toString()}`, {
+          cache: "no-store", headers: authHeaders, signal: controller.signal,
+        });
+        const payload = await response.json().catch(() => null) as DmcaResponse & { error?: string } | null;
+        if (controller.signal.aborted) return;
+        if (!response.ok) throw new Error(responseError(payload, "Unable to load DMCA requests."));
+        if (!Array.isArray(payload?.requests) || !payload.pagination || !payload.stats ||
+            typeof payload.canModerate !== "boolean") throw new Error("Unable to read the DMCA queue. Please reload.");
+        setRequests(payload.requests);
+        setStats(payload.stats);
+        setPagination(payload.pagination);
+        setCanModerate(payload.canModerate);
+        setConflicts(new Set());
+        const lastPage = Math.max(1, payload.pagination.totalPages);
+        if (page > lastPage) setPage(lastPage);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setStats({});
+        setPagination(null);
+        setLoadError(error instanceof Error ? error.message : "Unable to load DMCA requests.");
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [authHeaders, filters, page, revision]);
+  useEffect(() => () => { mutation.current?.abort(); mutation.current = null; }, []);
 
   const totals = useMemo(() => {
     return {
@@ -118,44 +205,52 @@ export default function AdminDmcaPage() {
   }, [stats]);
 
   const updateRequest = useCallback(
-    async (requestId: string, status: DmcaRequest["status"]) => {
+    async (notice: DmcaRequest, status: DmcaRequest["status"]) => {
+      if (!canModerate || loading || mutation.current || conflicts.has(notice.id)) return;
+      const controller = new AbortController();
+      mutation.current = controller;
+      setPendingId(notice.id);
       try {
         const response = await fetch("/api/dmca", {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ requestId, status }),
+          cache: "no-store", signal: controller.signal,
+          headers: { ...authHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            requestId: notice.id, status, expectedUpdatedAt: notice.updatedAt,
+            reviewNotes: (notes[notice.id] ?? notice.reviewNotes ?? "").trim(),
+          }),
         });
         const payload = (await response.json().catch(() => null)) as
           | { error?: string; request?: DmcaRequest }
           | null;
 
+        if (controller.signal.aborted) return;
         if (!response.ok) {
-          toastError(payload?.error ?? "Unable to update DMCA request.");
+          if (response.status === 409) setConflicts(current => new Set(current).add(notice.id));
+          toastError(responseError(payload, "Unable to record this decision. Reload the queue before retrying."));
           return;
         }
-
-        toastSuccess("DMCA request updated.");
-        setRequests((prev) =>
-          prev.map((item) => (item.id === requestId ? (payload?.request ?? item) : item))
-        );
+        if (payload?.request?.id !== notice.id || payload.request.status !== status) {
+          throw new Error("The saved decision could not be confirmed. Reload the queue before retrying.");
+        }
+        toastSuccess("DMCA decision recorded.");
+        setNotes(current => { const next = { ...current }; delete next[notice.id]; return next; });
         loadRequests();
-      } catch {
-        toastError("Unable to update DMCA request.");
+      } catch (error) {
+        if (!controller.signal.aborted) toastError(error instanceof Error ? error.message : "Unable to record the decision.");
+      } finally {
+        if (mutation.current === controller) {
+          mutation.current = null;
+          setPendingId(null);
+        }
       }
     },
-    [loadRequests, toastError, toastSuccess]
+    [authHeaders, canModerate, conflicts, loading, notes, loadRequests, toastError, toastSuccess]
   );
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-3xl font-bold text-neutral-900 dark:text-white">
-          DMCA requests
-        </h1>
-        <p className="mt-1 text-neutral-600 dark:text-neutral-400">
-          Review takedown notices, track counter-notices, and resolve claims.
-        </p>
-      </div>
+      <p className="text-sm text-muted-foreground">Record completed content actions and review notes here. Recording a decision does not remove or republish content automatically.</p>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
@@ -210,17 +305,22 @@ export default function AdminDmcaPage() {
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
             <Input
               type="search"
+              aria-label="Search notices"
+              maxLength={200}
+              disabled={pendingId !== null}
               placeholder="Search by claimant, email, or URL..."
               className="pl-10"
               value={filters.search}
-              onChange={(event) => setFilters((prev) => ({ ...prev, search: event.target.value }))}
+              onChange={(event) => { setPage(1); setFilters((prev) => ({ ...prev, search: event.target.value })); }}
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
+              aria-label="Status"
+              disabled={pendingId !== null}
               className="h-9 rounded-md border border-neutral-200 bg-white px-3 text-sm dark:border-neutral-800 dark:bg-neutral-900"
               value={filters.status}
-              onChange={(event) => setFilters((prev) => ({ ...prev, status: event.target.value }))}
+              onChange={(event) => { setPage(1); setFilters((prev) => ({ ...prev, status: event.target.value })); }}
             >
               <option value="all">All statuses</option>
               <option value="pending">Pending</option>
@@ -229,7 +329,7 @@ export default function AdminDmcaPage() {
               <option value="restored">Restored</option>
               <option value="dismissed">Dismissed</option>
             </select>
-            <Button variant="outline" size="sm" onClick={loadRequests} disabled={loading}>
+            <Button variant="outline" size="sm" onClick={loadRequests} disabled={loading || pendingId !== null}>
               <RefreshCw className="mr-2 h-4 w-4" />
               Refresh
             </Button>
@@ -240,7 +340,7 @@ export default function AdminDmcaPage() {
       {loadError && (
         <Card>
           <CardContent className="flex flex-col gap-3 p-6">
-            <p className="text-sm text-neutral-700 dark:text-neutral-300">{loadError}</p>
+            <p role="alert" className="text-sm text-neutral-700 dark:text-neutral-300">{loadError}</p>
             <div>
               <Button size="sm" onClick={loadRequests}>
                 Retry
@@ -249,6 +349,9 @@ export default function AdminDmcaPage() {
           </CardContent>
         </Card>
       )}
+
+      {loading && <p role="status" className="text-sm text-muted-foreground">Loading DMCA requests…</p>}
+      {!loading && !loadError && !canModerate && <p className="text-sm text-muted-foreground">Your role can view notices. A moderator is required to record a decision.</p>}
 
       <div className="space-y-4">
         {requests.map((request) => (
@@ -288,37 +391,41 @@ export default function AdminDmcaPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {request.status === "pending" && (
+                  {canModerate && request.status === "pending" && (
                     <>
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => updateRequest(request.id, "removed")}
+                        disabled={loading || pendingId !== null || conflicts.has(request.id)}
+                        onClick={() => void updateRequest(request, "removed")}
                       >
-                        Remove content
+                        Record removal
                       </Button>
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => updateRequest(request.id, "dismissed")}
+                        disabled={loading || pendingId !== null || conflicts.has(request.id)}
+                        onClick={() => void updateRequest(request, "dismissed")}
                       >
                         Dismiss
                       </Button>
                     </>
                   )}
-                  {(request.status === "removed" || request.status === "counter_pending") && (
+                  {canModerate && (request.status === "removed" || request.status === "counter_pending") && (
                     <>
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => updateRequest(request.id, "restored")}
+                        disabled={loading || pendingId !== null || conflicts.has(request.id)}
+                        onClick={() => void updateRequest(request, "restored")}
                       >
-                        Restore content
+                        Record restoration
                       </Button>
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => updateRequest(request.id, "dismissed")}
+                        disabled={loading || pendingId !== null || conflicts.has(request.id)}
+                        onClick={() => void updateRequest(request, "dismissed")}
                       >
                         Dismiss
                       </Button>
@@ -362,6 +469,10 @@ export default function AdminDmcaPage() {
                   </span>{" "}
                   {request.copyrightedWorkDescription}
                 </div>
+                <dl className="grid gap-1 rounded-lg bg-muted/50 p-3 text-sm">
+                  <div><dt className="inline font-medium">Claimant address: </dt><dd className="inline whitespace-pre-wrap">{request.claimantAddress}</dd></div>
+                  <div><dt className="inline font-medium">Signed by: </dt><dd className="inline">{request.signature} · {formatDate(request.signatureDate)}</dd></div>
+                </dl>
                 {request.counterNoticeContent && (
                   <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-200">
                     <p className="font-medium">Counter notice</p>
@@ -371,6 +482,26 @@ export default function AdminDmcaPage() {
                         Filed by {request.counterName}{request.counterEmail ? ` (${request.counterEmail})` : ""}
                       </p>
                     )}
+                    {request.counterAddress && <p className="mt-1 whitespace-pre-wrap">{request.counterAddress}</p>}
+                    {request.counterSignature && <p className="mt-1">Signed by {request.counterSignature}{request.counterSignatureDate ? ` · ${formatDate(request.counterSignatureDate)}` : ""}</p>}
+                  </div>
+                )}
+                {canModerate && ["pending", "removed", "counter_pending"].includes(request.status) ? (
+                  <div className="space-y-2">
+                    <label htmlFor={`dmca-notes-${request.id}`} className="text-sm font-medium">Review notes</label>
+                    <Textarea id={`dmca-notes-${request.id}`} rows={3} maxLength={2000}
+                      disabled={pendingId !== null}
+                      value={notes[request.id] ?? request.reviewNotes ?? ""}
+                      onChange={event => setNotes(current => ({ ...current, [request.id]: event.target.value }))} />
+                    <p className="text-xs text-muted-foreground">Notes are saved with your next decision.</p>
+                  </div>
+                ) : request.reviewNotes ? <p className="whitespace-pre-wrap"><strong>Review notes: </strong>{request.reviewNotes}</p> : null}
+                {request.resolvedAt && <p className="text-xs">Decision recorded {formatDate(request.resolvedAt)}{request.resolvedBy ? ` by ${request.resolvedBy}` : ""}</p>}
+                {pendingId === request.id && <p role="status">Recording decision…</p>}
+                {conflicts.has(request.id) && (
+                  <div role="alert" className="space-y-2">
+                    <p>This notice changed while you were reviewing it. Your notes are preserved. Reload the queue before deciding again.</p>
+                    <Button type="button" variant="outline" size="sm" onClick={loadRequests}>Reload queue</Button>
                   </div>
                 )}
               </div>
@@ -378,6 +509,16 @@ export default function AdminDmcaPage() {
           </Card>
         ))}
       </div>
+
+      {pagination && !loadError && <nav aria-label="DMCA queue pages" className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-muted-foreground">Page {page} of {Math.max(1, pagination.totalPages)} · {pagination.total} notices</p>
+        <div className="flex gap-2">
+          <Button type="button" variant="outline" disabled={loading || pendingId !== null || page <= 1}
+            onClick={() => setPage(current => current - 1)}>Previous page</Button>
+          <Button type="button" variant="outline" disabled={loading || pendingId !== null || page >= pagination.totalPages}
+            onClick={() => setPage(current => current + 1)}>Next page</Button>
+        </div>
+      </nav>}
 
       {!loading && requests.length === 0 && !loadError && (
         <Card>

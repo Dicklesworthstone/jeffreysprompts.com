@@ -69,7 +69,7 @@ export interface CopyrightStrike {
   expiresAt?: string | null;
 }
 
-interface DmcaStore {
+export interface DmcaStore {
   requests: Map<string, DmcaRequest>;
   order: string[];
   strikes: Map<string, CopyrightStrike>;
@@ -77,7 +77,10 @@ interface DmcaStore {
 }
 
 const STORE_KEY = "__jfp_dmca_store__";
-const MAX_DMCA_REQUESTS_IN_MEMORY = 10000;
+
+export function createDmcaStore(): DmcaStore {
+  return { requests: new Map(), order: [], strikes: new Map(), strikeOrder: [] };
+}
 
 function getStore(): DmcaStore {
   const globalStore = globalThis as typeof globalThis & {
@@ -85,12 +88,7 @@ function getStore(): DmcaStore {
   };
 
   if (!globalStore[STORE_KEY]) {
-    globalStore[STORE_KEY] = {
-      requests: new Map(),
-      order: [],
-      strikes: new Map(),
-      strikeOrder: [],
-    };
+    globalStore[STORE_KEY] = createDmcaStore();
   }
 
   return globalStore[STORE_KEY];
@@ -98,18 +96,6 @@ function getStore(): DmcaStore {
 
 function touchRequest(store: DmcaStore, requestId: string) {
   store.order = [requestId, ...store.order.filter((id) => id !== requestId)];
-}
-
-function evictOldestDmcaRequestsIfNeeded(store: DmcaStore): void {
-  if (store.requests.size <= MAX_DMCA_REQUESTS_IN_MEMORY) return;
-
-  const numToRemove = Math.ceil(MAX_DMCA_REQUESTS_IN_MEMORY * 0.1);
-  for (let i = 0; i < numToRemove; i++) {
-    const oldestId = store.order.pop();
-    if (oldestId) {
-      store.requests.delete(oldestId);
-    }
-  }
 }
 
 function touchStrike(store: DmcaStore, strikeId: string) {
@@ -124,7 +110,12 @@ function sanitizeText(value: string) {
   return value.trim();
 }
 
-export function createDmcaRequest(input: {
+function nextUpdatedAt(previous: string): string {
+  // A review lease must change even when two mutations occur in one millisecond.
+  return new Date(Math.max(Date.now(), Date.parse(previous) + 1)).toISOString();
+}
+
+export interface CreateDmcaRequestInput {
   claimantName: string;
   claimantEmail: string;
   claimantAddress: string;
@@ -136,9 +127,9 @@ export function createDmcaRequest(input: {
   contentType?: DmcaContentType | null;
   contentId?: string | null;
   contentOwnerId?: string | null;
-}): DmcaRequest {
-  const store = getStore();
-  evictOldestDmcaRequestsIfNeeded(store);
+}
+
+export function createDmcaRequest(input: CreateDmcaRequestInput, store = getStore()): DmcaRequest {
 
   const now = new Date().toISOString();
 
@@ -177,8 +168,7 @@ export function createDmcaRequest(input: {
   return request;
 }
 
-export function getDmcaRequest(requestId: string): DmcaRequest | null {
-  const store = getStore();
+export function getDmcaRequest(requestId: string, store = getStore()): DmcaRequest | null {
   return store.requests.get(requestId) ?? null;
 }
 
@@ -187,8 +177,7 @@ export function listDmcaRequests(filters?: {
   search?: string;
   limit?: number;
   page?: number;
-}): DmcaRequest[] {
-  const store = getStore();
+}, store = getStore()): DmcaRequest[] {
   const limit = Math.min(100, Math.max(1, filters?.limit ?? 50));
   const page = Math.max(1, filters?.page ?? 1);
   const normalizedSearch = filters?.search?.trim().toLowerCase();
@@ -218,15 +207,14 @@ export function listDmcaRequests(filters?: {
     .sort((a, b) => {
       const timeA = new Date(a.createdAt).getTime();
       const timeB = new Date(b.createdAt).getTime();
-      return timeB - timeA;
+      return timeB - timeA || b.id.localeCompare(a.id);
     });
 
   const start = (page - 1) * limit;
   return requests.slice(start, start + limit);
 }
 
-export function getDmcaStats(): Record<DmcaStatus, number> {
-  const store = getStore();
+export function getDmcaStats(store = getStore()): Record<DmcaStatus, number> {
   const stats: Record<DmcaStatus, number> = {
     pending: 0,
     removed: 0,
@@ -242,13 +230,13 @@ export function getDmcaStats(): Record<DmcaStatus, number> {
   return stats;
 }
 
-export function submitCounterNotice(input: DmcaCounterNoticeInput): DmcaRequest | null {
-  const store = getStore();
+export function submitCounterNotice(input: DmcaCounterNoticeInput, store = getStore()): DmcaRequest | null {
   const request = store.requests.get(input.requestId);
   if (!request) return null;
   if (request.status === "dismissed" || request.status === "restored") return null;
+  if (request.counterNoticeAt) return null;
 
-  const now = new Date().toISOString();
+  const now = nextUpdatedAt(request.updatedAt);
   request.counterNoticeAt = now;
   request.counterNoticeContent = sanitizeText(input.statement);
   request.counterSignature = sanitizeText(input.signature);
@@ -264,18 +252,19 @@ export function submitCounterNotice(input: DmcaCounterNoticeInput): DmcaRequest 
   return request;
 }
 
-export function updateDmcaRequestStatus(input: {
+export interface ReviewDmcaRequestInput {
   requestId: string;
   status: DmcaStatus;
   resolvedBy?: string | null;
   reviewNotes?: string | null;
   resolution?: DmcaResolution | null;
-}): DmcaRequest | null {
-  const store = getStore();
+}
+
+export function updateDmcaRequestStatus(input: ReviewDmcaRequestInput, store = getStore()): DmcaRequest | null {
   const request = store.requests.get(input.requestId);
   if (!request) return null;
 
-  const now = new Date().toISOString();
+  const now = nextUpdatedAt(request.updatedAt);
   request.status = input.status;
   request.reviewNotes = input.reviewNotes ?? request.reviewNotes ?? null;
   request.updatedAt = now;
@@ -291,7 +280,7 @@ export function updateDmcaRequestStatus(input: {
       userId: request.contentOwnerId,
       dmcaRequestId: request.id,
       reason: "DMCA takedown",
-    });
+    }, store);
     request.strikeId = strike.id;
   }
 
@@ -305,8 +294,7 @@ export function issueCopyrightStrike(input: {
   dmcaRequestId: string;
   reason: string;
   expiresAt?: string | null;
-}): CopyrightStrike {
-  const store = getStore();
+}, store = getStore()): CopyrightStrike {
   const now = new Date().toISOString();
   const strike: CopyrightStrike = {
     id: crypto.randomUUID(),
@@ -322,8 +310,7 @@ export function issueCopyrightStrike(input: {
   return strike;
 }
 
-export function getActiveStrikeCount(userId: string): number {
-  const store = getStore();
+export function getActiveStrikeCount(userId: string, store = getStore()): number {
   const now = Date.now();
 
   return store.strikeOrder
