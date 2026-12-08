@@ -274,12 +274,13 @@ cli
 
 cli
   .command("logout", "Sign out from JeffreysPrompts Premium")
-  .option("--revoke", "Also revoke token on server")
+  .option("--revoke", "Also request revocation of this session's refresh tokens")
   .option("--json", "Output JSON")
   .action(logoutCommand);
 
 cli
   .command("whoami", "Show current logged-in user")
+  .option("--verify", "Verify the active token and fetch the account from the premium service")
   .option("--json", "Output JSON")
   .action(whoamiCommand);
 

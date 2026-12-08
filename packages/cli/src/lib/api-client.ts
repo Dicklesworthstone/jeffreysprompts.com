@@ -5,7 +5,7 @@
  * Falls back gracefully for unauthenticated users.
  */
 
-import { getAccessToken, getCurrentUser, loadCredentials, refreshRejectedAccessToken } from "./credentials";
+import { CredentialsSchema, getAccessToken, getCurrentUser, getPremiumApiBaseUrl, loadCredentials, refreshRejectedAccessToken } from "./credentials";
 
 export interface ApiClientOptions {
   /** Base URL for API requests */
@@ -29,17 +29,9 @@ export interface ApiError {
   status?: number;
 }
 
-function resolveApiBaseUrl(env: NodeJS.ProcessEnv): string {
-  if (env.JFP_PREMIUM_API_URL) {
-    return env.JFP_PREMIUM_API_URL;
-  }
-
-  if (env.JFP_PREMIUM_URL) {
-    return `${env.JFP_PREMIUM_URL.replace(/\/$/, "")}/api`;
-  }
-
-  return "https://pro.jeffreysprompts.com/api";
-}
+const UserProfile = CredentialsSchema.pick({ email: true, tier: true }).extend({
+  userId: CredentialsSchema.shape.user_id,
+});
 
 /**
  * API Client class that handles authenticated requests
@@ -51,7 +43,7 @@ export class ApiClient {
 
   constructor(options: ApiClientOptions = {}) {
     this.env = options.env ?? process.env;
-    this.baseUrl = options.baseUrl ?? resolveApiBaseUrl(this.env);
+    this.baseUrl = options.baseUrl ?? getPremiumApiBaseUrl(this.env);
     this.timeout = options.timeout ?? 30000; // 30 second default
   }
 
@@ -264,17 +256,12 @@ export class ApiClient {
    * Verify authentication by making a request to the user info endpoint
    * This confirms the token is still valid with the server
    */
-  async verifyAuth(): Promise<{ authenticated: boolean; user?: { email: string; tier: string } }> {
-    const response = await this.get<{ email: string; tier: string }>("/cli/me");
-
-    if (!response.ok) {
-      return { authenticated: false };
-    }
-
-    return {
-      authenticated: true,
-      user: response.data,
-    };
+  async verifyAuth() {
+    const response = await this.get<unknown>("/cli/user");
+    if (!response.ok) return { authenticated: false as const, status: response.status };
+    const profile = UserProfile.safeParse(response.data);
+    if (!profile.success) return { authenticated: false as const, status: response.status };
+    return { authenticated: true as const, user: profile.data };
   }
 }
 

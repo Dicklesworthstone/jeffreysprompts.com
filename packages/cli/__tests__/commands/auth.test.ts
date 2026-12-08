@@ -24,6 +24,7 @@ const originalJfpToken = process.env.JFP_TOKEN;
 const originalLog = console.log;
 const originalError = console.error;
 const originalFetch = globalThis.fetch;
+const originalExitCode = process.exitCode;
 
 // Capture console output
 let consoleOutput: string[] = [];
@@ -71,6 +72,7 @@ afterEach(() => {
   console.log = originalLog;
   console.error = originalError;
   globalThis.fetch = originalFetch;
+  process.exitCode = originalExitCode ?? 0;
 
   // Cleanup test directory
   rmSync(TEST_DIR, { recursive: true, force: true });
@@ -340,7 +342,8 @@ describe("logoutCommand", () => {
     const parsed = JSON.parse(consoleOutput.join("\n"));
     expect(parsed.logged_out).toBe(true);
     expect(parsed.revoked).toBe(false);
-    expect(parsed.revoke_error).toBe("Revocation unavailable");
+    expect(parsed.revoke_error).toContain("HTTP 503");
+    expect(process.exitCode).toBe(1);
     expect(existsSync(getCredentialsPath())).toBe(false);
   });
 

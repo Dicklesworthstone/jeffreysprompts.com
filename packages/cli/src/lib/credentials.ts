@@ -11,7 +11,8 @@
 
 import { homedir } from "os";
 import { join, dirname } from "path";
-import { readFile, unlink, mkdir, chmod } from "fs/promises";
+import { readFile, unlink, mkdir, chmod, rename } from "fs/promises";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "fs";
 import { z } from "zod";
 import { atomicWriteFile } from "./utils";
@@ -52,8 +53,10 @@ export function getCredentialsPath(env = process.env): string {
  * Uses Zod schema for complete runtime validation
  */
 export async function loadCredentials(env = process.env): Promise<Credentials | null> {
-  const path = getCredentialsPath(env);
+  return readCredentialsFile(getCredentialsPath(env), env);
+}
 
+async function readCredentialsFile(path: string, env: NodeJS.ProcessEnv): Promise<Credentials | null> {
   if (!existsSync(path)) {
     return null;
   }
@@ -134,13 +137,22 @@ async function writeCredentials(creds: Credentials, path: string): Promise<void>
 /**
  * Clear stored credentials (logout)
  */
-export async function clearCredentials(env = process.env): Promise<void> {
+export async function clearCredentials(env = process.env): Promise<Credentials | null> {
   const path = getCredentialsPath(env);
   return mutateCredentials(path, async () => {
+    // Detach exactly one session before any network wait. A later login can
+    // safely publish new credentials at the original path during revocation.
+    const detached = path + ".logout-" + randomUUID();
     try {
-      await unlink(path);
+      await rename(path, detached);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return null;
+    }
+    try {
+      return await readCredentialsFile(detached, env);
+    } finally {
+      await unlink(detached);
     }
   });
 }
@@ -155,6 +167,28 @@ function debugLog(message: string, env = process.env): void {
 }
 
 const AUTH_REQUEST_TIMEOUT_MS = 30_000;
+
+export function getPremiumApiBaseUrl(env: NodeJS.ProcessEnv): string {
+  const base = env.JFP_PREMIUM_API_URL ||
+    (env.JFP_PREMIUM_URL ? env.JFP_PREMIUM_URL.replace(/\/$/, "") + "/api" : "https://pro.jeffreysprompts.com/api");
+  return base.replace(/\/$/, "");
+}
+
+/** The revocation endpoint accepts the refresh token directly, even after access expires. */
+export async function revokeRefreshToken(token: string, env = process.env): Promise<void> {
+  const response = await fetch(getPremiumApiBaseUrl(env) + "/cli/token/revoke", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token, token_type_hint: "refresh_token" }),
+    redirect: "error",
+    signal: AbortSignal.timeout(AUTH_REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new Error("Revocation service returned HTTP " + response.status);
+  const receipt = await response.json().catch(() => null);
+  if (!receipt || typeof receipt !== "object" || !("success" in receipt) || receipt.success !== true) {
+    throw new Error("The revocation service did not acknowledge the request");
+  }
+}
 
 function createTimedSignal(timeoutMs: number, upstream?: AbortSignal): {
   signal: AbortSignal;
@@ -189,10 +223,7 @@ type TokenRefresh = string | null | typeof refreshUnavailable;
 
 async function refreshAccessToken(refreshToken: string, env = process.env): Promise<Credentials | null | typeof refreshUnavailable> {
   debugLog("Refreshing access token...", env);
-  const apiBase =
-    env.JFP_PREMIUM_API_URL ??
-    (env.JFP_PREMIUM_URL ? `${env.JFP_PREMIUM_URL.replace(/\/$/, "")}/api` : "https://pro.jeffreysprompts.com/api");
-  const refreshUrl = `${apiBase.replace(/\/$/, "")}/cli/token/refresh`;
+  const refreshUrl = getPremiumApiBaseUrl(env) + "/cli/token/refresh";
   const { signal, cleanup } = createTimedSignal(AUTH_REQUEST_TIMEOUT_MS);
 
   try {

@@ -12,8 +12,9 @@ import {
   clearCredentials,
   isExpired,
   getAccessToken,
+  revokeRefreshToken,
 } from "../lib/credentials";
-import { apiClient } from "../lib/api-client";
+import { ApiClient } from "../lib/api-client";
 import { shouldOutputJson } from "../lib/utils";
 
 interface AuthCommandOptions {
@@ -35,20 +36,47 @@ function writeJsonError(code: string, message: string, extra: Record<string, unk
 /**
  * Show current user information
  */
-export async function whoamiCommand(options: AuthCommandOptions = {}): Promise<void> {
+export async function whoamiCommand(options: AuthCommandOptions & { verify?: boolean } = {}): Promise<void> {
   // Check for env var token first
   const envToken = process.env.JFP_TOKEN;
+  if (options.verify) {
+    if (!envToken && !await loadCredentials()) {
+      if (shouldOutputJson(options)) writeJsonError("not_authenticated", "Not logged in", { authenticated: false, verified: false });
+      else console.log(chalk.yellow("Not logged in"));
+      process.exit(1);
+    }
+    const result = await new ApiClient().verifyAuth();
+    if (!result.authenticated) {
+      const rejected = result.status === 401;
+      const invalid = result.status >= 200 && result.status < 300;
+      const code = rejected ? "session_rejected" : invalid ? "invalid_response" : "verification_unavailable";
+      const message = rejected ? "The server rejected this session."
+        : invalid ? "The server returned an invalid account profile."
+        : result.status ? "Could not verify this session (HTTP " + result.status + ")."
+        : "Could not reach the account service to verify this session.";
+      if (shouldOutputJson(options)) writeJsonError(code, message, { authenticated: rejected ? false : null, verified: false });
+      else console.error(chalk.yellow(message));
+      process.exit(1);
+    }
+    const { email, tier, userId } = result.user;
+    if (shouldOutputJson(options)) {
+      writeJson({ authenticated: true, verified: true, source: envToken ? "environment" : "credentials_file", email, tier, user_id: userId });
+    } else {
+      console.log(chalk.green("Verified account:") + " " + email + " (" + tier + ")");
+    }
+    return;
+  }
   if (envToken) {
     if (shouldOutputJson(options)) {
       writeJson({
         authenticated: true,
         source: "environment",
         message: "Authenticated via JFP_TOKEN environment variable",
-        note: "User details not available with token-based auth",
+        note: "Run 'jfp whoami --verify' to fetch the account for this token.",
       });
     } else {
       console.log(chalk.green("Authenticated via JFP_TOKEN environment variable"));
-      console.log(chalk.dim("User details not available with token-based auth"));
+      console.log(chalk.dim("Run 'jfp whoami --verify' to fetch the account for this token."));
     }
     return;
   }
@@ -158,8 +186,7 @@ export async function logoutCommand(options: LogoutOptions = {}): Promise<void> 
     process.exit(1);
   }
 
-  // Load credentials to check if logged in
-  const creds = await loadCredentials();
+  const creds = await clearCredentials();
 
   if (!creds) {
     if (shouldOutputJson(options)) {
@@ -179,31 +206,17 @@ export async function logoutCommand(options: LogoutOptions = {}): Promise<void> 
 
   // Optionally revoke token on server
   if (options.revoke) {
-    if (!shouldOutputJson(options)) {
-      console.log(chalk.dim("Revoking token on server..."));
-    }
-
-    try {
-      const response = await apiClient.post("/cli/revoke");
-      revoked = response.ok;
-      if (!response.ok) {
-        revokeError = response.error || "Server rejected token revocation";
-        // Log warning but continue with local logout
-        if (!shouldOutputJson(options)) {
-          console.log(chalk.yellow(`Warning: Could not revoke token on server (${response.error})`));
-        }
+    if (creds.refresh_token) {
+      try {
+        await revokeRefreshToken(creds.refresh_token);
+        revoked = true;
+      } catch (error) {
+        revokeError = error instanceof Error ? error.message : "Could not reach the revocation service";
       }
-    } catch {
-      revokeError = "Could not reach server to revoke token";
-      // Network error - continue with local logout
-      if (!shouldOutputJson(options)) {
-        console.log(chalk.yellow("Warning: Could not reach server to revoke token"));
-      }
+    } else {
+      revokeError = "No refresh token was stored. The access token expires at " + creds.expires_at + ".";
     }
   }
-
-  // Clear local credentials
-  await clearCredentials();
 
   if (shouldOutputJson(options)) {
     writeJson({
@@ -216,9 +229,12 @@ export async function logoutCommand(options: LogoutOptions = {}): Promise<void> 
   } else {
     console.log(chalk.green(`Logged out from ${email}`));
     if (revoked) {
-      console.log(chalk.dim("Token revoked on server"));
+      console.log(chalk.dim("Refresh-token revocation acknowledged. Existing access tokens expire normally."));
+    } else if (revokeError) {
+      console.error(chalk.yellow("Could not revoke the session: " + revokeError));
     }
   }
+  if (revokeError) process.exitCode = 1;
 }
 
 /**

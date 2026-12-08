@@ -71,7 +71,7 @@ const COMMAND_OPTIONS: Record<string, string[]> = {
   refresh: ["--json"],
   login: ["--remote", "--timeout", "--json"],
   logout: ["--revoke", "--json"],
-  whoami: ["--json"],
+  whoami: ["--verify", "--json"],
   save: ["--json"],
   sync: ["--force", "--status", "--json"],
   notes: ["--add", "--delete", "--json"],

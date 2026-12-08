@@ -487,7 +487,7 @@ describe("ApiClient", () => {
         createCredentialsFile(fakeConfig);
         mockFetch.mockImplementationOnce(() =>
           Promise.resolve(
-            new Response(JSON.stringify({ email: "test@example.com", tier: "premium" }), {
+            new Response(JSON.stringify({ ok: true, data: { userId: "user-123", email: "test@example.com", tier: "premium" } }), {
               status: 200,
               headers: { "Content-Type": "application/json" },
             })

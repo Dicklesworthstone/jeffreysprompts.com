@@ -57,6 +57,71 @@ async function fixture(handler: (request: Request) => Response | Promise<Respons
 }
 
 describe("API authentication over HTTP", () => {
+  async function runAuth(env: NodeJS.ProcessEnv, ...args: string[]) {
+    const child = Bun.spawn([process.execPath, new URL("../../../../jfp.ts", import.meta.url).pathname, ...args, "--json"], {
+      env: { ...env, HOME: env.JFP_HOME }, stdout: "pipe", stderr: "pipe",
+    });
+    const [output, status] = await Promise.all([new Response(child.stdout).json(), child.exited]);
+    return { output, status };
+  }
+
+  it("verifies an environment token against the server identity and distinguishes service failure from rejection", async () => {
+    const observed: Array<[string, string | null]> = [];
+    let response = json({ ok: true, data: { userId: "token-user", email: "live@example.com", tier: "free" } });
+    const { env } = await fixture((request) => {
+      observed.push([new URL(request.url).pathname, request.headers.get("authorization")]);
+      return response;
+    });
+    env.JFP_TOKEN = "environment-access";
+    const verified = await runAuth(env, "whoami", "--verify");
+    expect(verified.status).toBe(0);
+    expect(verified.output).toMatchObject({
+      authenticated: true, verified: true, source: "environment", user_id: "token-user", email: "live@example.com", tier: "free",
+    });
+    for (const [body, status, code, authenticated] of [
+      [{ error: "denied" }, 401, "session_rejected", false],
+      [{ error: "busy" }, 503, "verification_unavailable", null],
+      [{ ok: true, data: { email: "incomplete@example.com" } }, 200, "invalid_response", null],
+    ] as const) {
+      response = json(body, status);
+      const failed = await runAuth(env, "whoami", "--verify");
+      expect(failed).toMatchObject({ status: 1, output: { code, authenticated, verified: false } });
+    }
+    expect(observed).toEqual(Array(4).fill(["/api/cli/user", "Bearer environment-access"]));
+  });
+
+  it("revokes the signed-out refresh token after access expiry without clearing a concurrent new login", async () => {
+    const requests: unknown[] = [];
+    const { env, credentials } = await fixture(async (request) => {
+      requests.push([request.method, new URL(request.url).pathname, request.headers.get("authorization"), await request.json()]);
+      await saveCredentials({ ...credentials, user_id: "another-user", refresh_token: "another-refresh" }, env);
+      return json({ success: true });
+    });
+    await saveCredentials({ ...credentials, expires_at: new Date(Date.now() - 60_000).toISOString() }, env);
+    const logout = await runAuth(env, "logout", "--revoke");
+    expect(logout).toMatchObject({ status: 0, output: { logged_out: true, revoked: true } });
+    expect(requests).toEqual([["POST", "/api/cli/token/revoke", null, { token: "old-refresh", token_type_hint: "refresh_token" }]]);
+    expect(await loadCredentials(env)).toMatchObject({ user_id: "another-user", refresh_token: "another-refresh" });
+  });
+
+  it("keeps local logout effective and fails explicit revocation on invalid receipts or access-only credentials", async () => {
+    let calls = 0;
+    const { env, credentials } = await fixture(() => {
+      calls++;
+      return json({ ok: true });
+    });
+    const unconfirmed = await runAuth(env, "logout", "--revoke");
+    expect(unconfirmed).toMatchObject({ status: 1, output: { logged_out: true, revoked: false } });
+    expect(unconfirmed.output.revoke_error).toContain("acknowledge");
+    expect(await loadCredentials(env)).toBeNull();
+    await saveCredentials({ ...credentials, refresh_token: undefined }, env);
+    const accessOnly = await runAuth(env, "logout", "--revoke");
+    expect(accessOnly).toMatchObject({ status: 1, output: { logged_out: true, revoked: false } });
+    expect(accessOnly.output.revoke_error).toContain(credentials.expires_at);
+    expect(await loadCredentials(env)).toBeNull();
+    expect(calls).toBe(1);
+  });
+
   it("uses a still-valid token without a refresh token in API calls and CLI identity reporting", async () => {
     const { client, env, credentials } = await fixture((request) => {
       return json({ authorization: request.headers.get("authorization") });

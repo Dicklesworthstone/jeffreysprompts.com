@@ -123,8 +123,8 @@ class MockAuthServer {
         return;
       }
 
-      // POST /api/cli/revoke - Revoke token
-      if (url.pathname === "/api/cli/revoke" && req.method === "POST") {
+      // The token revocation endpoint acknowledges the supplied refresh token.
+      if (url.pathname === "/api/cli/token/revoke" && req.method === "POST") {
         res.writeHead(200);
         res.end(JSON.stringify({ success: true }));
         return;
@@ -196,6 +196,10 @@ describe("CLI Authentication Flow E2E", () => {
 
     // Save original env
     originalEnv = { ...process.env };
+    process.env.XDG_CONFIG_HOME = join(testHomeDir, ".config");
+    process.env.JFP_PREMIUM_URL = mockServerUrl;
+    delete process.env.JFP_PREMIUM_API_URL;
+    delete process.env.JFP_TOKEN;
   });
 
   afterEach(() => {
@@ -299,6 +303,7 @@ describe("CLI Authentication Flow E2E", () => {
       logger.step("Creating expired credentials file");
       createCredentialsFile({
         ...TEST_CREDENTIALS,
+        refresh_token: "expired-refresh-token",
         expires_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(), // 1 hour ago
       });
 

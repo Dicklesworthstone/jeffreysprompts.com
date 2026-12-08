@@ -79,7 +79,7 @@ function getHelpData() {
       premium: [
         { name: "login", description: "Sign in to JeffreysPrompts Premium", options: ["--json"] },
         { name: "logout", description: "Sign out from JeffreysPrompts Premium", options: ["--revoke", "--json"] },
-        { name: "whoami", description: "Show current logged-in user", options: ["--json"] },
+        { name: "whoami", description: "Show current logged-in user", options: ["--verify", "--json"] },
         { name: "save <prompt-id>", description: "Save prompt to premium account", options: ["--json"] },
         { name: "sync", description: "Sync premium library for offline access", options: ["--force", "--status", "--json"] },
         { name: "notes <prompt-id>", description: "Manage personal notes on prompts", options: ["--add", "--delete", "--json"] },
