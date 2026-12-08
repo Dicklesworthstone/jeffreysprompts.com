@@ -1,9 +1,35 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
-import { Window, type HTMLButtonElement, type HTMLElement } from "happy-dom";
+import { Window, type HTMLAnchorElement, type HTMLButtonElement, type HTMLElement } from "happy-dom";
 import { expect, it, vi } from "vitest";
 
 const html = readFileSync(new URL("../../public/offline.html", import.meta.url), "utf8");
+
+async function openOfflineBasket(stored: string | null, hash = "#basket") {
+  const window = new Window({ url: "https://jeffreysprompts.com/offline.html" + hash });
+  const { document } = window;
+  if (stored !== null) window.localStorage.setItem("jfp-basket", stored);
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)!;
+  document.write(html.replace(script[0], ""));
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const fetch = vi.fn().mockResolvedValue(Response.json({
+    prompts: [
+      { id: "one", title: "One", content: "First prompt." },
+      { id: "two", title: "Two", content: "  Review {{item}}.\n", variables: [{ name: "item" }] },
+    ],
+  }));
+  new Function("window", "document", "location", "navigator", "fetch", script[1])(
+    window, document, window.location, { clipboard: { writeText } }, fetch
+  );
+  await vi.waitFor(() => expect(document.querySelector<HTMLElement>("#sections")!.hidden).toBe(false));
+  const go = (next: string) => {
+    window.location.hash = next;
+    window.dispatchEvent(new window.Event("hashchange"));
+  };
+  const button = (id: string) => document.querySelector<HTMLButtonElement>("#" + id)!;
+  const storedBasket = () => window.localStorage.getItem("jfp-basket");
+  return { window, document, go, button, writeText, storedBasket, fetch };
+}
 
 it("opens an unvisited localized permalink, copies its exact content and searches the saved catalog", async () => {
   const window = new Window({ url: "https://jeffreysprompts.com/fr/prompts/design-review" });
@@ -93,6 +119,78 @@ it("resolves bundle and workflow permalinks from one saved snapshot and refuses 
     expect(document.querySelector("#members")?.textContent).toContain("gone");
     expect(document.querySelector("#status")?.textContent).toContain("incomplete");
     expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    await window.happyDOM.close();
+  }
+});
+
+it("opens the online basket offline, keeps missing members, and exports the full selection in saved order", async () => {
+  const { window, document, button, writeText, storedBasket, fetch } =
+    await openOfflineBasket('["two","missing","one"]');
+  const createObjectUrl = vi.spyOn(URL, "createObjectURL");
+  let downloaded: { name: string; url: string } | undefined;
+  const download = vi.spyOn(window.HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    downloaded = { name: this.download, url: this.href };
+  });
+  try {
+    expect(document.querySelector("#members")!.textContent).toContain("Unavailable saved prompt: missing");
+    expect(storedBasket()).toBe('["two","missing","one"]');
+    expect(button("copy").disabled).toBe(true);
+    expect(button("download-basket").disabled).toBe(true);
+    document.querySelector<HTMLButtonElement>('button[aria-label="Remove missing from basket"]')!.click();
+    expect(storedBasket()).toBe('["two","one"]');
+    expect(document.getElementById("description")!.textContent).toMatch(/original templates/);
+    expect(Array.from(document.querySelectorAll("#members a"), (a) => a.textContent)).toEqual(["Two", "One"]);
+    button("copy").click();
+    const expected = "My basket\n\n1. Two\n\n  Review {{item}}.\n\n\n2. One\n\nFirst prompt.";
+    expect(writeText).toHaveBeenCalledWith(expected);
+    button("download-basket").click();
+    expect(downloaded).toEqual({ name: "prompt-basket.txt", url: expect.stringMatching(/^blob:/) });
+    const blob = createObjectUrl.mock.calls[0][0];
+    if (!(blob instanceof Blob)) throw new Error("Expected a downloadable text file");
+    expect(blob.type).toBe("text/plain;charset=utf-8");
+    expect(await blob.text()).toBe(expected);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    download.mockRestore();
+    createObjectUrl.mockRestore();
+    await window.happyDOM.close();
+  }
+});
+
+it("saves and removes prompts offline using the online format and observes other tabs", async () => {
+  const { window, document, go, button, storedBasket } = await openOfflineBasket(null, "#prompt=one");
+  try {
+    expect(button("basket-action").textContent).toBe("Add to basket");
+    // An intervening save from another tab has not dispatched its storage event yet.
+    window.localStorage.setItem("jfp-basket", '["two"]');
+    button("basket-action").click();
+    expect(storedBasket()).toBe('["two","one"]');
+    expect(button("basket-action").textContent).toBe("Remove from basket");
+    button("basket-action").click();
+    expect(storedBasket()).toBe('["two"]');
+    go("#basket");
+    expect(document.querySelector("#members a")!.textContent).toBe("Two");
+    window.localStorage.removeItem("jfp-basket");
+    window.dispatchEvent(new window.StorageEvent("storage", { key: "jfp-basket" }));
+    expect(document.getElementById("status")!.textContent).toMatch(/empty/);
+    expect(document.querySelectorAll("#members li")).toHaveLength(0);
+    expect(button("copy").disabled).toBe(true);
+    expect(button("download-basket").disabled).toBe(true);
+  } finally {
+    await window.happyDOM.close();
+  }
+});
+
+it("keeps a damaged basket intact and leaves catalog reading and copying available", async () => {
+  const { window, document, go, button, writeText, storedBasket } = await openOfflineBasket('{"ids":["one"]}');
+  try {
+    expect(document.getElementById("status")!.textContent).toMatch(/could not be read/);
+    go("#prompt=one");
+    expect(button("basket-action").disabled).toBe(true);
+    button("copy").click();
+    expect(writeText).toHaveBeenCalledWith("First prompt.");
+    expect(storedBasket()).toBe('{"ids":["one"]}');
   } finally {
     await window.happyDOM.close();
   }

@@ -149,7 +149,7 @@ describe("public service worker", () => {
 
   it.each(["private, max-age=60", "no-store"]) ("does not retain public-route responses with Cache-Control: %s", async (control) => {
     const worker = startWorker();
-    const cache = await worker.storage.open("jfp-static-v2");
+    const cache = await worker.storage.open("jfp-static-v3");
     await cache.put("/prompts/idea-wizard", new Response("old public version"));
     worker.online("/prompts/idea-wizard", new Response("personal response", {
       headers: { "Cache-Control": control, "Content-Type": "text/html" },
@@ -165,14 +165,14 @@ describe("public service worker", () => {
     for (const vary of ["Cookie", "Accept-Encoding, Authorization", "*"]) {
       worker.online("/", new Response("personalized", { headers: { Vary: vary } }));
       await worker.fetch("/", true).response;
-      const cache = await worker.storage.open("jfp-static-v2");
+      const cache = await worker.storage.open("jfp-static-v3");
       expect(await cache.match("/")).toBeUndefined();
     }
   });
 
   it("does not retain a public-route response redirected to a private page", async () => {
     const worker = startWorker();
-    const cache = await worker.storage.open("jfp-static-v2");
+    const cache = await worker.storage.open("jfp-static-v3");
     await cache.put("/prompts/idea-wizard", new Response("previous public content"));
     const redirected = new Response("sign-in page", { headers: { "Content-Type": "text/html" } });
     Object.defineProperty(redirected, "url", { value: keyFor("/settings") });
@@ -370,6 +370,22 @@ describe("public service worker", () => {
     await event.done;
   });
 
+  it("retains the newly installed basket reader when upgrading an existing offline catalog", async () => {
+    const worker = startWorker();
+    const legacy = await worker.storage.open("jfp-static-v2");
+    const html = (body: string) => new Response(body, { headers: { "Content-Type": "text/html" } });
+    await legacy.put("/offline.html", html("old reader"));
+    await seedSnapshot(worker.storage, "jfp-registry-1.0.0");
+    worker.online("/offline.html", html("reader with basket"));
+    await worker.dispatch("install").done;
+    worker.offline();
+    await worker.dispatch("activate").done;
+    expect(await (await worker.fetch("/fr/prompts/idea-wizard", true).response!).text()).toBe("reader with basket");
+    const catalog = worker.fetch("/registry.json");
+    expect((await (await catalog.response!).json()).prompts).toEqual(registryFixture("1.0.0").registry.prompts);
+    await catalog.done;
+  });
+
   it("preloads the HTML shell's build assets before the first controlled navigation", async () => {
     const worker = startWorker();
     const fixture = registryFixture("1.0.0");
@@ -402,7 +418,7 @@ describe("public service worker", () => {
     await legacy.put("/api/share/mine", jsonResponse({ secret: "link list" }));
     await worker.dispatch("activate").done;
     expect(await worker.storage.keys()).not.toContain("jfp-static-v1");
-    const migrated = await worker.storage.open("jfp-static-v2");
+    const migrated = await worker.storage.open("jfp-static-v3");
     expect((await migrated.keys()).map((request) => request.url)).toEqual([
       keyFor("/"), keyFor("/_next/static/chunks/app.js"),
     ]);

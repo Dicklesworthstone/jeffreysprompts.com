@@ -27,6 +27,7 @@
       <a href="#browse">Prompts</a>
       <a href="#bundles">Bundles</a>
       <a href="#workflows">Workflows</a>
+      <a href="#basket">My basket</a>
     </nav>
     <section id="browse" hidden aria-labelledby="search-label">
       <label id="search-label" for="search">Search saved prompts</label>
@@ -42,6 +43,8 @@
         <ol id="members" hidden></ol>
       </div>
       <button id="copy" type="button">Copy prompt</button>
+      <button id="basket-action" type="button" hidden>Add to basket</button>
+      <button id="download-basket" type="button" hidden>Download basket as text</button>
       <textarea id="manual-copy" aria-label="Text to copy" readonly hidden></textarea>
       <span id="copied" role="status"></span>
     </section>
@@ -52,9 +55,39 @@
       const get = (id) => document.getElementById(id);
       const catalog = { prompt: [], bundle: [], workflow: [] };
       const promptsById = new Map();
+      const basketKey = "jfp-basket"; // Shared with BasketProvider in the web app.
       let kind;
       let copyText = null;
       let activeRecord;
+
+      function readBasket() {
+        try {
+          const raw = window.localStorage.getItem(basketKey);
+          if (raw === null) return [];
+          const ids = JSON.parse(raw);
+          if (Array.isArray(ids) && ids.every((id) => typeof id === "string" && id.length)) return ids;
+        } catch { /* Preserve unreadable storage and continue browsing the catalog. */ }
+        return null;
+      }
+
+      function setInBasket(id, add) {
+        // Read again for each edit in case another tab has changed the selection.
+        const ids = readBasket();
+        if (!ids) {
+          get("status").textContent = "Your basket could not be read on this device.";
+          return;
+        }
+        try {
+          if (add !== ids.includes(id)) {
+            window.localStorage.setItem(basketKey, JSON.stringify(add ? [...ids, id] : ids.filter((item) => item !== id)));
+          }
+        } catch {
+          get("status").textContent = "The basket change could not be saved on this device.";
+          return;
+        }
+        render();
+        get("copied").textContent = add ? "Added to basket." : "Removed from basket.";
+      }
 
       function renderList() {
         const terms = get("search").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -82,7 +115,7 @@
       }
 
       function readRoute() {
-        const sections = { "#browse": "prompt", "#bundles": "bundle", "#workflows": "workflow" };
+        const sections = { "#browse": "prompt", "#bundles": "bundle", "#workflows": "workflow", "#basket": "basket" };
         if (Object.hasOwn(sections, location.hash)) return { kind: sections[location.hash], id: null };
         const selected = location.hash.match(/^#(prompt|bundle|workflow)=(.*)$/);
         if (selected) return { kind: selected[1], id: decodeURIComponent(selected[2]) };
@@ -91,9 +124,9 @@
       }
 
       function renderCollection(record) {
-        const steps = kind === "bundle"
-          ? (Array.isArray(record.promptIds) ? record.promptIds.map((promptId) => ({ promptId })) : [])
-          : (Array.isArray(record.steps) ? record.steps : []);
+        const steps = kind === "workflow"
+          ? (Array.isArray(record.steps) ? record.steps : [])
+          : (Array.isArray(record.promptIds) ? record.promptIds.map((promptId) => ({ promptId })) : []);
         const guidance = [record.workflow, ...(Array.isArray(record.whenToUse) ? record.whenToUse : [])]
           .filter((line) => typeof line === "string" && line.trim()).join("\n");
         get("guidance").textContent = guidance;
@@ -123,19 +156,36 @@
             complete = false;
             item.textContent = "Unavailable saved prompt: " + (step?.promptId || "unknown");
           }
+          if (kind === "basket") {
+            const remove = document.createElement("button");
+            remove.type = "button";
+            remove.textContent = "Remove";
+            remove.setAttribute("aria-label", "Remove " + (prompt?.title || step.promptId) + " from basket");
+            remove.addEventListener("click", () => setInBasket(step.promptId, false));
+            item.append(" ", remove);
+          }
           members.append(item);
         });
         get("members").replaceChildren(members);
-        if (!complete) get("status").textContent = "The saved " + kind + " is incomplete. Reconnect to refresh the catalog.";
+        if (kind === "basket" && !steps.length) {
+          get("status").textContent = record.promptIds === null
+            ? "Your basket could not be read on this device."
+            : "Your basket is empty. Open a prompt to add it.";
+        } else if (!complete) {
+          get("status").textContent = "The saved " + kind + " is incomplete. Reconnect to refresh the catalog.";
+        }
         return complete ? parts.join("\n\n") : null;
       }
 
-      function render() {
+      function render(focusTitle = true) {
         let route;
         try { route = readRoute(); } catch { route = { kind: "prompt", id: "" }; }
         if (kind && kind !== route.kind) get("search").value = "";
         kind = route.kind;
-        const record = catalog[kind].find((entry) => entry.id === route.id);
+        const basket = kind === "basket" || kind === "prompt" ? readBasket() : null;
+        const record = kind === "basket"
+          ? { title: "My basket", promptIds: basket }
+          : catalog[kind].find((entry) => entry.id === route.id);
         activeRecord = record;
         copyText = null;
         get("copied").textContent = "";
@@ -151,19 +201,42 @@
         get("status").textContent = "Saved " + kind;
         get("prompt-title").textContent = record.title || record.id;
         get("description").textContent = record.description || "";
+        if (kind === "basket" && basket?.some((id) => promptsById.get(id)?.variables?.length)) {
+          get("description").textContent = "Copy and download include the original templates with their placeholders.";
+        }
         get("prompt-body").hidden = kind !== "prompt";
         get("members").hidden = kind === "prompt";
         get("guidance").hidden = true;
+        get("basket-action").hidden = kind !== "prompt";
+        get("download-basket").hidden = kind !== "basket";
         if (kind === "prompt") {
           copyText = record.content;
           get("content").textContent = copyText;
+          const action = get("basket-action");
+          action.disabled = basket === null;
+          const saved = basket?.includes(record.id);
+          action.textContent = basket === null ? "Basket unavailable" : saved ? "Remove from basket" : "Add to basket";
+          action.onclick = () => setInBasket(record.id, !saved);
         } else {
           copyText = renderCollection(record);
         }
+        get("download-basket").disabled = copyText === null;
         get("copy").disabled = copyText === null;
         get("copy").textContent = "Copy " + kind;
-        get("prompt-title").focus();
+        if (focusTitle) get("prompt-title").focus();
       }
+
+      get("download-basket").addEventListener("click", () => {
+        if (kind !== "basket" || copyText === null) return;
+        const link = document.createElement("a");
+        const url = URL.createObjectURL(new Blob([copyText], { type: "text/plain;charset=utf-8" }));
+        link.href = url;
+        link.download = "prompt-basket.txt";
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
 
       get("copy").addEventListener("click", async () => {
         const record = activeRecord;
@@ -197,6 +270,9 @@
           catalog.workflow = Array.isArray(registry.workflows) ? registry.workflows : [];
           get("sections").hidden = false;
           window.addEventListener("hashchange", render);
+          window.addEventListener("storage", (event) => {
+            if ((kind === "basket" || kind === "prompt") && (event.key === null || event.key === basketKey)) render(false);
+          });
           render();
         })
         .catch(() => {

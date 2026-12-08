@@ -1,6 +1,6 @@
 // Public prompt browsing stays available offline. Account, moderation, share,
 // and other personalized responses must always go through the network.
-const STATIC_CACHE = "jfp-static-v2";
+const STATIC_CACHE = "jfp-static-v3";
 const REGISTRY_CACHE_PREFIX = "jfp-registry-";
 const REGISTRY_URL = "/registry.json";
 const REGISTRY_MANIFEST_URL = "/registry.manifest.json";
