@@ -129,6 +129,7 @@ describe("graphExportCommand", () => {
     };
     const collectionList = [
       {
+        id: "collection-one",
         name: "favorites",
         description: "Saved prompts",
         promptCount: 1,
@@ -157,9 +158,9 @@ describe("graphExportCommand", () => {
         return Promise.resolve(jsonResponse(registryPayload));
       }
       if (url.endsWith("/api/cli/collections")) {
-        return Promise.resolve(jsonResponse(collectionList));
+        return Promise.resolve(jsonResponse({ collections: collectionList }));
       }
-      if (url.endsWith("/api/cli/collections/favorites")) {
+      if (url.endsWith("/api/cli/collections/collection-one")) {
         return Promise.resolve(jsonResponse(collectionDetail));
       }
       return Promise.resolve(jsonResponse({ error: "Not found" }, 404));
@@ -252,6 +253,7 @@ describe("graphExportCommand", () => {
 
     const collectionList = [
       {
+        id: "collection-two",
         name: "favorites",
         description: "Saved prompts",
         promptCount: 1,
@@ -281,9 +283,9 @@ describe("graphExportCommand", () => {
         return Promise.resolve(jsonResponse(registryPayload));
       }
       if (url.endsWith("/api/cli/collections")) {
-        return Promise.resolve(jsonResponse(collectionList));
+        return Promise.resolve(jsonResponse({ collections: collectionList }));
       }
-      if (url.endsWith("/api/cli/collections/favorites")) {
+      if (url.endsWith("/api/cli/collections/collection-two")) {
         return Promise.resolve(jsonResponse(collectionDetail));
       }
       return Promise.resolve(jsonResponse({ error: "Not found" }, 404));

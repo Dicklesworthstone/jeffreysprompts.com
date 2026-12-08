@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from
 import { join } from "path";
 import { tmpdir } from "os";
 import { getPrompt } from "@jeffreysprompts/core/prompts";
+import { saveCredentials, type Credentials } from "../../src/lib/credentials";
 
 const date = "2026-01-11T01:00:00.000Z";
 const notePromptId = "11111111-1111-4111-8111-111111111111";
@@ -36,6 +37,7 @@ function fixture() {
     id: cloudPromptId, title: "Cloud Release Review", description: null, category: "testing",
     content: "Review {{PROJECT}} before release. Current cloud instructions.", version: 3,
     metadata: {
+      tags: ["release"],
       variables: [{ name: "PROJECT", label: "Project", type: "text", required: true }],
       whenToUse: ["Before shipping a release"], tips: ["Check the release checklist"],
       examples: ["Review a database migration"],
@@ -169,8 +171,80 @@ function fixture() {
     expect(stderr).toBe("");
     return { exit, payload: JSON.parse(stdout) };
   };
-  return { state, server, run, ok, error, detail, writeRegistry, outputDirectory, publicPrompt, cloudPrompt };
+  return { state, server, run, env, ok, error, detail, writeRegistry, outputDirectory, publicPrompt, cloudPrompt };
 }
+
+describe("collection relationships in executable graph exports", () => {
+  it("joins hydrated and registry members by ID and emits usable JSON, DOT and Mermaid", async () => {
+    const test = fixture();
+    try {
+      test.writeRegistry(true);
+      const collection = test.state.collections[0]!;
+      collection.name = 'Team "Release"';
+      for (const format of ["json", "dot", "mermaid"]) {
+        const result = await test.run("graph", "export", "--include-collections", "--include-meta", "--format", format);
+        expect(result.exit).toBe(0);
+        expect(result.payload.warnings).toBeUndefined();
+        expect(result.payload.nodes).toContainEqual({ type: "collection", id: collection.name, title: collection.name });
+        expect(result.payload.nodes).toContainEqual({ type: "prompt", id: cloudPromptId, title: test.cloudPrompt.title });
+        expect(result.payload.nodes).toContainEqual({ type: "prompt", id: test.publicPrompt.id, title: test.publicPrompt.title });
+        expect(result.payload.edges).toContainEqual({ type: "prompt->collection", from: cloudPromptId, to: collection.name });
+        expect(result.payload.edges).toContainEqual({ type: "prompt->collection", from: test.publicPrompt.id, to: collection.name });
+        expect(result.payload.edges).toContainEqual({ type: "prompt->tag", from: cloudPromptId, to: "release" });
+        expect(result.payload.edges).toContainEqual({ type: "prompt->category", from: cloudPromptId, to: "testing" });
+        if (format === "dot") expect(result.payload.graph).toContain(JSON.stringify("collection:" + collection.name));
+        if (format === "mermaid") expect(result.payload.graph).toContain("-->|collection|");
+        expect(JSON.stringify(result.payload)).not.toContain(test.cloudPrompt.content);
+      }
+      expect(test.state.requests.map((r) => r.path)).toEqual(
+        Array(3).fill(["/api/cli/collections", "/api/cli/collections/" + collection.id]).flat()
+      );
+    } finally {
+      test.server.stop(true);
+    }
+  });
+
+  it("omits malformed detail relationships with a warning", async () => {
+    const test = fixture();
+    try {
+      const collection = test.state.collections[0]!;
+      const detail = test.detail(collection);
+      test.state.override = (entry) => entry.path.endsWith("/" + collection.id)
+        ? test.ok({ ...detail, id: "different-collection" }) : undefined;
+      const result = await test.run("graph", "export", "--include-collections");
+      expect(result.payload.warnings.join(" ")).toContain("Mismatched collection");
+      expect(result.payload.edges.filter((edge: { type: string }) => edge.type === "prompt->collection")).toEqual([]);
+      expect(JSON.stringify(result.payload)).not.toContain(test.cloudPrompt.title);
+    } finally {
+      test.server.stop(true);
+    }
+  });
+
+  it("never emits a mixed graph when the stored account changes during collection requests", async () => {
+    const test = fixture();
+    try {
+      test.env.JFP_TOKEN = "";
+      const creds: Credentials = {
+        access_token: "contract-token", email: "first@example.com", tier: "premium", user_id: "first",
+        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      };
+      await saveCredentials(creds, test.env);
+      test.state.override = (entry) => {
+        if (entry.path !== "/api/cli/collections") return;
+        writeFileSync(join(test.env.XDG_CONFIG_HOME, "jfp", "credentials.json"), JSON.stringify({
+          ...creds, access_token: "different-token", user_id: "second",
+        }));
+      };
+      const result = await test.run("graph", "export", "--include-collections");
+      expect(result.exit).toBe(1);
+      expect(result.payload.code).toBe("session_changed");
+      expect(result.payload.nodes).toBeUndefined();
+      expect(result.payload.edges).toBeUndefined();
+    } finally {
+      test.server.stop(true);
+    }
+  });
+});
 
 describe("notes through the executable and canonical HTTP API", () => {
   it("creates, lists and deletes notes on an unsynced personal prompt", async () => {

@@ -4,8 +4,10 @@ import { shouldOutputJson, writeJsonStdout, writeStdout } from "../lib/utils";
 import { loadRegistry } from "../lib/registry-loader";
 import type { Bundle } from "@jeffreysprompts/core/prompts/bundles";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
-import { apiClient, isAuthError, requiresPremium } from "../lib/api-client";
-import { isLoggedIn } from "../lib/credentials";
+import { ApiClient, isAuthError, requiresPremium } from "../lib/api-client";
+import { getAccessToken } from "../lib/credentials";
+import { getLibraryAccount } from "../lib/offline";
+import { collectionsResponseSchema, parseCollectionDetail, type CollectionItem, type CollectionDetail } from "./collections";
 
 interface GraphOptions {
   json?: boolean;
@@ -34,22 +36,6 @@ interface PromptSummary {
   title: string;
   category?: string;
   tags?: string[];
-}
-
-interface CollectionItem {
-  name: string;
-  description?: string;
-  promptCount: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-interface CollectionDetail extends CollectionItem {
-  prompts: Array<{
-    id: string;
-    title?: string;
-    category?: string;
-  }>;
 }
 
 function writeJson(payload: Record<string, unknown>): Promise<void> {
@@ -240,15 +226,18 @@ function buildWorkflowEdges(
 }
 
 async function loadCollectionsForGraph(
+  token: string | null,
+  env: NodeJS.ProcessEnv,
   addWarning: (message: string) => void
 ): Promise<{ items: CollectionItem[]; details: CollectionDetail[] }> {
-  const loggedIn = await isLoggedIn();
-  if (!loggedIn) {
+  if (!token) {
     addWarning("Collections not included: not logged in. Run 'jfp login' to enable.");
     return { items: [], details: [] };
   }
 
-  const listResponse = await apiClient.get<CollectionItem[]>("/cli/collections");
+  // Use one account for the listing and every detail, even during a concurrent login.
+  const apiClient = new ApiClient({ env: { ...env, JFP_TOKEN: token } });
+  const listResponse = await apiClient.get<unknown>("/cli/collections");
   if (!listResponse.ok) {
     if (isAuthError(listResponse)) {
       addWarning("Collections not included: session expired. Run 'jfp login' again.");
@@ -262,30 +251,28 @@ async function loadCollectionsForGraph(
     return { items: [], details: [] };
   }
 
-  if (!Array.isArray(listResponse.data)) {
+  const parsedList = collectionsResponseSchema.safeParse(listResponse.data);
+  if (!parsedList.success) {
     addWarning("Collections not included: invalid response format.");
     return { items: [], details: [] };
   }
 
-  const items = listResponse.data;
+  const items = parsedList.data.collections;
   const details: CollectionDetail[] = [];
-  let authFailed = false;
-  let premiumBlocked = false;
 
   for (const item of items) {
-    if (!item?.name) continue;
-    const detailResponse = await apiClient.get<CollectionDetail>(
-      `/cli/collections/${encodeURIComponent(item.name)}`
+    const detailResponse = await apiClient.get<unknown>(
+      `/cli/collections/${encodeURIComponent(item.id)}`
     );
 
     if (!detailResponse.ok || !detailResponse.data) {
       if (isAuthError(detailResponse)) {
-        authFailed = true;
-        break;
+        addWarning("Collections not included: session expired. Run 'jfp login' again.");
+        return { items: [], details: [] };
       }
       if (requiresPremium(detailResponse)) {
-        premiumBlocked = true;
-        break;
+        addWarning("Collections not included: premium subscription required.");
+        return { items: [], details: [] };
       }
       addWarning(
         `Collection "${item.name}" skipped: ${detailResponse.error || "Failed to load details"}.`
@@ -293,17 +280,15 @@ async function loadCollectionsForGraph(
       continue;
     }
 
-    details.push(detailResponse.data);
-  }
-
-  if (authFailed) {
-    addWarning("Collections not included: session expired. Run 'jfp login' again.");
-    return { items, details };
-  }
-
-  if (premiumBlocked) {
-    addWarning("Collections not included: premium subscription required.");
-    return { items, details };
+    try {
+      const detail = parseCollectionDetail(detailResponse.data);
+      if (detail.id !== item.id || detail.promptCount !== detail.prompts.length) {
+        throw new Error("Mismatched collection identity or prompt count.");
+      }
+      details.push({ ...detail, name: item.name });
+    } catch (error) {
+      addWarning(`Collection "${item.name}" skipped: ${(error as Error).message}`);
+    }
   }
 
   return { items, details };
@@ -322,15 +307,15 @@ function buildDotGraph(nodes: GraphNode[], edges: GraphEdge[]): string {
   lines.push("  node [shape=box, style=rounded];");
 
   for (const node of nodes) {
-    const id = nodeMap.get(buildNodeKey(node.type, node.id)) ?? `${node.type}:${node.id}`;
-    lines.push(`  \"${id}\" [label=\"${escapeDotLabel(getNodeLabel(node))}\"];`);
+    const id = JSON.stringify(nodeMap.get(buildNodeKey(node.type, node.id)) ?? `${node.type}:${node.id}`);
+    lines.push(`  ${id} [label="${escapeDotLabel(getNodeLabel(node))}"];`);
   }
 
   for (const edge of edges) {
     const keys = edgeNodeKeys(edge);
-    const fromId = nodeMap.get(keys.fromKey) ?? keys.fromKey;
-    const toId = nodeMap.get(keys.toKey) ?? keys.toKey;
-    lines.push(`  \"${fromId}\" -> \"${toId}\" [label=\"${keys.label}\"];`);
+    const fromId = JSON.stringify(nodeMap.get(keys.fromKey) ?? keys.fromKey);
+    const toId = JSON.stringify(nodeMap.get(keys.toKey) ?? keys.toKey);
+    lines.push(`  ${fromId} -> ${toId} [label="${keys.label}"];`);
   }
 
   lines.push("}");
@@ -365,7 +350,7 @@ function buildMermaidGraph(nodes: GraphNode[], edges: GraphEdge[]): string {
   return lines.join("\n");
 }
 
-export async function graphExportCommand(options: GraphOptions): Promise<void> {
+export async function graphExportCommand(options: GraphOptions, env = process.env): Promise<void> {
   const format = normalizeFormat(options.format);
   if (!format) {
     if (shouldOutputJson(options)) {
@@ -382,14 +367,10 @@ export async function graphExportCommand(options: GraphOptions): Promise<void> {
 
   const wantsJson = options.json === true || (format === "json" && !process.stdout.isTTY);
   const warnings: string[] = [];
-  const addWarning = (message: string) => {
-    warnings.push(message);
-    if (!wantsJson) {
-      console.error(chalk.yellow(`Warning: ${message}`));
-    }
-  };
-
-  const registry = await loadRegistry();
+  const includeCollections = options.includeCollections === true;
+  const account = includeCollections ? await getLibraryAccount(env) : null;
+  const token = account ? await getAccessToken(env) : null;
+  const registry = await loadRegistry(env, { includeAccountCache: !includeCollections || Boolean(account) });
   const promptMap = new Map<string, PromptSummary>();
   for (const prompt of registry.prompts) {
     promptMap.set(prompt.id, {
@@ -400,25 +381,34 @@ export async function graphExportCommand(options: GraphOptions): Promise<void> {
     });
   }
 
-  const includeCollections = options.includeCollections === true;
   let collectionItems: CollectionItem[] = [];
   let collectionDetails: CollectionDetail[] = [];
   if (includeCollections) {
-    const collections = await loadCollectionsForGraph(addWarning);
+    const collections = await loadCollectionsForGraph(token, env, (message) => warnings.push(message));
+    if (account !== await getLibraryAccount(env)) {
+      const message = "The signed-in account changed during export. Run the graph export again.";
+      if (wantsJson) await writeJsonError("session_changed", message);
+      else console.error(chalk.red(message));
+      process.exit(1);
+    }
+    if (!wantsJson) {
+      for (const warning of warnings) console.error(chalk.yellow(`Warning: ${warning}`));
+    }
     collectionItems = collections.items;
     collectionDetails = collections.details;
 
     for (const collection of collectionDetails) {
-      for (const prompt of collection.prompts) {
-        if (!prompt?.id) continue;
-        if (!promptMap.has(prompt.id)) {
-          promptMap.set(prompt.id, {
-            id: prompt.id,
-            title: prompt.title ?? prompt.id,
-            category: prompt.category,
-            tags: [],
-          });
-        }
+      for (const [index, prompt] of collection.prompts.entries()) {
+        const hydrated = collection.items?.[index]?.prompt ?? (prompt.content ? prompt : null);
+        if (!hydrated && promptMap.has(prompt.id)) continue;
+        const detail = hydrated ?? prompt;
+        const category = detail.category ?? detail.metadata?.category;
+        const tags = detail.tags ?? detail.metadata?.tags;
+        promptMap.set(prompt.id, {
+          id: prompt.id, title: detail.title,
+          category: typeof category === "string" ? category : undefined,
+          tags: Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === "string") : [],
+        });
       }
     }
   }

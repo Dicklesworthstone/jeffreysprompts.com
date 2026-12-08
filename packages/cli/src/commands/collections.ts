@@ -45,7 +45,7 @@ const collectionDetailSchema = collectionItemSchema.extend({
     prompt: collectionPromptSchema.nullable(),
   }).passthrough()).optional(),
 });
-const collectionsResponseSchema = z.object({ collections: z.array(collectionItemSchema) });
+export const collectionsResponseSchema = z.object({ collections: z.array(collectionItemSchema) });
 const addItemsResponseSchema = z.object({
   added: z.boolean(),
   alreadyExists: z.boolean(),
@@ -105,22 +105,30 @@ function invalidResponse(options: { json?: boolean }, message: string): never {
   process.exit(1);
 }
 
-function readCollectionDetail(data: unknown, options: { json?: boolean }): CollectionDetail {
+export function parseCollectionDetail(data: unknown): CollectionDetail {
   const parsed = collectionDetailSchema.safeParse(data);
   if (!parsed.success) {
-    invalidResponse(options, "The collection response is missing valid collection or prompt data.");
+    throw new Error("The collection response is missing valid collection or prompt data.");
   }
   if (parsed.data.items?.some((item) => item.prompt && item.prompt.id !== item.promptId)) {
-    invalidResponse(options, "A collection prompt does not match its item ID.");
+    throw new Error("A collection prompt does not match its item ID.");
   }
   if (parsed.data.items && (parsed.data.items.length !== parsed.data.prompts.length
     || parsed.data.items.some((item, index) => item.promptId !== parsed.data.prompts[index]?.id))) {
-    invalidResponse(options, "The collection prompt list does not match its ordered items.");
+    throw new Error("The collection prompt list does not match its ordered items.");
   }
   if (new Set(parsed.data.prompts.map((prompt) => prompt.id)).size !== parsed.data.prompts.length) {
-    invalidResponse(options, "The collection contains duplicate prompt IDs.");
+    throw new Error("The collection contains duplicate prompt IDs.");
   }
   return parsed.data;
+}
+
+function readCollectionDetail(data: unknown, options: { json?: boolean }): CollectionDetail {
+  try {
+    return parseCollectionDetail(data);
+  } catch (error) {
+    invalidResponse(options, (error as Error).message);
+  }
 }
 
 /**
