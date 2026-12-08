@@ -4,6 +4,7 @@
 //! Do not modify without updating the spec document.
 
 mod prompt;
+pub mod credentials;
 mod registry;
 
 pub use prompt::*;

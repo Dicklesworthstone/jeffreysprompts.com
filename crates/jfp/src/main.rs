@@ -286,6 +286,23 @@ enum Commands {
     /// Show registry cache status
     Status,
 
+    /// Sign in to JeffreysPrompts using a browser verification code
+    Login {
+        /// Use device-code login (also the native default)
+        #[arg(long)]
+        remote: bool,
+
+        /// Maximum time for the entire device login, in milliseconds
+        #[arg(long, default_value_t = 120_000, value_parser = clap::value_parser!(u64).range(1..=2_147_483_647))]
+        timeout: u64,
+    },
+
+    /// Show the identity of the current local session
+    Whoami,
+
+    /// Sign out locally and remove the stored session for both CLIs
+    Logout,
+
     /// Refresh local registry cache
     Refresh,
 
@@ -428,6 +445,9 @@ fn main() -> ExitCode {
     // serving and completion output have their own fixed output contracts.
     let settings = match &cli.command {
         Some(Commands::Config { .. } | Commands::Serve { .. } | Commands::Completion { .. }) => None,
+        // Account commands use the premium endpoint and stored session, so a
+        // malformed public registry setting must not prevent signing out.
+        Some(Commands::Login { .. } | Commands::Whoami | Commands::Logout) => config::load().ok(),
         _ => match config::load() {
             Ok(settings) => Some(settings),
             Err(error) => {
@@ -488,6 +508,9 @@ fn main() -> ExitCode {
         Commands::Status => {
             commands::status::run(use_json)
         }
+        Commands::Login { timeout, .. } => commands::auth::login(timeout, use_json),
+        Commands::Whoami => commands::auth::whoami(use_json),
+        Commands::Logout => commands::auth::logout(use_json),
         Commands::Copy { id, fill, variables } => {
             commands::copy::run(&id, fill, variables, use_json)
         }
