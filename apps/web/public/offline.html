@@ -13,6 +13,8 @@
     input, textarea:not([hidden]) { display: block; width: 100%; box-sizing: border-box; }
     nav:not([hidden]) { display: flex; flex-wrap: wrap; gap: 1rem; margin-bottom: 1rem; }
     #guidance { white-space: pre-wrap; }
+    #editor-fields label { display: block; margin-block: .75rem; }
+    #editor-fields select { display: block; font: inherit; padding: .4rem; }
     li { margin: 1rem 0; }
     li p { margin: .25rem 0; }
     pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem; border: 1px solid GrayText; border-radius: .4rem; }
@@ -37,6 +39,12 @@
     <section id="detail" hidden aria-labelledby="prompt-title">
       <h2 id="prompt-title" tabindex="-1"></h2>
       <p id="description"></p>
+      <button type="button" id="prepare" aria-expanded="false" aria-controls="editor" hidden>Prepare prompt</button>
+      <fieldset id="editor" hidden>
+        <legend>Prompt inputs</legend>
+        <div id="editor-fields"></div>
+        <p id="input-issue" role="status"></p>
+      </fieldset>
       <div>
         <pre id="prompt-body"><code id="content"></code></pre>
         <p id="guidance" hidden></p>
@@ -50,6 +58,7 @@
     </section>
     <noscript>Enable JavaScript to read the saved catalog.</noscript>
   </main>
+  <script src="/offline-prompt-editor.js"></script>
   <script>
     (() => {
       const get = (id) => document.getElementById(id);
@@ -59,6 +68,18 @@
       let kind;
       let copyText = null;
       let activeRecord;
+      let preparing = false;
+      let refreshEditor;
+
+      function updatePreview(content, issue) {
+        get("content").textContent = content;
+        get("input-issue").textContent = issue;
+        copyText = issue ? null : content;
+        get("copy").disabled = copyText === null;
+        get("copied").textContent = "";
+        get("manual-copy").hidden = true;
+        get("manual-copy").value = "";
+      }
 
       function readBasket() {
         try {
@@ -186,6 +207,12 @@
         const record = kind === "basket"
           ? { title: "My basket", promptIds: basket }
           : catalog[kind].find((entry) => entry.id === route.id);
+        if (record !== activeRecord) {
+          preparing = false;
+          refreshEditor = undefined;
+          get("editor-fields").replaceChildren();
+          get("input-issue").textContent = "";
+        }
         activeRecord = record;
         copyText = null;
         get("copied").textContent = "";
@@ -209,9 +236,18 @@
         get("guidance").hidden = true;
         get("basket-action").hidden = kind !== "prompt";
         get("download-basket").hidden = kind !== "basket";
+        get("prepare").hidden = kind !== "prompt" || !window.mountOfflinePromptEditor;
+        get("prepare").textContent = preparing ? "Show original" : "Prepare prompt";
+        get("prepare").setAttribute("aria-expanded", String(preparing));
+        get("editor").hidden = !preparing;
         if (kind === "prompt") {
-          copyText = record.content;
-          get("content").textContent = copyText;
+          if (preparing) {
+            refreshEditor ??= window.mountOfflinePromptEditor(get("editor-fields"), record, updatePreview);
+            refreshEditor();
+          } else {
+            copyText = record.content;
+            get("content").textContent = copyText;
+          }
           const action = get("basket-action");
           action.disabled = basket === null;
           const saved = basket?.includes(record.id);
@@ -222,9 +258,18 @@
         }
         get("download-basket").disabled = copyText === null;
         get("copy").disabled = copyText === null;
-        get("copy").textContent = "Copy " + kind;
+        get("copy").textContent = preparing ? "Copy prepared prompt"
+          : kind === "prompt" && (record.variables?.length || record.content.includes("{{"))
+            ? "Copy original template" : "Copy " + kind;
         if (focusTitle) get("prompt-title").focus();
       }
+
+      get("prepare").addEventListener("click", () => {
+        if (!activeRecord || kind !== "prompt" || !window.mountOfflinePromptEditor) return;
+        preparing = !preparing;
+        render(false);
+        if (preparing) get("editor-fields").querySelector("input, select, textarea")?.focus();
+      });
 
       get("download-basket").addEventListener("click", () => {
         if (kind !== "basket" || copyText === null) return;
@@ -240,14 +285,15 @@
 
       get("copy").addEventListener("click", async () => {
         const record = activeRecord;
-        if (!record || copyText === null) return;
+        const text = copyText;
+        if (!record || text === null) return;
         try {
-          await navigator.clipboard.writeText(copyText);
-          if (activeRecord === record) get("copied").textContent = "Copied";
+          await navigator.clipboard.writeText(text);
+          if (activeRecord === record && copyText === text) get("copied").textContent = "Copied";
         } catch {
-          if (activeRecord !== record) return;
+          if (activeRecord !== record || copyText !== text) return;
           const manual = get("manual-copy");
-          manual.value = copyText;
+          manual.value = text;
           manual.hidden = false;
           manual.focus();
           manual.select();

@@ -28,6 +28,6 @@ export const config = {
     // - favicon.ico, sitemap.xml, robots.txt
     // - root service worker scripts and registry snapshots fetched without a locale
     // - monitoring (Sentry tunnel)
-    "/((?!api|_next/static|_next/image|favicon.ico|sitemap.xml|robots.txt|monitoring|(?:offline\\.html|service-worker\\.js|sw\\.js|registry(?:\\.manifest)?\\.json)$|icons|manifest.json|install\\.sh|install-cli\\.sh|opengraph-image|twitter-image).*)",
+    "/((?!api|_next/static|_next/image|favicon.ico|sitemap.xml|robots.txt|monitoring|(?:offline\\.html|offline-prompt-editor\\.js|service-worker\\.js|sw\\.js|registry(?:\\.manifest)?\\.json)$|icons|manifest.json|install\\.sh|install-cli\\.sh|opengraph-image|twitter-image).*)",
   ],
 };

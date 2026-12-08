@@ -10,6 +10,7 @@ const STATIC_PRECACHE = [
   "/icons/icon-512x512.svg",
 ];
 const OFFLINE_CATALOG_URL = "/offline.html";
+const OFFLINE_EDITOR_URL = "/offline-prompt-editor.js";
 const NETWORK_TIMEOUT_MS = 5000;
 
 let cachedSnapshotPromise;
@@ -44,6 +45,7 @@ function isStaticAsset(url) {
   return url.origin === self.location.origin && (
     url.pathname.startsWith("/_next/static/")
     || url.pathname.startsWith("/icons/")
+    || (url.pathname === OFFLINE_EDITOR_URL && !url.search)
     || (url.pathname === "/manifest.json" && !url.search)
   );
 }
@@ -250,6 +252,22 @@ async function precacheCatalogReader() {
   await cachePublicResponse(OFFLINE_CATALOG_URL, response);
 }
 
+async function loadPromptEditor(refresh = false) {
+  const expected = new URL(OFFLINE_EDITOR_URL, self.location.origin).href;
+  const isEditor = (response) => response?.status === 200 && (!response.url || response.url === expected)
+    && /^(?:text|application)\/javascript(?:\s*;|$)/i.test(response.headers.get("Content-Type") || "");
+  const cached = await matchPublicResponse(OFFLINE_EDITOR_URL);
+  if (!refresh && isEditor(cached)) return cached;
+  try {
+    const response = await fetchWithTimeout(OFFLINE_EDITOR_URL, { cache: "reload", credentials: "omit" });
+    if (isEditor(response)) {
+      await cachePublicResponse(OFFLINE_EDITOR_URL, response);
+      return response;
+    }
+  } catch { /* A failed install-time refresh can still use the previous editor. */ }
+  return isEditor(cached) ? cached : offlineResponse();
+}
+
 async function publicNavigation(request, url) {
   let serverFailure;
   try {
@@ -282,7 +300,7 @@ async function publicNavigation(request, url) {
 // ---------------------------------------------------------------------------
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(Promise.allSettled([refreshRegistry(), precacheShell(), precacheCatalogReader()]));
+  event.waitUntil(Promise.allSettled([refreshRegistry(), precacheShell(), precacheCatalogReader(), loadPromptEditor(true)]));
   // Existing pages activate an update only when the user chooses Reload.
 });
 
@@ -343,7 +361,9 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (isStaticAsset(url)) {
+  if (url.pathname === OFFLINE_EDITOR_URL && !url.search) {
+    event.respondWith(loadPromptEditor());
+  } else if (isStaticAsset(url)) {
     event.respondWith(cacheFirstAsset(request).catch(() => offlineResponse()));
   } else if (request.mode === "navigate" && isPublicPage(url)) {
     event.respondWith(publicNavigation(request, url));

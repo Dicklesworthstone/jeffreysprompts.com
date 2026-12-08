@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
-import { Window, type HTMLAnchorElement, type HTMLButtonElement, type HTMLElement } from "happy-dom";
+import { Window, type HTMLAnchorElement, type HTMLButtonElement, type HTMLElement, type HTMLInputElement } from "happy-dom";
 import { expect, it, vi } from "vitest";
+import { mountOfflinePromptEditor } from "./offline-prompt-editor";
 
 const html = readFileSync(new URL("../../public/offline.html", import.meta.url), "utf8");
 
@@ -15,9 +16,17 @@ async function openOfflineBasket(stored: string | null, hash = "#basket") {
   const fetch = vi.fn().mockResolvedValue(Response.json({
     prompts: [
       { id: "one", title: "One", content: "First prompt." },
-      { id: "two", title: "Two", content: "  Review {{item}}.\n", variables: [{ name: "item" }] },
+      { id: "two", title: "Two", content: "  Review {{item}}.\n", variables: [{ name: "item", type: "text", label: "Item" }] },
+      {
+        id: "prepare", title: "Prepare", content: "Review {{item}} with {{mode}}: {{constructor}}.",
+        variables: [
+          { name: "item", type: "file", required: true, label: "Item" },
+          { name: "mode", type: "select", label: "Mode", options: ["deep", "quick"], default: "deep" },
+        ],
+      },
     ],
   }));
+  Object.assign(window, { mountOfflinePromptEditor });
   new Function("window", "document", "location", "navigator", "fetch", script[1])(
     window, document, window.location, { clipboard: { writeText } }, fetch
   );
@@ -191,6 +200,63 @@ it("keeps a damaged basket intact and leaves catalog reading and copying availab
     button("copy").click();
     expect(writeText).toHaveBeenCalledWith("First prompt.");
     expect(storedBasket()).toBe('{"ids":["one"]}');
+  } finally {
+    await window.happyDOM.close();
+  }
+});
+
+it("prepares a cached prompt with shared template rules and discards private input on navigation", async () => {
+  const { window, document, go, button, writeText, fetch, storedBasket } = await openOfflineBasket('["prepare"]', "#prompt=prepare");
+  try {
+    const template = "Review {{item}} with {{mode}}: {{constructor}}.";
+    expect(button("copy").textContent).toBe("Copy original template");
+    button("prepare").click();
+    const fields = document.querySelectorAll<HTMLInputElement>("#editor-fields textarea, #editor-fields input, #editor-fields select");
+    const input = (index: number, value: string) => {
+      fields[index].value = value;
+      fields[index].dispatchEvent(new window.Event("input", { bubbles: true }));
+    };
+    expect(fields).toHaveLength(4);
+    expect(fields[1].value).toBe("deep");
+    expect(button("copy").disabled).toBe(true);
+    expect(document.getElementById("input-issue")!.textContent).toMatch(/Required: Item/);
+    input(0, "$& {{mode}}");
+    input(1, "quick");
+    input(2, "literal");
+    input(3, "  Context {{item}} <literal>  ");
+    const prepared = "Review $& {{mode}} with quick: literal.\n\n---\n\n**Context:**\n  Context {{item}} <literal>  ";
+    expect(document.getElementById("content")!.textContent).toBe(prepared);
+    button("copy").click();
+    expect(writeText).toHaveBeenCalledWith(prepared);
+
+    window.dispatchEvent(new window.StorageEvent("storage", { key: "jfp-basket" }));
+    expect(document.getElementById("content")!.textContent).toBe(prepared);
+    const badOption = document.createElement("option");
+    badOption.value = "unsupported";
+    fields[1].append(badOption);
+    input(1, "unsupported");
+    expect(document.getElementById("input-issue")!.textContent).toMatch(/choose one of deep, quick/);
+    expect(button("copy").disabled).toBe(true);
+    input(1, "quick");
+    input(3, "界".repeat(70000));
+    expect(document.getElementById("input-issue")!.textContent).toMatch(/200 KB/);
+    expect(button("copy").disabled).toBe(true);
+    input(3, "a".repeat(140000));
+    input(0, "b".repeat(140000));
+    expect(document.getElementById("input-issue")!.textContent).toMatch(/256 KB/);
+    expect(button("copy").disabled).toBe(true);
+    go("#basket");
+    expect(document.getElementById("editor-fields")!.children.length).toBe(0);
+    button("copy").click();
+    expect(writeText).toHaveBeenLastCalledWith("My basket\n\n1. Prepare\n\n" + template);
+    go("#prompt=prepare");
+    expect(document.getElementById("content")!.textContent).toBe(template);
+    button("prepare").click();
+    expect(document.querySelector<HTMLInputElement>("#editor-fields textarea")!.value).toBe("");
+    expect(button("copy").disabled).toBe(true);
+    expect(storedBasket()).toBe('["prepare"]');
+    expect(window.localStorage.length).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
   } finally {
     await window.happyDOM.close();
   }

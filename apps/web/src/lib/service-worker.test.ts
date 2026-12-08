@@ -353,10 +353,12 @@ describe("public service worker", () => {
     const fixture = registryFixture("1.0.0");
     const reader = new Response("standalone reader", { headers: { "Content-Type": "text/html" } });
     worker.online("/offline.html", reader);
+    worker.online("/offline-prompt-editor.js", new Response("built editor", { headers: { "Content-Type": "application/javascript; charset=utf-8" } }));
     worker.online("/registry.json", jsonResponse(fixture.registry));
     worker.online("/registry.manifest.json", jsonResponse(fixture.manifest));
     await worker.dispatch("install").done;
     worker.offline();
+    expect(await (await worker.fetch("/offline-prompt-editor.js").response!).text()).toBe("built editor");
     for (const path of ["/offline.html", "/?q=idea", "/fr/prompts/idea-wizard", "/bundles", "/fr/bundles/getting-started", "/ja/workflows/", "/workflows/new-feature"]) {
       expect(await (await worker.fetch(path, true).response!).text()).toBe("standalone reader");
     }
@@ -384,6 +386,20 @@ describe("public service worker", () => {
     const catalog = worker.fetch("/registry.json");
     expect((await (await catalog.response!).json()).prompts).toEqual(registryFixture("1.0.0").registry.prompts);
     await catalog.done;
+  });
+
+  it("keeps a working editor on a failed refresh and can recover after a first install misses the script", async () => {
+    const worker = startWorker();
+    const path = "/offline-prompt-editor.js";
+    worker.online(path, new Response("wrong asset", { headers: { "Content-Type": "text/html" } }));
+    await worker.dispatch("install").done;
+    expect((await worker.fetch(path).response!).status).toBe(503);
+    worker.online(path, new Response("editor", { headers: { "Content-Type": "text/javascript" } }));
+    expect(await (await worker.fetch(path).response!).text()).toBe("editor");
+    worker.online(path, new Response("failed deploy", { status: 503 }));
+    await worker.dispatch("install").done;
+    worker.offline();
+    expect(await (await worker.fetch(path).response!).text()).toBe("editor");
   });
 
   it("preloads the HTML shell's build assets before the first controlled navigation", async () => {

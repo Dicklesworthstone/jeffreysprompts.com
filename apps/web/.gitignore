@@ -19,6 +19,7 @@
 
 # production
 /build
+/public/offline-prompt-editor.js
 
 # misc
 .DS_Store
