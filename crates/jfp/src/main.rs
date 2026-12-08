@@ -52,6 +52,18 @@ enum Commands {
         /// Show only featured prompts
         #[arg(long)]
         featured: bool,
+
+        /// Read prompts you own from your online account library
+        #[arg(long)]
+        mine: bool,
+
+        /// Read bookmarks from your online account library (combine with --mine for both)
+        #[arg(long)]
+        saved: bool,
+
+        /// Maximum results after filtering
+        #[arg(long, short, value_parser = clap::value_parser!(u32).range(1..))]
+        limit: Option<u32>,
     },
 
     /// Search prompts by keyword
@@ -472,8 +484,8 @@ fn main() -> ExitCode {
 
     // Dispatch to command handlers
     match command {
-        Commands::List { category, tag, featured } => {
-            commands::list::run(category, tag, featured, use_json)
+        Commands::List { category, tag, featured, mine, saved, limit } => {
+            commands::list::run(category, tag, featured, mine, saved, limit, use_json)
         }
         Commands::Search { query, limit, category, tag } => {
             commands::search::run(&query, limit, category.as_deref(), &tag, use_json)

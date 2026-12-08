@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 
 use crate::types::credentials::Credentials;
 
-struct Failure(&'static str, &'static str);
-type Result<T> = std::result::Result<T, Failure>;
+pub(super) struct Failure(pub(super) &'static str, pub(super) &'static str);
+pub(super) type Result<T> = std::result::Result<T, Failure>;
 
 const STORAGE: Failure = Failure(
     "credentials_error",
@@ -42,7 +42,7 @@ fn show(use_json: bool, data: Value, message: &str) {
     }
 }
 
-fn finish(result: Result<()>, use_json: bool) -> ExitCode {
+pub(super) fn finish(result: Result<()>, use_json: bool) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure(code, message)) => {
@@ -58,6 +58,52 @@ fn finish(result: Result<()>, use_json: bool) -> ExitCode {
 
 fn env_token() -> bool {
     std::env::var_os("JFP_TOKEN").is_some_and(|s| !s.is_empty())
+}
+
+/// Keep one identity and access token for the whole paginated read. Never
+/// refresh mid-request or mix records from different signed-in accounts.
+#[derive(PartialEq)]
+pub(super) struct Access {
+    pub(super) token: String,
+    user_id: Option<String>,
+}
+
+impl Access {
+    pub(super) fn current() -> Result<Self> {
+        if env_token() {
+            let token = std::env::var("JFP_TOKEN").map_err(|_| INVALID_FILE)?;
+            return Ok(Self {
+                token,
+                user_id: None,
+            });
+        }
+        let bytes = read_session(&credential_path()?)?.ok_or(Failure(
+            "not_authenticated",
+            "Run jfp login or supply JFP_TOKEN to read your account library.",
+        ))?;
+        let creds: Credentials = serde_json::from_slice(&bytes).map_err(|_| INVALID_FILE)?;
+        if creds.validated_expiry().ok_or(INVALID_FILE)? <= Utc::now() {
+            return Err(Failure(
+                "session_expired",
+                "The stored session expired. Run jfp login again.",
+            ));
+        }
+        Ok(Self {
+            token: creds.access_token,
+            user_id: Some(creds.user_id),
+        })
+    }
+
+    pub(super) fn check(&self) -> Result<()> {
+        if Self::current().is_ok_and(|current| &current == self) {
+            Ok(())
+        } else {
+            Err(Failure(
+                "session_changed",
+                "The account session changed while reading the library. Retry for the current account.",
+            ))
+        }
+    }
 }
 
 fn credential_path() -> Result<PathBuf> {
@@ -224,7 +270,7 @@ struct DeviceError {
     error: String,
 }
 
-fn secure_web_url(raw: &str) -> Option<Url> {
+pub(super) fn secure_web_url(raw: &str) -> Option<Url> {
     let url = Url::parse(raw).ok()?;
     let host = url.host_str()?;
     let loopback = host.eq_ignore_ascii_case("localhost")

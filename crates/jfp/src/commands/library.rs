@@ -1,0 +1,340 @@
+//! Account library discovery. Only summaries are retained between pages, and
+//! private results are never written to the public SQLite catalog.
+
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::time::{Duration, Instant};
+
+use chrono::DateTime;
+use reqwest::{blocking::Client, redirect::Policy};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::auth::{Access, Failure, Result, secure_web_url};
+use super::list::Entry;
+use crate::storage::Database;
+use crate::types::PromptSummary;
+
+const INVALID: Failure = Failure(
+    "invalid_response",
+    "The library returned incomplete or inconsistent records. Retry the request.",
+);
+const NETWORK: Failure = Failure(
+    "api_error",
+    "Could not read the account library. Check your connection and retry.",
+);
+const MAX_PAGES: usize = 1000;
+const PAGE_SIZE: usize = 100;
+const MAX_PAGE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Source {
+    Mine,
+    Saved,
+    Pack,
+}
+
+struct Reader {
+    base: String,
+    client: Client,
+    access: Access,
+    deadline: Instant,
+    bytes: u64,
+}
+
+impl Reader {
+    fn new() -> Result<Self> {
+        let access = Access::current()?;
+        let raw = std::env::var("JFP_PREMIUM_API_URL")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| {
+                let base = std::env::var("JFP_PREMIUM_URL")
+                    .unwrap_or_else(|_| "https://pro.jeffreysprompts.com".into());
+                format!("{}/api", base.trim_end_matches('/'))
+            });
+        let url = secure_web_url(&raw)
+            .filter(|u| u.query().is_none() && u.fragment().is_none())
+            .ok_or(Failure(
+                "invalid_url",
+                "The premium API must be an HTTPS base URL (or loopback HTTP).",
+            ))?;
+        let client = Client::builder()
+            .redirect(Policy::none())
+            .user_agent(concat!(
+                "jeffreysprompts.com/jfp-native/",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .build()
+            .map_err(|_| NETWORK)?;
+        Ok(Self {
+            base: url.as_str().trim_end_matches('/').to_owned(),
+            client,
+            access,
+            deadline: Instant::now() + Duration::from_secs(120),
+            bytes: 0,
+        })
+    }
+
+    fn page(&mut self, kind: &str, number: usize) -> Result<Value> {
+        self.access.check()?;
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(NETWORK);
+        }
+        let response = self
+            .client
+            .get(format!("{}/cli/{kind}", self.base))
+            .query(&[("page", number), ("limit", PAGE_SIZE)])
+            .bearer_auth(&self.access.token)
+            .timeout(remaining.min(Duration::from_secs(30)))
+            .send()
+            .map_err(|_| NETWORK)?;
+        match response.status().as_u16() {
+            200 => (),
+            401 => {
+                return Err(Failure(
+                    "not_authenticated",
+                    "The server rejected this session. Run jfp logout, then jfp login, or replace JFP_TOKEN.",
+                ));
+            }
+            403 => {
+                return Err(Failure(
+                    "premium_required",
+                    "Your account does not have access to this library.",
+                ));
+            }
+            _ => return Err(NETWORK),
+        }
+        let cap = MAX_PAGE_BYTES.min(MAX_TOTAL_BYTES - self.bytes);
+        let mut bytes = Vec::new();
+        response
+            .take(cap + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| NETWORK)?;
+        if bytes.len() as u64 > cap {
+            return Err(Failure(
+                "library_too_large",
+                "The library exceeds the supported download size.",
+            ));
+        }
+        self.bytes += bytes.len() as u64;
+        let mut data: Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+        if let Some(ok) = data.get("ok") {
+            if ok.as_bool() != Some(true) {
+                return Err(INVALID);
+            }
+            data = data.get_mut("data").ok_or(INVALID)?.take();
+        }
+        Ok(data)
+    }
+
+    fn read(&mut self, kind: &str, mut accept: impl FnMut(Value) -> Result<()>) -> Result<()> {
+        let mut expected = None;
+        for n in 1..=MAX_PAGES {
+            let mut data = self.page(kind, n)?;
+            let header = data.get_mut("pagination").ok_or(INVALID)?.take();
+            let pagination: Pagination = serde_json::from_value(header).map_err(|_| INVALID)?;
+            let Pagination {
+                page,
+                limit,
+                total,
+                has_more,
+            } = pagination;
+            if page != n
+                || !(1..=PAGE_SIZE).contains(&limit)
+                || total > limit * MAX_PAGES
+                || expected.is_some_and(|old| old != (limit, total))
+            {
+                return Err(INVALID);
+            }
+            expected = Some((limit, total));
+            let rows = data
+                .get_mut(kind)
+                .and_then(Value::as_array_mut)
+                .ok_or(INVALID)?;
+            let offset = (page - 1) * limit;
+            let visible_max = total.saturating_sub(offset).min(limit);
+            // Saved bookmarks may be filtered for access after the raw page
+            // was counted. Preserve empty intermediate pages in older feeds.
+            if rows.len() > visible_max
+                || (kind == "prompts" && rows.len() != visible_max)
+                || (page > 1 && offset >= total)
+                || has_more != (page * limit < total)
+            {
+                return Err(INVALID);
+            }
+            for row in rows.drain(..) {
+                accept(row)?;
+            }
+            if !has_more {
+                return Ok(());
+            }
+        }
+        Err(INVALID)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pagination {
+    page: usize,
+    limit: usize,
+    total: usize,
+    has_more: bool,
+}
+
+#[derive(Deserialize)]
+struct LibraryPrompt {
+    id: String,
+    title: String,
+    content: String,
+    description: Option<String>,
+    category: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    featured: Option<bool>,
+    metadata: Option<Metadata>,
+    #[serde(default)]
+    sources: Vec<Source>,
+    source: Option<Source>,
+}
+
+#[derive(Deserialize)]
+struct Metadata {
+    featured: Option<bool>,
+}
+
+fn safe_id(id: &str) -> bool {
+    id.len() <= 200
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+impl LibraryPrompt {
+    fn into_entry(self) -> Result<Entry> {
+        if !safe_id(&self.id) || self.title.trim().is_empty() || self.content.trim().is_empty() {
+            return Err(INVALID);
+        }
+        let category = self.category.unwrap_or_default().to_lowercase();
+        let category = match category.as_str() {
+            "ideation" | "documentation" | "automation" | "refactoring" | "testing"
+            | "debugging" | "communication" => category,
+            _ => "workflow".to_owned(),
+        };
+        Ok(Entry {
+            summary: PromptSummary {
+                id: self.id,
+                title: self.title,
+                description: self.description,
+                category: Some(category),
+                tags: self.tags,
+                featured: self
+                    .featured
+                    .or_else(|| self.metadata.and_then(|m| m.featured))
+                    .unwrap_or(false),
+            },
+            sources: self.sources,
+        })
+    }
+}
+
+fn public_bookmark(id: &str, db: &mut Option<Database>) -> Result<PromptSummary> {
+    let error = || {
+        Failure(
+            "registry_error",
+            "Could not resolve a public bookmark in the installed catalog. Run jfp refresh and retry.",
+        )
+    };
+    if db.is_none() {
+        *db = Some(Database::open_installed_catalog().map_err(|_| error())?);
+    }
+    db.as_ref()
+        .and_then(|db| db.get_prompt(id).ok().flatten())
+        .filter(|p| !p.is_local && p.saved_at.is_none())
+        .as_ref()
+        .map(PromptSummary::from)
+        .ok_or_else(error)
+}
+
+pub(super) fn entries(mine: bool, saved: bool) -> Result<Vec<Entry>> {
+    let mut reader = Reader::new()?;
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut index = HashMap::new();
+    if mine {
+        reader.read("prompts", |row| {
+            let prompt: LibraryPrompt = serde_json::from_value(row).map_err(|_| INVALID)?;
+            if prompt.sources.is_empty()
+                || prompt.sources.iter().collect::<HashSet<_>>().len() != prompt.sources.len()
+                || prompt.source.is_some_and(|s| !prompt.sources.contains(&s))
+            {
+                return Err(INVALID);
+            }
+            let mut entry = prompt.into_entry()?;
+            if index
+                .insert(entry.summary.id.clone(), entries.len())
+                .is_some()
+            {
+                return Err(INVALID);
+            }
+            if saved {
+                entry.sources.retain(|s| *s != Source::Saved);
+            }
+            entries.push(entry);
+            Ok(())
+        })?;
+    }
+    if saved {
+        let mut seen = HashSet::new();
+        let mut db = None;
+        reader.read("saved", |mut row| {
+            let id = row["promptId"]
+                .as_str()
+                .filter(|id| safe_id(id))
+                .ok_or(INVALID)?
+                .to_owned();
+            if !seen.insert(id.clone())
+                || !row["savedAt"]
+                    .as_str()
+                    .is_some_and(|s| DateTime::parse_from_rfc3339(s).is_ok())
+            {
+                return Err(INVALID);
+            }
+            let pos = index.get(&id).copied();
+            let details = row.get_mut("prompt").ok_or(INVALID)?.take();
+            if !details.is_null() {
+                let prompt: LibraryPrompt = serde_json::from_value(details).map_err(|_| INVALID)?;
+                if prompt.id != id {
+                    return Err(INVALID);
+                }
+                let summary = prompt.into_entry()?.summary;
+                if let Some(i) = pos {
+                    entries[i].summary = summary;
+                } else {
+                    entries.push(Entry {
+                        summary,
+                        sources: vec![Source::Saved],
+                    });
+                }
+            } else if pos.is_none() {
+                entries.push(Entry {
+                    summary: public_bookmark(&id, &mut db)?,
+                    sources: vec![Source::Saved],
+                });
+            }
+            if let Some(i) = pos {
+                entries[i].sources.push(Source::Saved);
+            }
+            Ok(())
+        })?;
+    }
+    reader.access.check()?;
+    entries.retain(|e| {
+        (mine && e.sources.contains(&Source::Mine)) || (saved && e.sources.contains(&Source::Saved))
+    });
+    Ok(entries)
+}

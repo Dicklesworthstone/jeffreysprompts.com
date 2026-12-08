@@ -13,6 +13,7 @@ pub mod graph;
 pub mod impact;
 pub mod interactive;
 pub mod list;
+mod library;
 pub mod open;
 pub mod random;
 pub mod recovery;
