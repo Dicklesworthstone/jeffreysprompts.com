@@ -4,7 +4,9 @@
  * Utilities for testing public user profiles and reputation display.
  */
 
-import type { Page, Locator } from "@playwright/test";
+import { expect, type Page, type Locator } from "@playwright/test";
+import { prompts } from "@jeffreysprompts/core/prompts/registry";
+import { bundles } from "@jeffreysprompts/core/prompts/bundles";
 
 /**
  * Badge type enumeration matching profile-store.ts
@@ -41,8 +43,8 @@ export const BADGE_LABELS: Record<BadgeType, string> = {
  * Navigate to a user's profile page
  */
 export async function navigateToProfile(page: Page, username: string): Promise<void> {
-  await page.goto(`/user/${username}`);
-  await page.waitForLoadState("networkidle");
+  await page.goto(`/user/${username}`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { level: 1 }).first().waitFor();
 }
 
 /**
@@ -85,7 +87,7 @@ export async function getBio(page: Page): Promise<string | null> {
  * Get visible badges on the profile
  */
 export async function getVisibleBadges(page: Page): Promise<string[]> {
-  const badges = page.locator("[class*='Badge']");
+  const badges = page.locator("main section").first().locator("[data-slot='badge']");
   const badgeTexts: string[] = [];
   const count = await badges.count();
 
@@ -112,7 +114,7 @@ export async function hasBadge(page: Page, badgeLabel: string): Promise<boolean>
  */
 export async function getProfileStats(page: Page): Promise<Record<string, number>> {
   const stats: Record<string, number> = {};
-  const statsSection = page.locator(".grid.grid-cols-2");
+  const statsSection = page.getByRole("group", { name: "Profile statistics" });
 
   if (!(await statsSection.isVisible().catch(() => false))) {
     return stats;
@@ -224,9 +226,9 @@ export async function getProfileTabs(page: Page): Promise<string[]> {
  * Click on a specific tab in the profile
  */
 export async function clickProfileTab(page: Page, tabName: string): Promise<void> {
-  const tab = page.locator("[role='tablist'] button").filter({ hasText: new RegExp(tabName, "i") });
+  const tab = page.getByRole("tab", { name: new RegExp(tabName, "i") });
   await tab.click();
-  await page.waitForTimeout(200); // Wait for tab content to load
+  await expect(tab).toHaveAttribute("aria-selected", "true");
 }
 
 /**
@@ -234,7 +236,7 @@ export async function clickProfileTab(page: Page, tabName: string): Promise<void
  */
 export async function getTabContentCards(page: Page): Promise<number> {
   const tabContent = page.locator("[role='tabpanel']");
-  const cards = tabContent.locator("[class*='Card']");
+  const cards = tabContent.locator("a [data-slot='card']");
   return cards.count();
 }
 
@@ -272,11 +274,11 @@ export const TEST_USERS = {
     hasTwitter: true,
     hasGithub: true,
     hasWebsite: true,
-    expectedBadges: ["Contributor", "Popular", "Top Rated", "Featured Author", "Founding Member"],
+    expectedBadges: ["Contributor", "Featured Author", "Founding Member"],
     stats: {
-      prompts: 42,
-      packs: 3,
-      skills: 8,
+      prompts: prompts.filter(p => p.twitter === "@doodlestein" && p.author === "Jeffrey Emanuel").length,
+      packs: bundles.filter(b => b.author === "Jeffrey Emanuel").length,
+      skills: prompts.filter(p => p.twitter === "@doodlestein" && p.author === "Jeffrey Emanuel").length,
     },
   },
   demo_user: {
@@ -288,11 +290,11 @@ export const TEST_USERS = {
     hasTwitter: false,
     hasGithub: false,
     hasWebsite: false,
-    expectedBadges: ["Contributor"],
+    expectedBadges: [],
     stats: {
-      prompts: 5,
+      prompts: 0,
       packs: 0,
-      skills: 2,
+      skills: 0,
     },
   },
 } as const;

@@ -175,7 +175,8 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
 
             {/* Author & Meta */}
             <div className="mt-6 flex flex-wrap items-center gap-6 text-sm text-neutral-600 dark:text-neutral-400">
-              <div className="flex items-center gap-2">
+              <Link href={localizeHref(locale, "/user/" + prompt.author.username)}
+                className="flex items-center gap-2 rounded-sm hover:underline">
                 <div className="flex h-10 w-10 items-center justify-center rounded-full bg-neutral-100 dark:bg-neutral-800">
                   {prompt.author.avatarUrl ? (
                     <Image
@@ -197,7 +198,7 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
                     @{prompt.author.username} · {prompt.author.reputation} rep
                   </p>
                 </div>
-              </div>
+              </Link>
               <div className="h-8 w-px bg-neutral-200 dark:bg-neutral-700" />
               <div className="flex items-center gap-1">
                 <Calendar className="h-4 w-4" />

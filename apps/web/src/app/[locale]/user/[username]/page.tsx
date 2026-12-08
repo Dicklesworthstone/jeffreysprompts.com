@@ -5,47 +5,33 @@ import Link from "next/link";
 import {
   Calendar,
   ExternalLink,
-  Flag,
   Link2,
   MapPin,
-  Share2,
   Sparkles,
   Twitter,
   Github,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
+import { ReportDialog } from "@/components/reporting/ReportDialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { localizeHref } from "@/i18n/config";
 import { cn } from "@/lib/utils";
 import { isValidUsername } from "@/lib/username";
 import {
   getPublicProfile,
-  type PublicUserProfile,
   type BadgeType,
   BADGE_CONFIG,
 } from "@/lib/profile/profile-store";
-
-// Mock prompt data
-const MOCK_PROMPTS = [
-  { id: "idea-wizard", title: "The Idea Wizard", description: "Generate and evaluate improvement ideas", category: "ideation" },
-  { id: "readme-reviser", title: "README Reviser", description: "Update documentation systematically", category: "documentation" },
-  { id: "robot-mode-maker", title: "Robot Mode Maker", description: "Create agent-friendly CLI tools", category: "automation" },
-];
 
 interface PageProps {
   params: Promise<{ locale: string; username: string }>;
 }
 
-async function getUser(username: string): Promise<PublicUserProfile | null> {
-  // Get profile from store
-  return getPublicProfile(username);
-}
-
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
-  const { username } = await params;
-  const user = await getUser(username);
+  const { locale, username } = await params;
+  const user = isValidUsername(username) ? getPublicProfile(username) : null;
 
   if (!user) {
     return {
@@ -64,14 +50,14 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       title: user.displayName,
       description,
       type: "profile",
-      url: `https://jeffreysprompts.com/user/${user.username}`,
+      url: "https://jeffreysprompts.com" + localizeHref(locale, "/user/" + user.username),
       siteName: "JeffreysPrompts",
     },
     twitter: {
       card: "summary_large_image",
       title: user.displayName,
       description,
-      creator: user.twitter ? `@${user.twitter}` : "@doodlestein",
+      creator: user.twitter ? `@${user.twitter}` : undefined,
     },
   };
 }
@@ -84,7 +70,7 @@ export default async function UserProfilePage({ params }: PageProps) {
     notFound();
   }
 
-  const user = await getUser(username);
+  const user = getPublicProfile(username);
 
   if (!user) {
     // getPublicProfile returns null for both non-existent and private profiles
@@ -121,13 +107,9 @@ export default async function UserProfilePage({ params }: PageProps) {
 
                   {/* Action Buttons */}
                   <div className="flex gap-2">
-                    <Button variant="outline" size="sm" className="gap-2">
-                      <Share2 className="h-4 w-4" />
-                      Share
-                    </Button>
-                    <Button variant="ghost" size="sm" className="text-neutral-500">
-                      <Flag className="h-4 w-4" />
-                    </Button>
+                    <CopyButton variant="inline" label="Share profile" successMessage="Profile link copied"
+                      text={"https://jeffreysprompts.com" + localizeHref(locale, "/user/" + user.username)} />
+                    <ReportDialog contentType="profile" contentId={user.username} contentTitle={user.displayName} />
                   </div>
                 </div>
 
@@ -149,10 +131,10 @@ export default async function UserProfilePage({ params }: PageProps) {
 
                 {/* Meta Info */}
                 <div className="mt-4 flex flex-wrap items-center gap-4 text-sm text-neutral-500 dark:text-neutral-400">
-                  <span className="flex items-center gap-1.5">
+                  {user.joinDate && <span className="flex items-center gap-1.5">
                     <Calendar className="h-4 w-4" />
                     Member since {formatDate(user.joinDate)}
-                  </span>
+                  </span>}
                   {user.location && (
                     <span className="flex items-center gap-1.5">
                       <MapPin className="h-4 w-4" />
@@ -203,10 +185,10 @@ export default async function UserProfilePage({ params }: PageProps) {
 
             {/* Stats */}
             <div className="mt-6 pt-6 border-t border-neutral-200 dark:border-neutral-800">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                <StatItem label="Prompts" value={user.stats.prompts} />
-                <StatItem label="Packs" value={user.stats.packs} />
-                <StatItem label="Skills" value={user.stats.skills} />
+              <div role="group" aria-label="Profile statistics" className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <StatItem label="Prompts" value={user.publications.prompts.length} />
+                <StatItem label="Packs" value={user.publications.packs.length} />
+                <StatItem label="Skills" value={user.publications.skills.length} />
                 {user.reputationScore !== null ? (
                   <StatItem label="Reputation" value={user.reputationScore} />
                 ) : (
@@ -226,84 +208,38 @@ export default async function UserProfilePage({ params }: PageProps) {
               value="prompts"
               className="rounded-none border-b-2 border-transparent data-[state=active]:border-indigo-600 data-[state=active]:bg-transparent px-4 py-3"
             >
-              Prompts ({user.stats.prompts})
+              Prompts ({user.publications.prompts.length})
             </TabsTrigger>
             <TabsTrigger
               value="packs"
               className="rounded-none border-b-2 border-transparent data-[state=active]:border-indigo-600 data-[state=active]:bg-transparent px-4 py-3"
             >
-              Packs ({user.stats.packs})
+              Packs ({user.publications.packs.length})
             </TabsTrigger>
             <TabsTrigger
               value="skills"
               className="rounded-none border-b-2 border-transparent data-[state=active]:border-indigo-600 data-[state=active]:bg-transparent px-4 py-3"
             >
-              Skills ({user.stats.skills})
+              Skills ({user.publications.skills.length})
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="prompts" className="mt-6">
-            {user.stats.prompts > 0 ? (
-              <div className="grid gap-4 sm:grid-cols-2">
-                {MOCK_PROMPTS.map((prompt) => (
-                  <ContentCard
-                    key={prompt.id}
-                    title={prompt.title}
-                    description={prompt.description}
-                    category={prompt.category}
-                    href={localizeHref(locale, `/prompts/${prompt.id}`)}
-                  />
-                ))}
-              </div>
-            ) : (
-              <EmptyState
-                message="No prompts yet"
-                description="This user hasn't published any prompts."
-              />
-            )}
-          </TabsContent>
-
-          <TabsContent value="packs" className="mt-6">
-            {user.stats.packs > 0 ? (
-              <div className="grid gap-4 sm:grid-cols-2">
-                <ContentCard
-                  title="Getting Started Pack"
-                  description="Essential prompts for new users"
-                  category="pack"
-                  href={localizeHref(locale, "/bundles/getting-started")}
-                />
-              </div>
-            ) : (
-              <EmptyState
-                message="No packs yet"
-                description="This user hasn't created any prompt packs."
-              />
-            )}
-          </TabsContent>
-
-          <TabsContent value="skills" className="mt-6">
-            {user.stats.skills > 0 ? (
-              <div className="grid gap-4 sm:grid-cols-2">
-                <ContentCard
-                  title="Prompt Formatter"
-                  description="Convert raw text into TypeScript registry format"
-                  category="skill"
-                  href="#"
-                />
-                <ContentCard
-                  title="Skill Maker"
-                  description="Generate Claude Code SKILL.md files"
-                  category="skill"
-                  href="#"
-                />
-              </div>
-            ) : (
-              <EmptyState
-                message="No skills yet"
-                description="This user hasn't published any Claude Code skills."
-              />
-            )}
-          </TabsContent>
+          {(["prompts", "packs", "skills"] as const).map(section => (
+            <TabsContent key={section} value={section} className="mt-6">
+              {user.publications[section].length ? (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {user.publications[section].map(item => (
+                    <ContentCard key={item.href} title={item.title} description={item.description}
+                      category={item.category} download={section === "skills"}
+                      href={section === "skills" ? item.href : localizeHref(locale, item.href)} />
+                  ))}
+                </div>
+              ) : (
+                <EmptyState message={`No ${section} yet`}
+                  description={`There are no public ${section} to show on this profile.`} />
+              )}
+            </TabsContent>
+          ))}
         </Tabs>
       </section>
     </main>
@@ -405,14 +341,15 @@ function ContentCard({
   description,
   category,
   href,
+  download,
 }: {
   title: string;
   description: string;
   category: string;
   href: string;
+  download: boolean;
 }) {
-  return (
-    <Link href={href}>
+  const card = (
       <Card className="transition-all hover:shadow-md hover:border-indigo-200 dark:hover:border-indigo-800">
         <CardContent className="p-4">
           <div className="flex items-start justify-between gap-2">
@@ -430,8 +367,8 @@ function ContentCard({
           </div>
         </CardContent>
       </Card>
-    </Link>
   );
+  return download ? <a download href={href}>{card}</a> : <Link href={href}>{card}</Link>;
 }
 
 function EmptyState({

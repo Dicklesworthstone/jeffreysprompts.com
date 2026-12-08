@@ -16,6 +16,7 @@ export const REPORT_REASONS = [
 export const REPORT_CONTENT_TYPES = [
   "prompt",
   "community-prompt",
+  "profile",
   "bundle",
   "workflow",
   "collection",

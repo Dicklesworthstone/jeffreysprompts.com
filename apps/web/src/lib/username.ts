@@ -10,6 +10,11 @@
 
 export const USERNAME_REGEX = /^[a-z][a-z0-9_]{2,19}$/;
 
+// Curated prompts currently publish bylines and social handles, not profile IDs.
+export function getCuratedAuthorUsername(prompt: { author: string; twitter?: string }) {
+  return prompt.author === "Jeffrey Emanuel" && prompt.twitter === "@doodlestein" ? "jeffreyemanuel" : null;
+}
+
 export const RESERVED_USERNAMES = [
   // System routes
   "admin", "api", "help", "support", "contact", "about", "settings", "profile",

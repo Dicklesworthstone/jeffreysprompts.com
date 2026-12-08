@@ -55,6 +55,7 @@ import { copyToClipboard, copyTextPromiseToClipboard } from "@/lib/clipboard";
 import { exportPrompt, type PromptExportFormat } from "@/lib/prompt-export";
 import { validatePromptDraftSize } from "@/lib/export-request";
 import { localizeHref } from "@/i18n/config";
+import { getCuratedAuthorUsername } from "@/lib/username";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 
 interface PromptContentProps {
@@ -104,6 +105,7 @@ export function PromptContent({ prompt: initialPrompt, promptId = initialPrompt?
 
 function PromptDetails({ prompt }: { prompt: Prompt }) {
   const locale = useLocale();
+  const authorUsername = getCuratedAuthorUsername(prompt);
   const { success, error } = useToast();
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -458,7 +460,11 @@ function PromptDetails({ prompt }: { prompt: Prompt }) {
         <div className="flex flex-wrap gap-4 text-sm text-muted-foreground">
           <span className="flex items-center gap-1">
             <User className="h-4 w-4" />
-            {prompt.author}
+            {authorUsername ? (
+              <Link className="hover:underline" href={localizeHref(locale, "/user/" + authorUsername)}>
+                {prompt.author}
+              </Link>
+            ) : prompt.author}
           </span>
           <span className="flex items-center gap-1">
             <Hash className="h-4 w-4" />

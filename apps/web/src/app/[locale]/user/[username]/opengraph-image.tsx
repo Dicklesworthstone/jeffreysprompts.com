@@ -1,4 +1,6 @@
 import { ImageResponse } from "next/og";
+import { getPublicProfile } from "@/lib/profile/profile-store";
+import { isValidUsername } from "@/lib/username";
 
 export const runtime = "edge";
 export const alt = "User Profile";
@@ -8,19 +10,6 @@ export const size = {
 };
 export const contentType = "image/png";
 
-// Mock user data - same as page.tsx (in production, both would use shared API)
-const MOCK_USERS: Record<string, { displayName: string; bio: string | null; stats: { prompts: number; packs: number; skills: number } }> = {
-  jeffreyemanuel: {
-    displayName: "Jeffrey Emanuel",
-    bio: "Creator of JeffreysPrompts. Building tools for AI-native workflows.",
-    stats: { prompts: 42, packs: 3, skills: 8 },
-  },
-  demo_user: {
-    displayName: "Demo User",
-    bio: "Just exploring the platform!",
-    stats: { prompts: 5, packs: 0, skills: 2 },
-  },
-};
 
 function truncate(text: string, max: number): string {
   if (text.length <= max) return text;
@@ -44,7 +33,7 @@ export default async function UserOpenGraphImage({
   params: Promise<{ username: string }>;
 }) {
   const { username } = await params;
-  const user = MOCK_USERS[username];
+  const user = isValidUsername(username) ? getPublicProfile(username) : null;
   const displayName = user?.displayName ?? "User Not Found";
   const bio = user?.bio ? truncate(user.bio, 160) : "View prompts and collections on JeffreysPrompts.";
   const initials = getInitials(displayName);

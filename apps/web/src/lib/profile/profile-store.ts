@@ -1,3 +1,8 @@
+import { prompts } from "@jeffreysprompts/core/prompts/registry";
+import { bundles } from "@jeffreysprompts/core/prompts/bundles";
+import { communityPrompts } from "../swap-meet/data";
+import { getCuratedAuthorUsername } from "../username";
+
 /**
  * Profile Store
  *
@@ -43,7 +48,7 @@ export interface UserProfile {
   website: string | null;
   twitter: string | null;
   github: string | null;
-  joinDate: string;
+  joinDate: string | null;
   isPublic: boolean;
   showReputation: boolean;
   badges: UserBadge[];
@@ -60,7 +65,7 @@ export interface PublicUserProfile {
   website: string | null;
   twitter: string | null;
   github: string | null;
-  joinDate: string;
+  joinDate: string | null;
   badges: BadgeType[];
   stats: UserStats;
   reputationScore: number | null; // null if user hides reputation
@@ -72,6 +77,24 @@ interface ProfileStore {
 }
 
 const STORE_KEY = "__jfp_profile_store__";
+
+const curatorPrompts = prompts.filter(prompt => getCuratedAuthorUsername(prompt) === "jeffreyemanuel");
+
+function getPublications(authorId: string) {
+  // The curated registry records a byline rather than an account ID. Bind
+  // that published attribution to the curator, never to an editable display name.
+  const curated = authorId === "usr_1" ? curatorPrompts : [];
+  const packs = authorId === "usr_1" ? bundles.filter(bundle => bundle.author === "Jeffrey Emanuel") : [];
+  const community = communityPrompts.filter(prompt => prompt.author.id === authorId);
+  return {
+    prompts: [
+      ...curated.map(({ id, title, description, category }) => ({ title, description, category, href: `/prompts/${id}` })),
+      ...community.map(({ id, title, description, category }) => ({ title, description, category, href: `/swap-meet/${id}` })),
+    ],
+    packs: packs.map(({ id, title, description }) => ({ title, description, category: "bundle", href: `/bundles/${id}` })),
+    skills: curated.map(({ id, title, description }) => ({ title, description, category: "SKILL.md", href: `/api/skills/${id}` })),
+  };
+}
 
 // Reputation scoring weights
 const REPUTATION_WEIGHTS = {
@@ -112,7 +135,7 @@ function getStore(): ProfileStore {
 }
 
 function initializeSeedData(store: ProfileStore): void {
-  const seedUsers: Omit<UserProfile, "reputationScore">[] = [
+  const seedUsers: Array<Omit<UserProfile, "reputationScore"> & { reputationScore?: number }> = [
     {
       id: "usr_1",
       username: "jeffreyemanuel",
@@ -128,13 +151,13 @@ function initializeSeedData(store: ProfileStore): void {
       showReputation: true,
       badges: [],
       stats: {
-        prompts: 42,
-        packs: 3,
-        skills: 8,
-        savesReceived: 1234,
-        ratingsReceived: 156,
-        averageRating: 95,
-        featuredCount: 5,
+        prompts: 0,
+        packs: 0,
+        skills: 0,
+        savesReceived: 0,
+        ratingsReceived: 0,
+        averageRating: 0,
+        featuredCount: curatorPrompts.filter(prompt => prompt.featured).length,
       },
     },
     {
@@ -152,22 +175,43 @@ function initializeSeedData(store: ProfileStore): void {
       showReputation: true,
       badges: [],
       stats: {
-        prompts: 5,
+        prompts: 0,
         packs: 0,
-        skills: 2,
-        savesReceived: 23,
-        ratingsReceived: 8,
-        averageRating: 78,
+        skills: 0,
+        savesReceived: 0,
+        ratingsReceived: 0,
+        averageRating: 0,
         featuredCount: 0,
       },
     },
   ];
 
+  const authors = new Map(communityPrompts.map(prompt => [prompt.author.id, prompt.author]));
+  for (const author of authors.values()) {
+    const entries = communityPrompts.filter(prompt => prompt.author.id === author.id);
+    const ratings = entries.reduce((total, prompt) => total + prompt.stats.ratingCount, 0);
+    const stars = entries.reduce((total, prompt) => total + prompt.stats.rating * prompt.stats.ratingCount, 0);
+    seedUsers.push({
+      id: author.id, username: author.username, displayName: author.displayName, avatar: author.avatarUrl,
+      bio: null, location: null, website: null, twitter: null, github: null, joinDate: null,
+      isPublic: true, showReputation: true, reputationScore: author.reputation, badges: [],
+      stats: {
+        prompts: entries.length, packs: 0, skills: 0,
+        savesReceived: entries.reduce((total, prompt) => total + prompt.stats.saves, 0),
+        ratingsReceived: ratings, averageRating: ratings ? Math.round(20 * stars / ratings) : 0,
+        featuredCount: entries.filter(prompt => prompt.featured).length,
+      },
+    });
+  }
   for (const user of seedUsers) {
+    const published = getPublications(user.id);
+    user.stats.prompts = published.prompts.length;
+    user.stats.packs = published.packs.length;
+    user.stats.skills = published.skills.length;
     // Calculate reputation and badges
     const profile: UserProfile = {
       ...user,
-      reputationScore: calculateReputationScore(user.stats, user.joinDate),
+      reputationScore: user.reputationScore ?? calculateReputationScore(user.stats, user.joinDate),
       badges: calculateBadges(user.stats, user.joinDate),
     };
 
@@ -179,10 +223,10 @@ function initializeSeedData(store: ProfileStore): void {
 /**
  * Calculate reputation score based on user stats and account age.
  */
-export function calculateReputationScore(stats: UserStats, joinDate: string): number {
-  const daysSinceJoin = Math.floor(
+export function calculateReputationScore(stats: UserStats, joinDate: string | null): number {
+  const daysSinceJoin = joinDate ? Math.floor(
     (Date.now() - new Date(joinDate).getTime()) / (1000 * 60 * 60 * 24)
-  );
+  ) : 0;
 
   const score =
     stats.prompts * REPUTATION_WEIGHTS.publicPrompt +
@@ -198,16 +242,16 @@ export function calculateReputationScore(stats: UserStats, joinDate: string): nu
 /**
  * Calculate badges a user qualifies for based on their stats and account age.
  */
-export function calculateBadges(stats: UserStats, joinDate: string): UserBadge[] {
+export function calculateBadges(stats: UserStats, joinDate: string | null): UserBadge[] {
   const badges: UserBadge[] = [];
   const now = new Date();
-  const joinedDate = new Date(joinDate);
-  const daysSinceJoin = Math.floor(
+  const joinedDate = joinDate ? new Date(joinDate) : null;
+  const daysSinceJoin = joinedDate ? Math.floor(
     (now.getTime() - joinedDate.getTime()) / (1000 * 60 * 60 * 24)
-  );
+  ) : null;
 
   // New Member - account less than 30 days old
-  if (daysSinceJoin <= BADGE_CRITERIA.new_member.maxDays) {
+  if (joinDate && daysSinceJoin !== null && daysSinceJoin <= BADGE_CRITERIA.new_member.maxDays) {
     badges.push({
       type: "new_member",
       awardedAt: joinDate,
@@ -255,7 +299,7 @@ export function calculateBadges(stats: UserStats, joinDate: string): UserBadge[]
   }
 
   // Founding Member - joined before June 2024
-  if (joinedDate < new Date(BADGE_CRITERIA.founding_member.beforeDate)) {
+  if (joinDate && joinedDate && joinedDate < new Date(BADGE_CRITERIA.founding_member.beforeDate)) {
     badges.push({
       type: "founding_member",
       awardedAt: joinDate,
@@ -288,7 +332,7 @@ export function getProfileByUsername(username: string): UserProfile | null {
  * Get a public user profile by username.
  * Returns null if user not found or profile is private.
  */
-export function getPublicProfile(username: string): PublicUserProfile | null {
+export function getPublicProfile(username: string): (PublicUserProfile & { publications: ReturnType<typeof getPublications> }) | null {
   const profile = getProfileByUsername(username);
   if (!profile || !profile.isPublic) return null;
 
@@ -305,6 +349,7 @@ export function getPublicProfile(username: string): PublicUserProfile | null {
     badges: profile.badges.map((b) => b.type),
     stats: profile.stats,
     reputationScore: profile.showReputation ? profile.reputationScore : null,
+    publications: getPublications(profile.id),
   };
 }
 
@@ -323,6 +368,9 @@ export function createProfile(input: {
   // Check if username is taken
   if (store.profilesByUsername.has(input.username.toLowerCase())) {
     throw new Error("Username already taken");
+  }
+  if (store.profiles.has(input.id)) {
+    throw new Error("Profile ID already taken");
   }
 
   const now = new Date().toISOString();
@@ -435,7 +483,7 @@ export function listPublicProfiles(options?: {
         case "saves":
           return b.stats.savesReceived - a.stats.savesReceived;
         case "joinDate":
-          return new Date(b.joinDate).getTime() - new Date(a.joinDate).getTime();
+          return (b.joinDate ? Date.parse(b.joinDate) : 0) - (a.joinDate ? Date.parse(a.joinDate) : 0);
         default:
           return 0;
       }

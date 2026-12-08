@@ -15,6 +15,13 @@ import {
   TEST_USERS,
 } from "../../lib/profile-helpers";
 
+test.beforeEach(async ({ page }) => {
+  const welcome = page.getByRole("dialog", { name: "Welcome to Jeffrey's Prompts" });
+  await page.addLocatorHandler(welcome, async () => {
+    await welcome.getByRole("button", { name: "Get Started" }).click();
+  });
+});
+
 /**
  * Public Profile Page E2E Tests
  *
@@ -188,8 +195,7 @@ test.describe("Profile Content Tabs", () => {
 
   test("Prompts tab shows count in label", async ({ page, logger }) => {
     await logger.step("verify prompts count in tab", async () => {
-      // Tab should show something like "Prompts (42)"
-      const promptsTab = page.getByRole("tab", { name: /Prompts.*\(42\)/i });
+      const promptsTab = page.getByRole("tab", { name: `Prompts (${TEST_USERS.jeffreyemanuel.stats.prompts})` });
       await expect(promptsTab).toBeVisible();
     });
   });
@@ -216,6 +222,26 @@ test.describe("Profile Content Tabs", () => {
 });
 
 test.describe("Profile Content Display", () => {
+  test("follows a community byline to the author's own prompt", async ({ page }) => {
+    await page.goto("/swap-meet/comm-1");
+    await page.getByRole("link", { name: /Code Wizard/ }).click();
+    await expect(page).toHaveURL(/\/user\/codewizard$/);
+    await expect(page.getByRole("heading", { name: "Code Wizard", exact: true })).toBeVisible();
+    await expect(page.getByRole("tabpanel").getByRole("link", { name: /Ultimate Code Review Assistant/ }))
+      .toHaveAttribute("href", "/swap-meet/comm-1");
+    await expect(page.getByRole("tabpanel").getByRole("link", { name: /Idea Wizard/ })).toHaveCount(0);
+  });
+
+  test("downloads a published skill from the curator's profile", async ({ page }) => {
+    await navigateToProfile(page, "jeffreyemanuel");
+    await clickProfileTab(page, "Skills");
+    const skill = page.getByRole("tabpanel").getByRole("link", { name: /The Idea Wizard/ });
+    await expect(skill).toHaveAttribute("href", "/api/skills/idea-wizard");
+    const [download] = await Promise.all([page.waitForEvent("download"), skill.click()]);
+    expect(download.suggestedFilename()).toBe("idea-wizard.SKILL.md");
+    expect(await download.failure()).toBeNull();
+  });
+
   test("displays prompts in default tab", async ({ page, logger }) => {
     await logger.step("navigate to jeffreyemanuel profile", async () => {
       await navigateToProfile(page, "jeffreyemanuel");

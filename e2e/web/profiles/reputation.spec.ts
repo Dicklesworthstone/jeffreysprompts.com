@@ -21,32 +21,29 @@ import {
 
 test.describe("Reputation Score Display", () => {
   test("displays reputation score for user who shows it", async ({ page, logger }) => {
-    await logger.step("navigate to jeffreyemanuel profile", async () => {
-      await navigateToProfile(page, "jeffreyemanuel");
+    await logger.step("navigate to published community author", async () => {
+      await navigateToProfile(page, "codewizard");
     });
 
     await logger.step("verify stats section exists", async () => {
-      await expect(page.locator(".grid.grid-cols-2")).toBeVisible();
+      await expect(page.getByRole("group", { name: "Profile statistics" })).toBeVisible();
     });
 
     await logger.step("verify reputation score is displayed", async () => {
       // Reputation should be shown in the stats grid
       const stats = await getProfileStats(page);
-      // jeffreyemanuel should have a positive reputation score
-      // Based on the formula: prompts*10 + saves*1 + ratings*2 + featured*50 + days*0.1
-      // With 42 prompts, 1234 saves, 156 ratings, 5 featured = 420 + 1234 + 312 + 250 + ~73 = ~2289
-      expect(stats["reputation"]).toBeGreaterThan(1000);
+      expect(stats["reputation"]).toBe(1250);
     });
   });
 
   test("reputation score is formatted with commas", async ({ page, logger }) => {
     await logger.step("navigate to profile", async () => {
-      await navigateToProfile(page, "jeffreyemanuel");
+      await navigateToProfile(page, "codewizard");
     });
 
     await logger.step("verify score formatting", async () => {
       // Large numbers should be formatted with commas (e.g., "1,234")
-      const statsSection = page.locator(".grid.grid-cols-2");
+      const statsSection = page.getByRole("group", { name: "Profile statistics" });
       const reputationValue = statsSection.locator("p.text-2xl").filter({ hasText: /[0-9,]+/ });
       // At least one should contain a comma if it's >= 1000
       const values = await reputationValue.allTextContents();
@@ -89,7 +86,7 @@ test.describe("Profile Stats Grid", () => {
 
   test("stats grid uses responsive columns", async ({ page, logger }) => {
     await logger.step("verify grid layout", async () => {
-      const grid = page.locator(".grid.grid-cols-2");
+      const grid = page.getByRole("group", { name: "Profile statistics" });
       await expect(grid).toBeVisible();
       // Should have sm:grid-cols-4 for larger screens
       await expect(grid).toHaveClass(/sm:grid-cols-4/);
@@ -122,7 +119,7 @@ test.describe("Badge Display", () => {
 
   test("displays Popular badge for user with 100+ saves", async ({ page, logger }) => {
     await logger.step("navigate to profile", async () => {
-      await navigateToProfile(page, "jeffreyemanuel");
+      await navigateToProfile(page, "codewizard");
     });
 
     await logger.step("verify Popular badge", async () => {
@@ -133,7 +130,7 @@ test.describe("Badge Display", () => {
 
   test("displays Top Rated badge for high-rated user", async ({ page, logger }) => {
     await logger.step("navigate to profile", async () => {
-      await navigateToProfile(page, "jeffreyemanuel");
+      await navigateToProfile(page, "codewizard");
     });
 
     await logger.step("verify Top Rated badge", async () => {
@@ -170,7 +167,7 @@ test.describe("Badge Display", () => {
     });
 
     await logger.step("verify badges have color classes", async () => {
-      const badges = page.locator("[class*='Badge']");
+      const badges = page.locator("main section").first().locator("[data-slot='badge']");
       const count = await badges.count();
       expect(count).toBeGreaterThan(0);
 
@@ -191,14 +188,12 @@ test.describe("Badge Display for New User", () => {
       await navigateToProfile(page, "demo_user");
     });
 
-    await logger.step("verify demo_user has Contributor badge", async () => {
-      // demo_user has 5 prompts, which meets the Contributor threshold
+    await logger.step("verify an empty author catalog does not earn Contributor", async () => {
       const hasContributor = await hasBadge(page, BADGE_LABELS.contributor);
-      expect(hasContributor).toBe(true);
+      expect(hasContributor).toBe(false);
     });
 
     await logger.step("verify demo_user does NOT have Popular badge", async () => {
-      // demo_user has only 23 saves, below the 100 threshold
       const hasPopular = await hasBadge(page, BADGE_LABELS.popular);
       expect(hasPopular).toBe(false);
     });
@@ -218,7 +213,7 @@ test.describe("Reputation Tooltip/Info", () => {
     });
 
     await logger.step("verify badges are labeled", async () => {
-      const badges = page.locator("[class*='Badge']");
+      const badges = page.locator("main section").first().locator("[data-slot='badge']");
       const count = await badges.count();
 
       for (let i = 0; i < Math.min(count, 3); i++) {
