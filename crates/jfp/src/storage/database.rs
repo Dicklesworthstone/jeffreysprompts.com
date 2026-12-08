@@ -504,7 +504,10 @@ impl Database {
                 params![bundle.id, bundle.title, bundle.description])?;
             for (position, id) in bundle.prompt_ids.iter().enumerate() {
                 ensure!(prompt_ids.contains(id.as_str()), "Bundle {} references unknown prompt {}", bundle.id, id);
-                conn.execute("INSERT INTO bundle_prompts (bundle_id, prompt_id, position) VALUES (?, ?, ?)",
+                // The relational table indexes membership once per prompt; the
+                // versioned definition below retains every authored occurrence.
+                conn.execute("INSERT INTO bundle_prompts (bundle_id, prompt_id, position) VALUES (?, ?, ?)
+                              ON CONFLICT(bundle_id, prompt_id) DO NOTHING",
                     params![bundle.id, id, position])?;
             }
             ids.push(&bundle.id);
@@ -1313,14 +1316,17 @@ mod tests {
         let url = DEFAULT_REGISTRY_URL;
         let state = db.registry_state(url)?;
         db.apply_registry_response(url, &state, snapshot("First", vec![
-            make_group("z", &["two", "one"]), make_group("a", &["one"]),
+            make_group("z", &["two", "one", "two"]), make_group("a", &["one"]),
         ]), "initial")?;
         let state = db.registry_state(url)?;
-        for invalid in [vec![make_group("bad", &["missing"])], vec![make_group("bad", &["one", "one"])]] {
+        for invalid in [
+            vec![make_group("bad", &["missing"])],
+            vec![make_group("bad", &["one"]), make_group("bad", &["two"])],
+        ] {
             assert!(db.apply_registry_response(url, &state, snapshot("Changed", invalid), "broken").is_err());
             let (groups, titles) = db.catalog_bundles()?;
             assert_eq!(groups.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), ["z", "a"]);
-            assert_eq!(groups[0].prompt_ids, ["two", "one"]);
+            assert_eq!(groups[0].prompt_ids, ["two", "one", "two"]);
             assert_eq!(titles["one"], "First");
             assert_eq!(db.registry_state(url)?, state);
         }

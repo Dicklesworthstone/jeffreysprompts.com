@@ -490,16 +490,18 @@ fn preparation_fixture() -> TempDir {
         ],
         "whenToUse":["Before release"], "tips":["Keep the full review context"]
     }));
-    fs::write(dir.path().join("templates.jsonl"), prompts.iter()
-        .map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
-    successful(run(dir.path(), &["import-jsonl", "templates.jsonl", "--json"]));
-    let db = rusqlite::Connection::open(dir.path().join("jfp/.cache/jfp/jfp.db")).unwrap();
-    db.execute("INSERT OR REPLACE INTO registry_meta(key,value) VALUES('registry_bundles',?1)",
-        [json!([{
+    let header = json!({"_meta":{
+        "schema_version":5, "version":"prepared-v1", "count":prompts.len(),
+        "exported_at":"2026-01-01T00:00:00Z", "catalog":{"workflows":[], "bundles":[{
             "id":"review-cycle", "title":"Published review cycle", "description":"Prepare, draft, verify",
             "promptIds":["review-template", "draft-template", "review-template"],
             "whenToUse":["Before shipping"]
-        }]).to_string()]).unwrap();
+        }]}
+    }});
+    let records = std::iter::once(&header).chain(&prompts)
+        .map(Value::to_string).collect::<Vec<_>>().join("\n");
+    fs::write(dir.path().join("templates.jsonl"), records).unwrap();
+    successful(run(dir.path(), &["import-jsonl", "templates.jsonl", "--json"]));
     fs::write(dir.path().join("context.txt"), "Literal {{TARGET}} file contents").unwrap();
     fs::write(dir.path().join("inputs.json"), json!({
         "variables":{"TARGET":"Shared", "STYLE":"full", "FILE":"context.txt"},
