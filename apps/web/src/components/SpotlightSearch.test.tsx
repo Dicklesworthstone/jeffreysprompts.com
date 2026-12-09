@@ -12,6 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SpotlightSearch } from "./SpotlightSearch";
 import { RegistryProvider } from "@/contexts/registry-context";
 import { prompts } from "@jeffreysprompts/core/prompts/registry";
+import { bundles, type Bundle } from "@jeffreysprompts/core/prompts/bundles";
+import { workflows, type Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 
 const mockWriteText = vi.fn().mockResolvedValue(undefined);
@@ -163,7 +165,8 @@ const catalogTemplate: Prompt = {
 
 async function openCatalogSearch(
   prompt: Prompt,
-  props: { onSelect?: (id: string) => void; copyOnSelect?: boolean } = {}
+  props: { onSelect?: (id: string) => void; copyOnSelect?: boolean } = {},
+  collections: { bundles?: Bundle[]; workflows?: Workflow[] } = {}
 ) {
   vi.stubGlobal("fetch", vi.fn()
     .mockResolvedValueOnce(Response.json({
@@ -171,6 +174,7 @@ async function openCatalogSearch(
       version: "2.0.0",
       generatedAt: "2026-01-01T00:00:00.000Z",
       prompts: [prompt],
+      ...collections,
       meta: { promptCount: 1 },
     }))
     .mockRejectedValue(new DOMException("Offline ancillary request", "AbortError")));
@@ -250,5 +254,62 @@ describe("Spotlight template copying from the live catalog", () => {
     expect(onSelect).toHaveBeenCalledExactlyOnceWith(catalogTemplate.id);
     expect(await navigator.clipboard.readText()).toBe("Navigation only");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
+describe("Spotlight catalog destinations", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it("keeps same-ID prompts, bundles, and workflows distinct after a live catalog refresh", async () => {
+    const id = "cosmosweave";
+    const prompt = { ...catalogTemplate, id, title: "Cosmosweave prompt", category: "debugging" as const };
+    await openCatalogSearch(prompt, {}, {
+      bundles: [{ ...bundles[0], id, title: "Cosmosweave bundle", promptIds: [id] }],
+      workflows: [{ ...workflows[0], id, title: "Cosmosweave workflow", steps: [{ id: "one", promptId: id, note: "Inspect output" }] }],
+    });
+    const search = screen.getByRole("combobox");
+    fireEvent.change(search, { target: { value: id } });
+    const bundle = await screen.findByRole("option", { name: /Cosmosweave bundle/i });
+    const workflow = screen.getByRole("option", { name: /Cosmosweave workflow/i });
+    const curated = screen.getByRole("option", { name: /Cosmosweave prompt/i });
+    expect(bundle).toHaveAttribute("href", "/bundles/cosmosweave");
+    expect(workflow).toHaveAttribute("href", "/workflows/cosmosweave");
+    expect(curated.tagName).toBe("BUTTON");
+    expect(new Set([curated.id, bundle.id, workflow.id]).size).toBe(3);
+    const options = screen.getAllByRole("option");
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(search).toHaveAttribute("aria-activedescendant", options[1].id);
+    fireEvent.click(screen.getByRole("button", { name: "Filter by debugging" }));
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
+    fireEvent.click(screen.getByRole("button", { name: "Filter by ideation" }));
+    await waitFor(() => expect(screen.queryByRole("option", { name: /Cosmosweave/ })).not.toBeInTheDocument());
+  });
+
+  it("opens a community result by keyboard without copying its content", async () => {
+    const { user } = await openCatalogSearch(catalogTemplate);
+    await navigator.clipboard.writeText("Existing clipboard");
+    const search = screen.getByRole("combobox");
+    fireEvent.change(search, { target: { value: "Ultimate Code Review Assistant" } });
+    const match = await screen.findByRole("option", { name: /Ultimate Code Review Assistant/ });
+    expect(match).toHaveAttribute("href", "/swap-meet/comm-1");
+    expect(search).toHaveAttribute("aria-activedescendant", match.id);
+    const click = vi.fn((event: Event) => event.preventDefault());
+    match.addEventListener("click", click);
+    await user.keyboard("{Enter}");
+    expect(click).toHaveBeenCalledOnce();
+    expect(await navigator.clipboard.readText()).toBe("Existing clipboard");
+    await waitFor(() => expect(JSON.parse(localStorage.getItem("jfp-recent-searches") ?? "[]"))
+      .toContain("Ultimate Code Review Assistant"));
+  });
+
+  it("keeps prompt-only selection callbacks scoped to the current prompt catalog", async () => {
+    await openCatalogSearch(catalogTemplate, { onSelect: vi.fn() });
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "Ultimate Code Review Assistant" } });
+    await screen.findByText(/No results for/);
+    expect(screen.queryByRole("option")).not.toBeInTheDocument();
   });
 });

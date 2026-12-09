@@ -355,3 +355,25 @@ test.describe("SpotlightSearch Semantic Toggle", () => {
     });
   });
 });
+
+test("opens a bundle, workflow, and community prompt from localized Spotlight results", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("jfp-onboarding", JSON.stringify({ firstVisit: false, hints: {} }));
+  });
+  await page.goto("/fr/bundles");
+  for (const [query, path] of [
+    ["Getting Started", "/fr/bundles/getting-started"],
+    ["New Feature Development", "/fr/workflows/new-feature"],
+    ["Ultimate Code Review Assistant", "/fr/swap-meet/comm-1"],
+  ]) {
+    await page.getByRole("button", { name: "Search prompts (Cmd+K)" }).first().click();
+    const search = page.getByRole("combobox");
+    await search.fill(query);
+    const result = page.getByRole("option", { name: new RegExp(query) }).first();
+    await expect(result).toHaveAttribute("href", path);
+    await expect(result).toHaveAttribute("aria-selected", "true");
+    await search.press("Enter");
+    await expect(page).toHaveURL(url => url.pathname === path);
+    await expect(page.getByRole("heading", { name: query, exact: true }).first()).toBeVisible();
+  }
+});

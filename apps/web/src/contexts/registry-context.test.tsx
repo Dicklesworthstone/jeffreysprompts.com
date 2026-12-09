@@ -10,6 +10,7 @@ import { BasketSidebar } from "@/components/BasketSidebar";
 import { SpotlightSearch } from "@/components/SpotlightSearch";
 import { ToastProvider } from "@/components/ui/toast";
 import { RegistryProvider, useRegistry } from "./registry-context";
+import { buildSpotlightDestinations, searchSpotlight } from "@/lib/spotlight-catalog";
 
 const freshPrompt: Prompt = {
   ...embeddedPrompts[0],
@@ -292,16 +293,22 @@ describe("shared browser registry", () => {
   });
 });
 
-it("resolves history from the active catalog and drops links for withdrawn entries", async () => {
+it("resolves history and Spotlight links from the active catalog and drops withdrawn entries", async () => {
   const { resolveHistoryEntry } = await import("@/lib/history/resolve-entry");
   const bundle = { ...embeddedBundles[0], id: "live-bundle", title: "Live Bundle", promptIds: [freshPrompt.id] };
   const workflow = { ...embeddedWorkflows[0], id: "live-workflow", title: "Live Workflow",
-    steps: [{ id: "first", promptId: freshPrompt.id }] };
+    steps: [{ id: "first", promptId: freshPrompt.id, note: "" }] };
   vi.stubGlobal("fetch", vi.fn()
     .mockResolvedValueOnce(Response.json({ ...payload(), bundles: [bundle], workflows: [workflow] }))
     .mockResolvedValueOnce(Response.json({ ...payload([]), bundles: [], workflows: [] })));
   const { result } = renderHook(useRegistry, { wrapper: RegistryProvider });
   await waitFor(() => expect(result.current.source).toBe("api"));
+  function indexedLinks() {
+    const { bundles, workflows, promptsMap, scorerIndex } = result.current;
+    const destinations = buildSpotlightDestinations(bundles, workflows, promptsMap);
+    return searchSpotlight("live", { destinations, promptsMap, scorerIndex, limit: 20 }).map(hit => hit.key);
+  }
+  expect(indexedLinks()).toEqual(expect.arrayContaining(["/bundles/live-bundle", "/workflows/live-workflow"]));
   const base = { id: "view", userId: "visitor", source: null, searchQuery: null, viewedAt: "2026-12-01T12:00:00Z", duration: null };
   const views = [
     { ...base, resourceType: "prompt" as const, resourceId: freshPrompt.id },
@@ -314,5 +321,7 @@ it("resolves history from the active catalog and drops links for withdrawn entri
     { title: workflow.title, href: "/es/workflows/" + workflow.id },
   ]);
   await act(async () => { await result.current.refresh(); });
+  expect(indexedLinks()).not.toContain("/bundles/live-bundle");
+  expect(indexedLinks()).not.toContain("/workflows/live-workflow");
   expect(views.map(view => resolveHistoryEntry(view, "es", result.current).href)).toEqual([null, null, null]);
 });

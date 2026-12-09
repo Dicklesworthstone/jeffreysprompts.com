@@ -2,11 +2,15 @@
 
 import * as React from "react"
 import dynamic from "next/dynamic"
+import Link from "next/link"
+import { useLocale } from "next-intl"
+import { ArrowUpRight } from "lucide-react"
+import { localizeHref } from "@/i18n/config"
 import { createPortal } from "react-dom"
 import { motion, AnimatePresence } from "framer-motion"
 import { cn } from "@/lib/utils"
 import { trackEvent } from "@/lib/analytics"
-import { searchPrompts, type SearchResult } from "@jeffreysprompts/core/search/engine"
+import { buildSpotlightDestinations, searchSpotlight, type SpotlightResult } from "@/lib/spotlight-catalog"
 import { semanticRerank, type RankedResult } from "@jeffreysprompts/core/search/semantic"
 import { useRegistry } from "@/contexts/registry-context"
 import type { Prompt, PromptCategory } from "@jeffreysprompts/core/prompts/types"
@@ -157,11 +161,22 @@ export function SpotlightSearch({
   onSelect,
   copyOnSelect = true,
 }: SpotlightSearchProps) {
-  const { prompts, featuredPrompts, categories, promptsMap, scorerIndex } = useRegistry()
+  const { bundles, workflows, featuredPrompts, categories, promptsMap, scorerIndex } = useRegistry()
+  const locale = useLocale()
+  const destinations = React.useMemo(() => onSelect ? [] : buildSpotlightDestinations(bundles, workflows, promptsMap),
+    [onSelect, bundles, workflows, promptsMap])
+  const availableCategories = React.useMemo(() => {
+    const all = new Set(categories)
+    for (const { documents } of destinations) {
+      for (const item of documents.values()) for (const category of item.categories) all.add(category)
+    }
+    return [...all].sort()
+  }, [categories, destinations])
   const [isOpen, setIsOpen] = React.useState(false)
   const [query, setQuery] = React.useState("")
-  const [selectedIndex, setSelectedIndex] = React.useState(0)
-  const [results, setResults] = React.useState<SearchResult[]>([])
+  const [selectedKey, setSelectedKey] = React.useState<string | null>(null)
+  const [results, setResults] = React.useState<SpotlightResult[]>([])
+  const selectedIndex = Math.max(0, results.findIndex(result => result.key === selectedKey))
   const [copied, setCopied] = React.useState<string | null>(null)
   const [preparation, setPreparation] = React.useState<{
     prompt: Prompt
@@ -215,6 +230,7 @@ export function SpotlightSearch({
     const searchGeneration = { cancelled: false };
 
     async function performSearch() {
+      setSelectedKey(null);
       if (!debouncedQuery.trim() && !selectedCategory) {
         if (searchGeneration.cancelled) return;
         setResults([]);
@@ -222,51 +238,31 @@ export function SpotlightSearch({
         return;
       }
 
-      if (!debouncedQuery.trim() && selectedCategory) {
-        const categoryResults: SearchResult[] = prompts
-          .filter((prompt) => prompt.category === selectedCategory)
-          .map((prompt) => ({
-            prompt,
-            score: 1,
-            matchedFields: ["category"],
-          }));
-        if (searchGeneration.cancelled) return;
-        setResults(categoryResults);
+      const text = debouncedQuery.trim();
+      const searchResults = searchSpotlight(text, {
+        limit: semanticMode ? 20 : 10,
+        promptsMap, scorerIndex, destinations,
+        category: selectedCategory ?? undefined,
+      });
+      if (!text) {
+        setResults(searchResults);
         setIsReranking(false);
-        trackEvent("search", {
-          queryLength: 0,
-          resultCount: categoryResults.length,
-          source: "spotlight",
-          semantic: false,
-        });
-        setSelectedIndex(0);
+        trackEvent("search", { queryLength: 0, resultCount: searchResults.length, source: "spotlight", semantic: false });
         return;
       }
-
-      // Get more results if we'll be reranking
-      const limit = semanticMode ? 20 : 10;
-      const searchOptions: Parameters<typeof searchPrompts>[1] = { limit, promptsMap, scorerIndex };
-
-      // Add category filter if selected
-      if (selectedCategory) {
-        searchOptions.category = selectedCategory;
-      }
-
-      const searchResults = searchPrompts(debouncedQuery || "", searchOptions);
-
       if (searchGeneration.cancelled) return;
 
       if (semanticMode && searchResults.length > 0) {
         setIsReranking(true);
-        setResults(searchResults); // Show BM25 results immediately
+        setResults(searchResults.slice(0, 10)); // Show lexical results while reranking
 
         let timeoutId: ReturnType<typeof setTimeout> | undefined;
         try {
           // Convert to RankedResult format
           const rankedResults: RankedResult[] = searchResults.map((r) => ({
-            id: r.prompt.id,
+            id: r.key,
             score: r.score,
-            text: `${r.prompt.title} ${r.prompt.description} ${r.prompt.tags.join(" ")}`,
+            text: `${r.item.title} ${r.item.description} ${r.item.tags.join(" ")}`,
           }));
 
           // Apply semantic reranking with hash fallback and a safety timeout
@@ -286,7 +282,7 @@ export function SpotlightSearch({
 
           // Map back to SearchResult format
           const rerankedIds = reranked.map((r) => r.id);
-          const resultById = new Map(searchResults.map((r) => [r.prompt.id, r]));
+          const resultById = new Map(searchResults.map((r) => [r.key, r]));
 
           const rerankedResults = rerankedIds
             .map((id, idx) => {
@@ -294,7 +290,7 @@ export function SpotlightSearch({
               if (!original) return null;
               return { ...original, score: reranked[idx].score };
             })
-            .filter((r): r is SearchResult => r !== null)
+            .filter((r): r is SpotlightResult => r !== null)
             .slice(0, 10);
           
           if (searchGeneration.cancelled) return;
@@ -334,7 +330,6 @@ export function SpotlightSearch({
         });
       }
 
-      if (!searchGeneration.cancelled) setSelectedIndex(0);
     }
 
     performSearch();
@@ -343,7 +338,7 @@ export function SpotlightSearch({
       searchGeneration.cancelled = true;
       setIsReranking(false);
     };
-  }, [debouncedQuery, semanticMode, selectedCategory, prompts, promptsMap, scorerIndex]);
+  }, [debouncedQuery, semanticMode, selectedCategory, destinations, promptsMap, scorerIndex]);
 
   // Global keyboard shortcut (Cmd+K / Ctrl+K)
   React.useEffect(() => {
@@ -377,7 +372,7 @@ export function SpotlightSearch({
       // Reset state when closing
       setQuery("")
       setResults([])
-      setSelectedIndex(0)
+      setSelectedKey(null)
       setCopied(null)
       setSelectedCategory(null)
       // Restore focus to previously focused element (accessibility)
@@ -443,12 +438,17 @@ export function SpotlightSearch({
 
   // Handle prompt selection from search results
   const handleSelect = React.useCallback(
-    async (result: SearchResult) => {
+    async (result: SpotlightResult) => {
       // Save search query to recent searches
       if (query.trim()) {
         saveRecentSearch(query.trim())
       }
-      await selectPrompt(result.prompt)
+      if ("href" in result.item) {
+        if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
+        setIsOpen(false)
+        return
+      }
+      await selectPrompt(result.item)
     },
     [query, saveRecentSearch, selectPrompt]
   )
@@ -460,16 +460,16 @@ export function SpotlightSearch({
       switch (e.key) {
         case "ArrowDown":
           e.preventDefault()
-          setSelectedIndex((prev) => Math.min(prev + 1, maxIndex))
+          setSelectedKey(results[Math.min(selectedIndex + 1, maxIndex)]?.key ?? null)
           break
         case "ArrowUp":
           e.preventDefault()
-          setSelectedIndex((prev) => Math.max(prev - 1, 0))
+          setSelectedKey(results[Math.max(selectedIndex - 1, 0)]?.key ?? null)
           break
         case "Enter":
           e.preventDefault()
-          if (results[selectedIndex]) {
-            handleSelect(results[selectedIndex])
+          if (!isSearching && results[selectedIndex]) {
+            document.getElementById(`spotlight-result-${results[selectedIndex].key}`)?.click()
           }
           break
         case "Escape":
@@ -478,7 +478,7 @@ export function SpotlightSearch({
           break
       }
     },
-    [results, selectedIndex, handleSelect]
+    [results, selectedIndex, isSearching]
   )
 
   // Helper to handle featured prompt selection
@@ -493,6 +493,7 @@ export function SpotlightSearch({
   if (typeof document === "undefined") return null
 
   // Show featured prompts in empty state
+  const selected = results[selectedIndex]?.item
   const showFeatured = !query.trim() && featuredPrompts.length > 0
 
   return createPortal(
@@ -582,7 +583,7 @@ export function SpotlightSearch({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="Search prompts..."
+                placeholder={onSelect ? "Search prompts..." : "Search prompts, bundles, and workflows..."}
                 className={cn(
                   "flex-1 bg-transparent outline-none relative z-10",
                   "text-base placeholder:text-muted-foreground/60 font-medium"
@@ -593,7 +594,7 @@ export function SpotlightSearch({
                 role="combobox"
                 aria-expanded={results.length > 0}
                 aria-controls="spotlight-results"
-                aria-activedescendant={results[selectedIndex] ? `spotlight-result-${results[selectedIndex].prompt.id}` : undefined}
+                aria-activedescendant={results[selectedIndex] ? `spotlight-result-${results[selectedIndex].key}` : undefined}
                 aria-autocomplete="list"
               />
               {/* Semantic mode toggle */}
@@ -667,7 +668,7 @@ export function SpotlightSearch({
               >
                 All
               </button>
-              {categories.map((category) => (
+              {availableCategories.map((category) => (
                 <button
                   key={category}
                   type="button"
@@ -801,56 +802,47 @@ export function SpotlightSearch({
 
               {/* Search results with layout animations for smooth reordering */}
               <AnimatePresence mode="popLayout">
-                {results.map((result, index) => (
-                  <motion.button
-                    key={result.prompt.id}
-                    layout
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, scale: 0.95 }}
-                    transition={{
-                      layout: { duration: 0.25, ease: "easeOut" },
-                      opacity: { duration: 0.2 },
-                      y: { duration: 0.2, delay: index * 0.02 },
-                    }}
-                    id={`spotlight-result-${result.prompt.id}`}
-                    data-result-item
-                    role="option"
-                    aria-selected={index === selectedIndex}
-                    onClick={() => handleSelect(result)}
-                    className={cn(
+                {results.map((result, index) => {
+                  const option = {
+                    id: `spotlight-result-${result.key}`,
+                    "data-result-item": true,
+                    role: "option",
+                    "aria-selected": index === selectedIndex,
+                    onClick: () => handleSelect(result),
+                    className: cn(
                       "w-full px-4 py-3 text-left",
                       "flex items-start gap-3",
                       "transition-colors duration-150",
                       index === selectedIndex
                         ? "bg-neutral-100 dark:bg-neutral-800/50"
                         : "hover:bg-muted/50",
-                      copied === result.prompt.id && "bg-emerald-500/10",
+                      !("href" in result.item) && copied === result.item.id && "bg-emerald-500/10",
                       isReranking && "opacity-70"
-                    )}
-                  >
+                    ),
+                  }
+                  const content = <>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 mb-1">
                         <span className={cn(
                           "truncate",
                           index === selectedIndex ? "text-neutral-900 dark:text-white font-semibold" : "text-foreground font-medium"
                         )}>
-                          {result.prompt.title}
+                          {result.item.title}
                         </span>
                         <Badge variant="secondary" className="text-xs px-1.5 py-0 shrink-0 capitalize">
-                          {result.prompt.category}
+                          {"href" in result.item ? result.item.kind : result.item.category}
                         </Badge>
-                        {result.prompt.featured && (
+                        {result.item.featured && (
                           <StarIcon className="size-3 text-amber-500 shrink-0" aria-hidden="true" />
                         )}
                       </div>
                       <p className="text-sm text-muted-foreground line-clamp-1">
-                        {result.prompt.description}
+                        {result.item.description}
                       </p>
                       {/* Tags */}
-                      {result.prompt.tags.length > 0 && (
+                      {result.item.tags.length > 0 && (
                         <div className="flex items-center gap-1.5 mt-1.5">
-                          {result.prompt.tags.slice(0, 3).map((tag) => (
+                          {result.item.tags.slice(0, 3).map((tag) => (
                             <span key={tag} className="text-xs text-muted-foreground/60 bg-muted/50 px-1.5 py-0.5 rounded">
                               {tag}
                             </span>
@@ -859,7 +851,9 @@ export function SpotlightSearch({
                       )}
                     </div>
                     <div className="shrink-0 pt-0.5">
-                      {copied === result.prompt.id ? (
+                      {"href" in result.item ? (
+                        <ArrowUpRight className="size-4 text-muted-foreground" aria-hidden="true" />
+                      ) : copied === result.item.id ? (
                         <CheckIcon className="size-4 text-emerald-500" aria-hidden="true" />
                       ) : (
                         <CopyIcon className={cn(
@@ -868,8 +862,28 @@ export function SpotlightSearch({
                         )} aria-hidden="true" />
                       )}
                     </div>
-                  </motion.button>
-                ))}
+                  </>
+                  return (
+                    <motion.div
+                      key={result.key}
+                      layout
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.95 }}
+                      transition={{
+                        layout: { duration: 0.25, ease: "easeOut" },
+                        opacity: { duration: 0.2 },
+                        y: { duration: 0.2, delay: index * 0.02 },
+                      }}
+                    >
+                      {"href" in result.item ? (
+                        <Link {...option} href={localizeHref(locale, result.item.href)} prefetch={false}>{content}</Link>
+                      ) : (
+                        <button {...option} type="button">{content}</button>
+                      )}
+                    </motion.div>
+                  )
+                })}
               </AnimatePresence>
             </div>
 
@@ -883,7 +897,7 @@ export function SpotlightSearch({
                 </span>
                 <span className="flex items-center gap-1.5">
                   <kbd className="px-1.5 py-0.5 bg-muted/70 rounded font-mono">↵</kbd>
-                  <span className="ml-0.5">Copy</span>
+                  <span className="ml-0.5">{selected && "href" in selected ? "Open" : copyOnSelect ? "Use prompt" : "Select"}</span>
                 </span>
               </div>
               <div className="flex items-center gap-3">

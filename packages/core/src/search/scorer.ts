@@ -88,7 +88,9 @@ function buildField(name: string, text: string, weight: number): ScorerField {
   };
 }
 
-export function buildScorerIndex(promptsList: Prompt[]): ScorerIndex {
+type SearchableDocument = Pick<Prompt, "id" | "title" | "description" | "tags" | "content">;
+
+export function buildScorerIndex(promptsList: readonly SearchableDocument[]): ScorerIndex {
   return {
     entries: promptsList.map((p): ScorerPromptEntry => {
       const titleWords = p.title
