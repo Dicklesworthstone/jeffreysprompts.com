@@ -9,6 +9,7 @@
  * - Environment variable override for CI/CD
  */
 
+import { Database } from "bun:sqlite";
 import { homedir } from "os";
 import { join, dirname } from "path";
 import { readFile, unlink, mkdir, chmod, rename } from "fs/promises";
@@ -92,13 +93,36 @@ export function needsRefresh(creds: Credentials): boolean {
   return !Number.isFinite(expiry) || Date.now() >= expiry - 5 * 60_000;
 }
 
-// Credential mutations in this process share a queue per file. A refresh's
-// compare-and-write must be one operation relative to login and logout writes.
+// Both CLI implementations take these SQLite file locks. An empty transaction
+// holds a crash-released cross-process lock without storing any session data.
+async function withSessionLock<T>(path: string, purpose: "refresh" | "write", operation: () => Promise<T>): Promise<T> {
+  const dir = dirname(path);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const db = new Database(join(dir, `credentials.${purpose}.sqlite3`), { create: true });
+  try {
+    db.exec("PRAGMA busy_timeout = 0");
+    const deadline = performance.now() + (purpose === "refresh" ? 35_000 : 5_000);
+    for (;;) {
+      try {
+        db.exec("BEGIN IMMEDIATE");
+        break;
+      } catch (error) {
+        if ((error as { code?: string }).code !== "SQLITE_BUSY" || performance.now() >= deadline) throw error;
+        // Synchronous SQLite waiting would block the holder's event loop.
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+    }
+    return await operation();
+  } finally {
+    db.close();
+  }
+}
+
 const credentialMutations = new Map<string, Promise<unknown>>();
 
 function mutateCredentials<T>(path: string, operation: () => Promise<T>): Promise<T> {
   const previous = credentialMutations.get(path) ?? Promise.resolve();
-  const next = previous.catch(() => undefined).then(operation);
+  const next = previous.catch(() => undefined).then(() => withSessionLock(path, "write", operation));
   credentialMutations.set(path, next);
   const release = () => {
     if (credentialMutations.get(path) === next) credentialMutations.delete(path);
@@ -231,6 +255,7 @@ async function refreshAccessToken(refreshToken: string, env = process.env): Prom
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal,
+      redirect: "error",
       body: JSON.stringify({
         refresh_token: refreshToken,
         client_id: "jfp-cli",
@@ -321,7 +346,12 @@ async function refreshStoredCredentials(
     return waitForRefresh(pending.promise, signal);
   }
 
-  const promise = (async (): Promise<TokenRefresh> => {
+  const promise = withSessionLock(path, "refresh", async (): Promise<TokenRefresh> => {
+    const latest = await loadCredentials(refreshEnv);
+    if (!latest || latest.user_id !== creds.user_id) return null;
+    if (latest.access_token !== creds.access_token || latest.refresh_token !== refreshToken) {
+      return hasFutureExpiry(latest) ? latest.access_token : null;
+    }
     // One cancelled caller must not cancel another caller's rotating-token refresh.
     const refreshed = await refreshAccessToken(refreshToken, refreshEnv);
     if (refreshed === refreshUnavailable) return refreshUnavailable;
@@ -329,8 +359,7 @@ async function refreshStoredCredentials(
       return null;
     }
 
-    // Serialize the comparison and write with this process's login/logout.
-    // Also detect credentials replaced by another process before the comparison.
+    // Login/logout can complete during HTTP. Recheck under the shared write lock.
     return mutateCredentials(path, async () => {
       const current = await loadCredentials(refreshEnv);
       if (
@@ -343,7 +372,7 @@ async function refreshStoredCredentials(
       await writeCredentials(refreshed, path);
       return refreshed.access_token;
     });
-  })().finally(() => {
+  }).catch((): TokenRefresh => refreshUnavailable).finally(() => {
     if (pendingRefreshes.get(key)?.promise === promise) pendingRefreshes.delete(key);
   });
   pendingRefreshes.set(key, { accessToken: creds.access_token, refreshToken, promise });

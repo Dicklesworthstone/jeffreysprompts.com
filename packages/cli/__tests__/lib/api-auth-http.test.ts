@@ -219,6 +219,26 @@ describe("API authentication over HTTP", () => {
     });
   });
 
+  it("shares one rotation across independent CLI processes", async () => {
+    let rotations = 0;
+    const observed: Array<string | null> = [];
+    const { credentials, env } = await fixture(async request => {
+      if (new URL(request.url).pathname.endsWith("/token/refresh")) {
+        rotations++;
+        await Bun.sleep(200);
+        return json({ ...credentials, access_token: "cross-process-access", refresh_token: "cross-process-refresh" });
+      }
+      observed.push(request.headers.get("authorization"));
+      return json({ ok: true, data: { userId: credentials.user_id, email: credentials.email, tier: credentials.tier } });
+    });
+    await saveCredentials({ ...credentials, expires_at: "2000-01-01T00:00:00Z" }, env);
+    const results = await Promise.all([runAuth(env, "whoami", "--verify"), runAuth(env, "whoami", "--verify")]);
+    expect(results.map(result => result.status)).toEqual([0, 0]);
+    expect(rotations).toBe(1);
+    expect(observed).toEqual(["Bearer cross-process-access", "Bearer cross-process-access"]);
+    expect((await loadCredentials(env))?.refresh_token).toBe("cross-process-refresh");
+  });
+
   it("does not loop when the refreshed token is also rejected", async () => {
     let refreshes = 0;
     let attempts = 0;

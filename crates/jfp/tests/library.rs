@@ -1,7 +1,7 @@
 //! Exercise native account discovery at its actual CLI and HTTP boundaries.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::Command;
@@ -49,6 +49,17 @@ fn server(
     count: usize,
     handler: impl Fn(usize, &str) -> Reply + Send + 'static,
 ) -> (String, thread::JoinHandle<()>) {
+    http_server(count, move |n, method, path, auth, _| {
+        assert_eq!(method, "GET");
+        assert_eq!(auth, Some("Bearer secret-access"));
+        handler(n, path)
+    })
+}
+
+fn http_server(
+    count: usize,
+    handler: impl Fn(usize, &str, &str, Option<&str>, Value) -> Reply + Send + 'static,
+) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/api", listener.local_addr().unwrap());
     listener.set_nonblocking(true).unwrap();
@@ -69,19 +80,39 @@ fn server(
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
-            let lines = BufReader::new(&stream)
+            let mut reader = BufReader::new(&stream);
+            let lines = reader
+                .by_ref()
                 .lines()
                 .map_while(Result::ok)
                 .take_while(|line| !line.is_empty())
                 .collect::<Vec<_>>();
-            assert!(lines[0].starts_with("GET "));
-            assert!(
+            let header = |name: &str| {
                 lines
                     .iter()
-                    .any(|line| line.eq_ignore_ascii_case("authorization: Bearer secret-access"))
+                    .skip(1)
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                    .map(|(_, val)| val.trim())
+            };
+            let size = header("content-length")
+                .map(|s| s.parse().unwrap())
+                .unwrap_or(0usize);
+            assert!(size <= 65536);
+            let mut body = vec![0; size];
+            reader.read_exact(&mut body).unwrap();
+            let mut first = lines[0].split_whitespace();
+            let (status, value) = handler(
+                n,
+                first.next().unwrap(),
+                first.next().unwrap(),
+                header("authorization"),
+                if size == 0 {
+                    Value::Null
+                } else {
+                    serde_json::from_slice(&body).unwrap()
+                },
             );
-            let path = lines[0].split_whitespace().nth(1).unwrap();
-            let (status, value) = handler(n, path);
             let location = value
                 .get("location")
                 .and_then(Value::as_str)
@@ -335,4 +366,158 @@ fn signout_during_account_read_drops_results_and_expired_or_missing_sessions_do_
     let (ok, v) = list(dir.path(), &url, &["--saved"], None);
     assert!(!ok);
     assert_eq!(v["code"], "session_expired");
+}
+
+fn write_session(root: &Path, expires_at: &str) -> std::path::PathBuf {
+    let file = root.join(".config/jfp/credentials.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        &file,
+        json!({
+            "access_token": "old-access", "refresh_token": "old-refresh", "user_id":"one",
+            "tier":"premium", "email":"one@example.org", "expires_at":expires_at
+        })
+        .to_string(),
+    )
+    .unwrap();
+    file
+}
+
+fn rotated() -> Value {
+    json!({"access_token":"new-access","refresh_token":"new-refresh","user_id":"one",
+           "tier":"premium","email":"one@example.org","expires_at":"2099-01-01T00:00:00Z"})
+}
+
+#[test]
+fn expired_or_server_rejected_accounts_rotate_once_and_retry_the_read() {
+    for expired in [true, false] {
+        let dir = tempdir().unwrap();
+        let file = write_session(
+            dir.path(),
+            if expired {
+                "2000-01-01T00:00:00Z"
+            } else {
+                "2099-01-01T00:00:00Z"
+            },
+        );
+        let (url, worker) = http_server(
+            if expired { 2 } else { 3 },
+            move |n, method, path, bearer, body| {
+                if !expired && n == 0 {
+                    assert_eq!(bearer, Some("Bearer old-access"));
+                    return (401, json!({}));
+                }
+                if method == "POST" {
+                    assert_eq!(path, "/api/cli/token/refresh");
+                    assert_eq!(bearer, None);
+                    assert_eq!(
+                        body,
+                        json!({"refresh_token":"old-refresh","client_id":"jfp-cli"})
+                    );
+                    return (200, rotated());
+                }
+                assert!(path.starts_with("/api/cli/prompts?"));
+                assert_eq!(bearer, Some("Bearer new-access"));
+                (
+                    200,
+                    page("prompts", 1, 1, vec![account_prompt("new-item", &["mine"])]),
+                )
+            },
+        );
+        let (ok, data) = list(dir.path(), &url, &["--mine"], None);
+        worker.join().unwrap();
+        assert!(ok, "{data}");
+        assert_eq!(data["prompts"][0]["id"], "new-item");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(file).unwrap()).unwrap(),
+            rotated()
+        );
+    }
+}
+
+#[test]
+fn simultaneous_processes_share_one_rotation_and_preserve_an_omitted_refresh_token() {
+    let dir = tempdir().unwrap();
+    let file = write_session(dir.path(), "2000-01-01T00:00:00Z");
+    let (url, worker) = http_server(3, |n, method, _, bearer, _| {
+        if n == 0 {
+            assert_eq!(method, "POST");
+            thread::sleep(Duration::from_millis(150));
+            let mut response = rotated();
+            response.as_object_mut().unwrap().remove("refresh_token");
+            return (200, response);
+        }
+        assert_eq!(method, "GET");
+        assert_eq!(bearer, Some("Bearer new-access"));
+        (200, page("prompts", 1, 0, vec![]))
+    });
+    thread::scope(|s| {
+        let other = s.spawn(|| list(dir.path(), &url, &["--mine"], None));
+        assert!(list(dir.path(), &url, &["--mine"], None).0);
+        assert!(other.join().unwrap().0);
+    });
+    worker.join().unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert_eq!(saved["refresh_token"], "old-refresh");
+}
+
+#[test]
+fn temporary_proactive_refresh_failure_uses_only_still_valid_access() {
+    for expired in [false, true] {
+        let dir = tempdir().unwrap();
+        let expiry = chrono::Utc::now() + chrono::Duration::seconds(if expired { -30 } else { 90 });
+        let file = write_session(dir.path(), &expiry.to_rfc3339());
+        let before = fs::read(&file).unwrap();
+        let (url, worker) = http_server(if expired { 1 } else { 2 }, |n, method, _, bearer, _| {
+            if n == 0 {
+                assert_eq!(method, "POST");
+                return (503, json!({}));
+            }
+            assert_eq!(bearer, Some("Bearer old-access"));
+            (200, page("prompts", 1, 0, vec![]))
+        });
+        let (ok, data) = list(dir.path(), &url, &["--mine"], None);
+        worker.join().unwrap();
+        assert_eq!(ok, !expired, "{data}");
+        if expired {
+            assert_eq!(data["code"], "refresh_unavailable");
+        }
+        assert_eq!(fs::read(file).unwrap(), before);
+    }
+}
+
+#[test]
+fn revoked_invalid_and_superseded_refresh_responses_never_publish_a_session() {
+    for (mode, code) in [
+        ("revoked", "session_expired"),
+        ("foreign", "invalid_response"),
+        ("expired", "invalid_response"),
+        ("logout", "session_changed"),
+    ] {
+        let dir = tempdir().unwrap();
+        let file = write_session(dir.path(), "2000-01-01T00:00:00Z");
+        let before = fs::read(&file).unwrap();
+        let session = file.clone();
+        let (url, worker) = http_server(1, move |_, method, _, _, _| {
+            assert_eq!(method, "POST");
+            let mut response = rotated();
+            match mode {
+                "revoked" => return (400, json!({"error":"invalid_grant"})),
+                "foreign" => response["user_id"] = json!("another"),
+                "expired" => response["expires_at"] = json!("2000-01-01T00:00:00Z"),
+                "logout" => fs::rename(&session, session.with_extension("detached")).unwrap(),
+                _ => unreachable!(),
+            };
+            (200, response)
+        });
+        let (ok, data) = list(dir.path(), &url, &["--mine"], None);
+        worker.join().unwrap();
+        assert!(!ok);
+        assert_eq!(data["code"], code);
+        if mode == "logout" {
+            assert!(!file.exists());
+        } else {
+            assert_eq!(fs::read(file).unwrap(), before);
+        }
+    }
 }

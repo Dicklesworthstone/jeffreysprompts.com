@@ -36,17 +36,18 @@ pub(super) enum Source {
     Pack,
 }
 
-struct Reader {
+pub(super) struct Reader {
     base: String,
     client: Client,
     access: Access,
     deadline: Instant,
     bytes: u64,
+    retried: bool,
 }
 
 impl Reader {
-    fn new() -> Result<Self> {
-        let access = Access::current()?;
+    pub(super) fn new() -> Result<Self> {
+        let deadline = Instant::now() + Duration::from_secs(120);
         let raw = std::env::var("JFP_PREMIUM_API_URL")
             .ok()
             .filter(|v| !v.is_empty())
@@ -69,31 +70,75 @@ impl Reader {
             ))
             .build()
             .map_err(|_| NETWORK)?;
+        let base = url.as_str().trim_end_matches('/').to_owned();
+        let access = Access::start(&client, &base, deadline)?;
         Ok(Self {
-            base: url.as_str().trim_end_matches('/').to_owned(),
+            base,
             client,
             access,
-            deadline: Instant::now() + Duration::from_secs(120),
+            deadline,
+            retried: false,
             bytes: 0,
         })
     }
 
-    fn page(&mut self, kind: &str, number: usize) -> Result<Value> {
-        self.access.check()?;
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(NETWORK);
+    pub(super) fn check(&self) -> Result<()> {
+        self.access.check()
+    }
+
+    pub(super) fn detail(&mut self, id: &str, source: &str) -> Result<Option<Value>> {
+        if !safe_id(id) || !matches!(source, "user" | "premium") {
+            return Err(INVALID);
         }
-        let response = self
-            .client
-            .get(format!("{}/cli/{kind}", self.base))
-            .query(&[("page", number), ("limit", PAGE_SIZE)])
-            .bearer_auth(&self.access.token)
-            .timeout(remaining.min(Duration::from_secs(30)))
-            .send()
-            .map_err(|_| NETWORK)?;
+        self.get(&format!("prompts/{id}"), &[("source", source)], true)
+    }
+
+    fn page(&mut self, kind: &str, number: usize) -> Result<Value> {
+        self.get(
+            kind,
+            &[
+                ("page", &number.to_string()),
+                ("limit", &PAGE_SIZE.to_string()),
+            ],
+            false,
+        )?
+        .ok_or(INVALID)
+    }
+
+    fn get(
+        &mut self,
+        route: &str,
+        query: &[(&str, &str)],
+        allow_missing: bool,
+    ) -> Result<Option<Value>> {
+        let response = loop {
+            self.access.check()?;
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(NETWORK);
+            }
+            let response = self
+                .client
+                .get(format!("{}/cli/{route}", self.base))
+                .query(query)
+                .bearer_auth(&self.access.token)
+                .timeout(remaining.min(Duration::from_secs(30)))
+                .send()
+                .map_err(|_| NETWORK)?;
+            if response.status().as_u16() != 401 || self.retried {
+                break response;
+            }
+            self.retried = true;
+            self.access = self
+                .access
+                .refresh(&self.client, &self.base, self.deadline, true)?;
+        };
         match response.status().as_u16() {
             200 => (),
+            404 if allow_missing => {
+                self.check()?;
+                return Ok(None);
+            }
             401 => {
                 return Err(Failure(
                     "not_authenticated",
@@ -128,7 +173,7 @@ impl Reader {
             }
             data = data.get_mut("data").ok_or(INVALID)?.take();
         }
-        Ok(data)
+        Ok(Some(data))
     }
 
     fn read(&mut self, kind: &str, mut accept: impl FnMut(Value) -> Result<()>) -> Result<()> {
