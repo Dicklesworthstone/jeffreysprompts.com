@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::json;
 
-use crate::storage::Database;
+use super::prompt_detail::{resolve, PromptSource};
 use crate::types::{Prompt, PromptVariable, VariableType};
 
 pub const DEFAULT_MAX_CONTEXT: usize = 204_800;
@@ -28,12 +28,16 @@ pub struct RenderError {
 }
 
 impl RenderError {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub(super) fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
             missing: Vec::new(),
         }
+    }
+
+    pub(super) fn is_missing(&self) -> bool {
+        self.code == "not_found"
     }
 
     pub fn message(&self) -> &str {
@@ -86,6 +90,7 @@ struct RenderOutput {
 
 pub fn run(
     id: &str,
+    source: Option<PromptSource>,
     fill: bool,
     context: Option<String>,
     stdin: bool,
@@ -112,8 +117,8 @@ pub fn run(
                 "--stdin requires piped input.",
             ));
         }
-        let prompt = load_prompt(id)?;
-        let mut compiled = compile_prompt(&prompt, &variables, fill)?;
+        let resolved = resolve(id, source)?;
+        let mut compiled = compile_prompt(&resolved.prompt, &variables, fill)?;
         let context_data = if stdin {
             Some(("stdin".to_string(), read_stdin(max_context)?))
         } else if let Some(path) = context {
@@ -144,9 +149,10 @@ pub fn run(
                 bytes: text.len(),
             })
         });
+        resolved.check_session()?;
         Ok(RenderOutput {
-            id: prompt.id,
-            title: prompt.title,
+            id: resolved.prompt.id,
+            title: resolved.prompt.title,
             compiled,
             context,
         })
@@ -163,14 +169,6 @@ pub fn run(
         }
         Err(error) => error.report(use_json),
     }
-}
-
-pub fn load_prompt(id: &str) -> Result<Prompt, RenderError> {
-    let db = Database::open_catalog()
-        .map_err(|error| RenderError::new("database_error", error.to_string()))?;
-    db.get_prompt(id)
-        .map_err(|error| RenderError::new("database_error", error.to_string()))?
-        .ok_or_else(|| RenderError::new("not_found", format!("Prompt '{id}' not found.")))
 }
 
 /// Resolve values once; replacement text is data and must never be re-expanded.

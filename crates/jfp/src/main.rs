@@ -9,6 +9,8 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use commands::prompt_detail::PromptSource;
+
 mod commands;
 mod config;
 mod registry;
@@ -89,6 +91,10 @@ enum Commands {
         /// Prompt ID
         id: String,
 
+        /// Select local, user, or premium prompts. By default, try local first, then user for UUIDs.
+        #[arg(long, value_enum)]
+        prompt_source: Option<PromptSource>,
+
         /// Show raw content only
         #[arg(long)]
         raw: bool,
@@ -98,6 +104,10 @@ enum Commands {
     Copy {
         /// Prompt ID
         id: String,
+
+        /// Select local, user, or premium prompts. By default, try local first, then user for UUIDs.
+        #[arg(long, value_enum)]
+        prompt_source: Option<PromptSource>,
 
         /// Fill template variables interactively
         #[arg(long)]
@@ -112,6 +122,10 @@ enum Commands {
     Render {
         /// Prompt ID
         id: String,
+
+        /// Select local, user, or premium prompts. By default, try local first, then user for UUIDs.
+        #[arg(long, value_enum)]
+        prompt_source: Option<PromptSource>,
 
         /// Fill variables interactively
         #[arg(long)]
@@ -432,7 +446,7 @@ fn normalize_template_args(args: impl IntoIterator<Item = std::ffi::OsString>) -
         } else if command.is_none() && !text.starts_with('-') {
             command = Some(text == "render" || text == "copy");
         } else if command == Some(true) {
-            if matches!(text, "--context" | "--max-context" | "--var") {
+            if matches!(text, "--context" | "--max-context" | "--var" | "--prompt-source") {
                 option_value = true;
             } else if let Some((name, _)) = text.strip_prefix("--").and_then(|value| value.split_once('=')) {
                 if commands::render::valid_variable_name(name)
@@ -490,8 +504,8 @@ fn main() -> ExitCode {
         Commands::Search { query, limit, category, tag } => {
             commands::search::run(&query, limit, category.as_deref(), &tag, use_json)
         }
-        Commands::Show { id, raw } => {
-            commands::show::run(&id, raw, use_json)
+        Commands::Show { id, raw, prompt_source } => {
+            commands::show::run(&id, prompt_source, raw, use_json)
         }
         Commands::Categories => {
             commands::categories::run(use_json)
@@ -523,8 +537,8 @@ fn main() -> ExitCode {
         Commands::Login { timeout, .. } => commands::auth::login(timeout, use_json),
         Commands::Whoami => commands::auth::whoami(use_json),
         Commands::Logout => commands::auth::logout(use_json),
-        Commands::Copy { id, fill, variables } => {
-            commands::copy::run(&id, fill, variables, use_json)
+        Commands::Copy { id, fill, variables, prompt_source } => {
+            commands::copy::run(&id, prompt_source, fill, variables, use_json)
         }
         Commands::Export { ids, all, workflow, inputs, fill, bundle, format, output_dir, stdout } => {
             // A redirected --stdout is a document stream unless JSON was explicitly requested.
@@ -556,8 +570,8 @@ fn main() -> ExitCode {
         Commands::Serve { show_config } => {
             commands::serve::run(show_config)
         }
-        Commands::Render { id, fill, context, stdin, max_context, variables } => {
-            commands::render::run(&id, fill, context, stdin, max_context, variables, use_json)
+        Commands::Render { id, fill, context, stdin, max_context, variables, prompt_source } => {
+            commands::render::run(&id, prompt_source, fill, context, stdin, max_context, variables, use_json)
         }
         Commands::Suggest { task, limit, semantic, category, tag } => {
             commands::suggest::run(&task, limit, semantic, category.as_deref(), &tag, use_json)

@@ -521,3 +521,207 @@ fn revoked_invalid_and_superseded_refresh_responses_never_publish_a_session() {
         }
     }
 }
+
+const DETAIL_ID: &str = "abcdef00-1234-5678-9012-abcdef123456";
+
+fn detail_row(source: &str) -> Value {
+    json!({"ok":true, "data":{
+        "source":source, "id":DETAIL_ID, "title":"Account review",
+        "description":"Review a project", "content":"Private review of {{PROJECT}}.",
+        "createdAt":"2026-03-01T10:00:00Z", "updatedAt":"2026-04-01T10:00:00Z",
+        "userId":null, "visibility":null, "categoryId":null, "isSaved":true
+    }})
+}
+
+fn detail_command(root: &Path, url: &str, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_jfp"));
+    command
+        .env("JFP_HOME", root)
+        .current_dir(root)
+        .env("JFP_PREMIUM_API_URL", url)
+        .env("JFP_TOKEN", "secret-access")
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .args(args);
+    command
+}
+
+#[test]
+fn account_prompts_open_and_render_without_copying_private_content_into_the_catalog() {
+    let dir = tempdir().unwrap();
+    let (url, worker) = server(3, |n, path| {
+        let source = if n == 1 { "premium" } else { "user" };
+        assert_eq!(
+            path,
+            format!("/api/cli/prompts/{DETAIL_ID}?source={source}")
+        );
+        (200, detail_row(source))
+    });
+    let detail = detail_command(
+        dir.path(),
+        &url,
+        &["show", &DETAIL_ID.to_uppercase(), "--json"],
+    )
+    .output()
+    .unwrap();
+    assert!(
+        detail.status.success(),
+        "{}",
+        String::from_utf8_lossy(&detail.stdout)
+    );
+    let detail: Value = serde_json::from_slice(&detail.stdout).unwrap();
+    assert_eq!(detail["id"], DETAIL_ID);
+    assert_eq!(detail["source"], "user");
+    assert_eq!(detail["variables"][0]["name"], "PROJECT");
+    assert_eq!(detail["updatedAt"], "2026-04-01T10:00:00Z");
+
+    let raw = detail_command(
+        dir.path(),
+        &url,
+        &["show", DETAIL_ID, "--prompt-source", "premium", "--raw"],
+    )
+    .output()
+    .unwrap();
+    assert!(raw.status.success());
+    assert_eq!(raw.stdout, b"Private review of {{PROJECT}}.");
+    let rendered = detail_command(
+        dir.path(),
+        &url,
+        &[
+            "render",
+            DETAIL_ID,
+            "--prompt-source=user",
+            "--PROJECT=billing",
+            "--json",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(rendered.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&rendered.stdout).unwrap()["rendered"],
+        "Private review of billing."
+    );
+    worker.join().unwrap();
+
+    let local = detail_command(
+        dir.path(),
+        &url,
+        &["show", DETAIL_ID, "--prompt-source", "local"],
+    )
+    .output()
+    .unwrap();
+    assert!(!local.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&local.stdout).unwrap(),
+        json!({"error":"not_found"})
+    );
+    let no_auth = detail_command(dir.path(), &url, &["show", DETAIL_ID])
+        .env_remove("JFP_TOKEN")
+        .output()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&no_auth.stdout).unwrap(),
+        json!({"error":"not_found"})
+    );
+    let public = detail_command(dir.path(), &url, &["show", "idea-wizard", "--raw"])
+        .output()
+        .unwrap();
+    assert!(public.status.success());
+    let file = dir.path().join("public.jsonl");
+    let backup = detail_command(dir.path(), &url, &["export-jsonl", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(backup.status.success());
+    let backup = fs::read_to_string(file).unwrap();
+    assert!(backup.contains("idea-wizard"));
+    assert!(!backup.contains(DETAIL_ID) && !backup.contains("Private review"));
+}
+
+#[test]
+fn account_detail_rejects_wrong_ids_sources_and_incomplete_documents() {
+    let dir = tempdir().unwrap();
+    let (url, worker) = server(5, |n, path| {
+        assert_eq!(path, format!("/api/cli/prompts/{DETAIL_ID}?source=premium"));
+        let mut payload = detail_row("premium");
+        match n {
+            0 => payload["data"]["id"] = json!("other"),
+            1 => payload["data"]["source"] = json!("user"),
+            2 => payload["data"]["content"] = json!("  "),
+            3 => return (404, json!({"ok":false})),
+            _ => return (403, json!({"ok":false})),
+        }
+        (200, payload)
+    });
+    for code in [
+        "invalid_response",
+        "invalid_response",
+        "prompt_content_missing",
+        "not_found",
+        "premium_required",
+    ] {
+        let out = detail_command(
+            dir.path(),
+            &url,
+            &["show", DETAIL_ID, "--prompt-source=premium", "--raw"],
+        )
+        .output()
+        .unwrap();
+        assert!(!out.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["error"],
+            code
+        );
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("Private review"));
+    }
+    worker.join().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn copy_compiles_the_requested_account_document_and_writes_the_clipboard() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let clipboard = dir.path().join("clipboard");
+    let clip = bin.join("xclip");
+    fs::write(&clip, "#!/bin/sh\ncat > \"$JFP_TEST_CLIPBOARD\"\n").unwrap();
+    fs::set_permissions(&clip, fs::Permissions::from_mode(0o755)).unwrap();
+    let (url, worker) = server(1, |_, path| {
+        assert_eq!(path, format!("/api/cli/prompts/{DETAIL_ID}?source=premium"));
+        (200, detail_row("premium"))
+    });
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let out = detail_command(
+        dir.path(),
+        &url,
+        &[
+            "copy",
+            DETAIL_ID,
+            "--prompt-source=premium",
+            "--PROJECT={{literal}}",
+            "--json",
+        ],
+    )
+    .env("PATH", path)
+    .env("JFP_TEST_CLIPBOARD", &clipboard)
+    .output()
+    .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["copied"],
+        true
+    );
+    assert_eq!(
+        fs::read_to_string(clipboard).unwrap(),
+        "Private review of {{literal}}."
+    );
+    worker.join().unwrap();
+}

@@ -8,9 +8,9 @@ use std::process::ExitCode;
 
 use serde_json::json;
 
-use crate::storage::Database;
+use super::prompt_detail::{resolve, PromptSource};
 
-pub fn run(id: &str, raw: bool, use_json: bool) -> ExitCode {
+pub fn run(id: &str, source: Option<PromptSource>, raw: bool, use_json: bool) -> ExitCode {
     // Validate ID
     if id.trim().is_empty() {
         if use_json {
@@ -21,47 +21,29 @@ pub fn run(id: &str, raw: bool, use_json: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // Open database
-    let db = match Database::open_catalog() {
-        Ok(db) => db,
-        Err(e) => {
-            if use_json {
-                println!("{}", json!({"error": "database_error", "message": e.to_string()}));
-            } else {
-                eprintln!("Error opening database: {}", e);
-            }
+    let resolved = match resolve(id, source) {
+        Ok(result) => result,
+        Err(error) if error.is_missing() && use_json => {
+            println!(r#"{{"error":"not_found"}}"#);
             return ExitCode::FAILURE;
         }
+        Err(error) => return error.report(use_json),
     };
-
-    // Get prompt
-    let prompt = match db.get_prompt(id) {
-        Ok(Some(p)) => p,
-        Ok(None) => {
-            // Not found - per spec: exactly { "error": "not_found" }
-            if use_json {
-                println!(r#"{{"error": "not_found"}}"#);
-            } else {
-                eprintln!("Prompt not found: {}", id);
-            }
-            return ExitCode::FAILURE;
-        }
-        Err(e) => {
-            if use_json {
-                println!("{}", json!({"error": "database_error", "message": e.to_string()}));
-            } else {
-                eprintln!("Error loading prompt: {}", e);
-            }
-            return ExitCode::FAILURE;
-        }
-    };
+    let prompt = resolved.prompt;
 
     // Output
     if raw {
         // Raw mode: just print content
         print!("{}", prompt.content);
     } else if use_json {
-        match serde_json::to_string_pretty(&prompt) {
+        let output = if let Some(source) = resolved.cloud_source {
+            let mut data = json!(prompt);
+            data["source"] = json!(source.name());
+            serde_json::to_string_pretty(&data)
+        } else {
+            serde_json::to_string_pretty(&prompt)
+        };
+        match output {
             Ok(json) => println!("{}", json),
             Err(e) => {
                 println!("{}", json!({"error": "serialization_error", "message": e.to_string()}));
@@ -114,6 +96,9 @@ pub fn run(id: &str, raw: bool, use_json: bool) -> ExitCode {
         }
         if let Some(updated) = &prompt.metadata.updated_at {
             println!("Updated: {updated}");
+        }
+        if let Some(source) = resolved.cloud_source {
+            println!("Source: {}", source.name());
         }
         if prompt.is_local {
             println!("Source: local");

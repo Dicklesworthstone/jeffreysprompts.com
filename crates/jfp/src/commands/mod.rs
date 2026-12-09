@@ -14,6 +14,7 @@ pub mod impact;
 pub mod interactive;
 pub mod list;
 mod library;
+pub mod prompt_detail;
 pub mod open;
 pub mod random;
 pub mod recovery;

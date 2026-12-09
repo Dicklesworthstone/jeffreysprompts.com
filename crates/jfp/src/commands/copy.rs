@@ -11,7 +11,8 @@ use std::process::{Command, ExitCode, Stdio};
 
 use serde::Serialize;
 
-use super::render::{compile_prompt, load_prompt};
+use super::prompt_detail::{resolve, PromptSource};
+use super::render::compile_prompt;
 
 #[derive(Serialize)]
 struct CopyOutput {
@@ -24,18 +25,23 @@ struct CopyOutput {
     content_length: Option<usize>,
 }
 
-pub fn run(id: &str, fill: bool, supplied: Vec<String>, use_json: bool) -> ExitCode {
-    let prompt = match load_prompt(id) {
+pub fn run(id: &str, source: Option<PromptSource>, fill: bool, supplied: Vec<String>, use_json: bool) -> ExitCode {
+    let resolved = match resolve(id, source) {
         Ok(prompt) => prompt,
         Err(error) => return error.report(use_json),
     };
 
     // Process content (with variable filling if requested)
-    let compiled = match compile_prompt(&prompt, &supplied, fill) {
+    let prompt = &resolved.prompt;
+    let compiled = match compile_prompt(prompt, &supplied, fill) {
         Ok(compiled) => compiled,
         Err(error) => return error.report(use_json),
     };
     let content = compiled.rendered;
+
+    if let Err(error) = resolved.check_session() {
+        return error.report(use_json);
+    }
 
     // Copy to clipboard
     let copied = match copy_to_clipboard(&content) {
