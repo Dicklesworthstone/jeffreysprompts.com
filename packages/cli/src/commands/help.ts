@@ -80,7 +80,8 @@ function getHelpData() {
         { name: "login", description: "Sign in to JeffreysPrompts Premium", options: ["--json"] },
         { name: "logout", description: "Sign out from JeffreysPrompts Premium", options: ["--revoke", "--json"] },
         { name: "whoami", description: "Show current logged-in user", options: ["--verify", "--json"] },
-        { name: "save <prompt-id>", description: "Save prompt to premium account", options: ["--json"] },
+        { name: "save <prompt-id>", description: "Save or update a bookmark", options: ["--labels", "--clear-labels", "--rating", "--json"] },
+        { name: "unsave <prompt-id>", description: "Remove a bookmark", options: ["--json"] },
         { name: "sync", description: "Sync premium library for offline access", options: ["--force", "--status", "--json"] },
         { name: "notes <prompt-id>", description: "Manage personal notes on prompts", options: ["--add", "--delete", "--json"] },
         { name: "collections", description: "Manage prompt collections", options: ["--add", "--export", "--format", "--stdout", "--json"] },
@@ -209,7 +210,8 @@ JeffreysPrompts CLI v${version}
   sections.push(formatCommand("login", "Sign in to JeffreysPrompts Premium"));
   sections.push(formatCommand("logout", "Sign out from JeffreysPrompts Premium"));
   sections.push(formatCommand("whoami", "Show current logged-in user"));
-  sections.push(formatCommand("save <id>", "Save prompt to premium account"));
+  sections.push(formatCommand("save <id>", "Save or update a bookmark [--labels <list>|--clear-labels] [--rating <0–5|none>]"));
+  sections.push(formatCommand("unsave <id>", "Remove a bookmark"));
   sections.push(formatCommand("sync", "Sync premium library for offline access"));
   sections.push(formatCommand("notes <id>", "Manage personal notes on prompts"));
   sections.push(formatCommand("collections", "Manage prompt collections"));

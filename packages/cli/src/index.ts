@@ -42,7 +42,7 @@ import { graphExportCommand } from "./commands/graph";
 import { loginCommand } from "./commands/login";
 import { logoutCommand, whoamiCommand } from "./commands/auth";
 import { notesCommand } from "./commands/notes";
-import { saveCommand } from "./commands/save";
+import { saveCommand, unsaveCommand } from "./commands/save";
 import { syncCommand, vaultSyncCompatCommand } from "./commands/sync";
 import { premiumPacksCommand } from "./commands/premium-packs";
 import { recommendCommand } from "./commands/recommend";
@@ -285,9 +285,17 @@ cli
   .action(whoamiCommand);
 
 cli
-  .command("save <prompt-id>", "Save prompt to your premium account")
+  .command("save <prompt-id>", "Save a prompt or update its bookmark")
+  .option("--labels <list>", "Replace bookmark labels with a comma-separated list")
+  .option("--clear-labels", "Clear all bookmark labels")
+  .option("--rating <value>", "Set a personal rating from 0 to 5 in half-star steps, or none to clear")
   .option("--json", "Output JSON")
   .action(saveCommand);
+
+cli
+  .command("unsave <prompt-id>", "Remove a bookmark from your premium account")
+  .option("--json", "Output JSON")
+  .action(unsaveCommand);
 
 cli
   .command("sync", "Sync your premium library for offline access")

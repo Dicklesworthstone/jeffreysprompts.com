@@ -10,6 +10,7 @@ import {
   readSyncMeta,
   getLibraryAccount,
   formatSyncAge,
+  type BookmarkDetails,
   type LibrarySource,
 } from "../lib/offline";
 
@@ -30,7 +31,9 @@ function writeJsonError(code: string, message: string): Promise<void> {
   return writeJson({ error: true, code, message });
 }
 
-function applyFilters(results: Prompt[], options: ListOptions): Prompt[] {
+type ListedPrompt = Prompt & { bookmark?: BookmarkDetails };
+
+function applyFilters(results: ListedPrompt[], options: ListOptions): ListedPrompt[] {
   let filtered = results;
   if (options.category) filtered = filtered.filter((prompt) => prompt.category === options.category);
   if (options.tag) {
@@ -43,7 +46,7 @@ function applyFilters(results: Prompt[], options: ListOptions): Prompt[] {
 }
 
 interface FetchResult {
-  prompts: Prompt[];
+  prompts: ListedPrompt[];
   offline?: boolean;
   offlineAge?: string;
   warning?: string;
@@ -59,7 +62,7 @@ async function fetchPromptList(
   try {
     const { prompts, offline } = await loadDiscoveryLibrary(scopes, registry, options.offline === true);
     return {
-      prompts: prompts.map((prompt) => ({ ...toOfflineLibraryPrompt(prompt), sources: prompt.sources })),
+      prompts: prompts.map((prompt) => ({ ...toOfflineLibraryPrompt(prompt), sources: prompt.sources, bookmark: prompt.bookmark })),
       offline,
       offlineAge: offline ? formatSyncAge(readSyncMeta(process.env, await getLibraryAccount())?.lastSync) : undefined,
     };
@@ -85,7 +88,7 @@ async function fetchPromptList(
 export async function listCommand(options: ListOptions) {
   const loggedIn = !options.offline && await isLoggedIn();
   const registry = await loadRegistry(process.env, { offline: options.offline, includeAccountCache: !loggedIn && !options.offline });
-  let results = registry.prompts;
+  let results: ListedPrompt[] = registry.prompts;
   const wantsMine = options.mine === true;
   const wantsSaved = options.saved === true;
   if ((wantsMine || wantsSaved) && !loggedIn && !options.offline) {
@@ -122,11 +125,12 @@ export async function listCommand(options: ListOptions) {
   if (fetched?.offline) console.log(chalk.cyan(`📡 Offline mode (synced ${fetched.offlineAge})`));
   if (fetched?.warning) console.log(chalk.yellow(`Warning: ${fetched.warning}`));
   const table = new Table({
-    head: ["ID", "Title", "Category", "Tags"],
+    head: ["ID", "Title", "Category", "Tags", ...(wantsSaved ? ["Bookmark labels", "My rating"] : [])],
     style: { head: ["cyan"] },
   });
   for (const prompt of results) {
-    table.push([prompt.id, prompt.title, chalk.green(prompt.category), prompt.tags.slice(0, 3).join(", ")]);
+    table.push([prompt.id, prompt.title, chalk.green(prompt.category), prompt.tags.slice(0, 3).join(", "),
+      ...(wantsSaved ? [prompt.bookmark?.tags?.join(", ") ?? "", prompt.bookmark?.personalRating?.toString() ?? ""] : [])]);
   }
   console.log(table.toString());
   console.log(chalk.dim(`\nFound ${results.length} prompts`));

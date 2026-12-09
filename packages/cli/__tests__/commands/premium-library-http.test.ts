@@ -22,7 +22,7 @@ const savedDetail = (id: string) => {
   };
 };
 const bookmark = (promptId: string, prompt: unknown) => ({
-  id: `bookmark-${promptId}`, promptId, prompt, tags: [], savedAt: date,
+  id: `bookmark-${promptId}`, promptId, prompt, tags: [] as string[], personalRating: null as number | null, savedAt: date,
 });
 
 function fixture() {
@@ -55,6 +55,7 @@ function fixture() {
     savedPage: undefined as undefined | ((page: number) => Response),
     saveStatus: 201,
     saveResponse: undefined as undefined | Record<string, unknown>,
+    deleteResponse: undefined as undefined | (() => Response),
     pendingSave: undefined as undefined | Promise<Response>,
     onSave: undefined as undefined | (() => void),
   };
@@ -79,6 +80,17 @@ function fixture() {
         return Response.json({ ok: true, data: state.saveResponse ?? {
           id: `bookmark-${promptId}`, promptId, savedAt: date, tags: [],
         } }, { status: state.saveStatus });
+      }
+      if (url.pathname === "/api/cli/saved" && request.method === "DELETE") {
+        const body = await request.json() as { promptId: string };
+        entry.body = body;
+        if (state.deleteResponse) return state.deleteResponse();
+        const i = state.saved.findIndex(row => row.promptId === body.promptId);
+        if (i === -1) return Response.json({ ok: false, error: {
+          code: "NOT_FOUND", message: "Saved prompt not found",
+        } }, { status: 404 });
+        state.saved.splice(i, 1);
+        return Response.json({ ok: true, data: { deleted: true, promptId: body.promptId } });
       }
       const key = url.pathname === "/api/cli/prompts" ? "prompts"
         : url.pathname === "/api/cli/saved" ? "saved" : null;
@@ -373,6 +385,75 @@ describe("premium library commands through the executable and canonical HTTP API
       test.server.stop(true);
     }
   }, 15000);
+
+  it("removes private and public bookmarks by ID, keeps owned prompts, and safely repeats the removal", async () => {
+    const test = fixture();
+    try {
+      expect((await test.run("sync")).exit).toBe(0);
+      test.state.requests.length = 0;
+      for (const id of ["mine-saved", "saved-private", "public-saved"]) {
+        expect((await test.run("unsave", id)).payload).toMatchObject({
+          saved: false, prompt_id: id, already_absent: false, offline_reconciled: true,
+        });
+      }
+      expect((await test.run("unsave", "saved-private")).payload).toMatchObject({ saved: false, already_absent: true });
+      expect(test.state.requests.map(r => [r.method, r.path])).toEqual(Array(4).fill(["DELETE", "/api/cli/saved"]));
+      expect(test.state.requests[0].body).toEqual({ promptId: "mine-saved" });
+      const cached = JSON.parse(readFileSync(test.library, "utf8"));
+      expect(ids(cached.prompts)).toEqual(["mine-only", "mine-saved", "pack-only"]);
+      expect(cached.prompts.find((p: { id: string }) => p.id === "mine-saved").sources).toEqual(["mine"]);
+      expect((await test.run("list", "--saved", "--offline")).payload.prompts).toEqual([]);
+      expect(ids((await test.run("list", "--mine", "--offline")).payload.prompts)).toEqual(["mine-only", "mine-saved"]);
+    } finally { test.server.stop(true); }
+  }, 60000);
+
+  it("validates bookmark receipts before editing the offline cache", async () => {
+    const test = fixture();
+    try {
+      expect((await test.run("sync")).exit).toBe(0);
+      const previous = readFileSync(test.library, "utf8");
+      for (const response of [
+        () => Response.json({ ok: true, data: { deleted: true, promptId: "another-id" } }),
+        () => Response.json({ ok: false, error: { code: "NOT_FOUND", message: "Unknown route" } }, { status: 404 }),
+        () => Response.json({ error: "Unavailable" }, { status: 503 }),
+      ]) {
+        test.state.deleteResponse = response;
+        expect((await test.run("unsave", "mine-saved")).exit).toBe(1);
+        expect(readFileSync(test.library, "utf8")).toBe(previous);
+      }
+      test.state.saveResponse = { id: "bm", promptId: "mine-saved", savedAt: date, tags: [], personalRating: null };
+      expect((await test.run("save", "mine-saved", "--labels", "work", "--rating", "4.5")).exit).toBe(1);
+      expect(readFileSync(test.library, "utf8")).toBe(previous);
+    } finally { test.server.stop(true); }
+  }, 60000);
+
+  it("syncs mixed-case cloud UUIDs once and edits personal labels and half-star ratings independently of prompt tags", async () => {
+    const test = fixture();
+    const id = "aabbccdd-0000-1111-2222-334455667788";
+    try {
+      test.state.prompts = [accountPrompt(id, ["mine", "saved"])];
+      test.state.saved = [{ ...bookmark(id.toUpperCase(), savedDetail(id)), tags: ["work"], personalRating: 0 }];
+      expect((await test.run("sync")).payload.totalPrompts).toBe(1);
+      const listed = (await test.run("list", "--saved", "--offline")).payload.prompts;
+      expect(listed).toHaveLength(1);
+      expect(listed[0]).toMatchObject({ id, tags: ["nebula"], bookmark: { tags: ["work"], personalRating: 0 } });
+      const expected = { tags: ["daily", "private"], personalRating: 4.5 };
+      test.state.saveResponse = { id: "bm", promptId: id.toUpperCase(), savedAt: date, ...expected };
+      const updated = await test.run("save", id.toUpperCase(), "--labels", "daily,private", "--rating", "4.5");
+      expect(updated.payload).toMatchObject({ saved: true, prompt_id: id, bookmark: expected });
+      expect(test.state.requests.at(-1)?.body).toEqual({ promptId: id, ...expected });
+      expect((await test.run("list", "--saved", "--offline")).payload.prompts[0]).toMatchObject({
+        tags: ["nebula"], sources: ["mine", "saved"], bookmark: expected,
+      });
+      const cleared = { tags: [], personalRating: null };
+      test.state.saveResponse = { ...test.state.saveResponse, ...cleared };
+      expect((await test.run("save", id, "--clear-labels", "--rating", "none")).payload.bookmark).toEqual(cleared);
+      expect(test.state.requests.at(-1)?.body).toEqual({ promptId: id, ...cleared });
+      const count = test.state.requests.length;
+      expect((await test.run("save", id, "--rating", "3.25")).payload.code).toBe("invalid_bookmark");
+      expect(test.state.requests.length).toBe(count);
+    } finally { test.server.stop(true); }
+  }, 60000);
 
   it("holds one lock across a paused remote save and atomic membership publication", async () => {
     const test = fixture();

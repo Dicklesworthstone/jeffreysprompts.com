@@ -1,285 +1,207 @@
-/**
- * Save Command
- *
- * Saves a prompt to the user's premium account.
- * Requires authentication and premium subscription.
- */
-
 import chalk from "chalk";
-import {
-  ApiClient,
-  type ApiResponse,
-  isAuthError,
-  isPermissionError,
-  isNotFoundError,
-} from "../lib/api-client";
+import { z } from "zod";
+import { ApiClient, type ApiResponse } from "../lib/api-client";
 import { isLoggedIn, getCurrentUser } from "../lib/credentials";
 import { shouldOutputJson, atomicWriteFileSync } from "../lib/utils";
 import { resolvePromptById } from "../lib/prompt-resolution";
 import {
-  readOfflineLibrarySnapshot,
-  writeOfflineLibrarySnapshot,
-  getLibraryAccount,
-  getMetaPath,
-  readSyncMeta,
-  acquireSyncLock,
-  releaseSyncLock,
-  type SyncedPrompt,
-  type SyncMeta,
+  BookmarkDetails, canonicalLibraryId, readOfflineLibrarySnapshot, writeOfflineLibrarySnapshot,
+  getLibraryAccount, getMetaPath, readSyncMeta, acquireSyncLock, releaseSyncLock,
+  type SyncedPrompt, type OfflineLibrarySnapshot,
 } from "../lib/offline";
 
 export interface SaveOptions {
   json?: boolean;
+  labels?: string;
+  clearLabels?: boolean;
+  rating?: string | number;
 }
 
-interface SaveResponse {
-  id: string;
-  promptId: string;
-  savedAt: string;
+const SaveReceipt = BookmarkDetails.extend({
+  id: z.string().min(1), promptId: z.string(), savedAt: z.string().refine((s) => Number.isFinite(Date.parse(s))),
+});
+const DeleteReceipt = z.object({ deleted: z.literal(true), promptId: z.string() });
+const MissingBookmark = z.object({
+  ok: z.literal(false),
+  error: z.object({ code: z.literal("NOT_FOUND"), message: z.literal("Saved prompt not found") }),
+});
+const AlreadySaved = z.object({ code: z.literal("already_saved") });
+
+function fail(options: SaveOptions, code: string, message: string, extra: Record<string, unknown> = {}): never {
+  if (shouldOutputJson(options)) console.log(JSON.stringify({ error: true, code, message, ...extra }));
+  else console.error(chalk.yellow(message));
+  process.exit(1);
 }
 
-interface SaveErrorResponse {
-  error: string;
-  code?: string;
-}
-
-function writeJson(payload: Record<string, unknown>): void {
-  console.log(JSON.stringify(payload));
-}
-
-function writeJsonError(code: string, message: string, extra: Record<string, unknown> = {}): void {
-  writeJson({ error: true, code, message, ...extra });
-}
-
-function updateOfflineLibrary(prompt: SyncedPrompt, account: string): void {
-  const previous = readOfflineLibrarySnapshot(process.env, account);
-  const snapshot = previous?.account === account ? previous : {
-    schemaVersion: 2 as const,
-    prompts: (previous?.prompts ?? []).map((cached) => {
-      const unscoped = { ...cached };
-      delete unscoped.sources;
-      return unscoped;
-    }),
-    completeScopes: [],
-    lastSync: null,
-    account,
-  };
-  const existingPrompts = snapshot.prompts;
-  const index = existingPrompts.findIndex((p) => p.id === prompt.id);
-  const newPrompts = [...existingPrompts];
-  const savedPrompt: SyncedPrompt = {
-    ...prompt,
-    sources: [...new Set([...(existingPrompts[index]?.sources ?? []), "saved" as const])],
-  };
-  if (index >= 0) {
-    newPrompts[index] = savedPrompt;
-  } else {
-    newPrompts.push(savedPrompt);
+function parseBookmarkOptions(options: SaveOptions): BookmarkDetails {
+  if (options.clearLabels && options.labels !== undefined) {
+    fail(options, "invalid_bookmark", "Choose either --labels or --clear-labels.");
   }
-  // Saving one bookmark cannot certify a complete library, and a previous
-  // account's memberships cannot become memberships of the current account.
-  const meta = readSyncMeta(process.env, account);
-  writeOfflineLibrarySnapshot({ ...snapshot, prompts: newPrompts });
-
-  const newMeta: SyncMeta = meta
-    ? { ...meta, promptCount: newPrompts.length }
-    : {
-        version: "2.0.0",
-        lastSync: new Date().toISOString(),
-        promptCount: newPrompts.length,
-      };
-  atomicWriteFileSync(getMetaPath(), JSON.stringify(newMeta, null, 2));
+  const tags = options.clearLabels ? [] : options.labels === undefined ? undefined
+    : String(options.labels).split(",").map(s => s.trim()).filter(Boolean);
+  const rating = options.rating;
+  const personalRating = rating === undefined ? undefined : rating === "none" ? null
+    : String(rating).trim() ? Number(rating) : NaN;
+  const details = BookmarkDetails.safeParse({
+    ...(tags === undefined ? {} : { tags }),
+    ...(personalRating === undefined ? {} : { personalRating }),
+  });
+  if (!details.success) fail(options, "invalid_bookmark", "Use up to 10 comma-separated labels and a rating from 0 to 5 in half-star steps, or 'none'.");
+  return details.data;
 }
 
-/**
- * Save a prompt to user's premium account
- */
-export async function saveCommand(
-  promptId: string,
-  options: SaveOptions = {}
-): Promise<void> {
-  const account = await getLibraryAccount();
-  const resolved = await resolvePromptById(promptId);
-  const prompt = resolved.prompt;
-
-  if (!prompt) {
-    if (shouldOutputJson(options)) {
-      writeJsonError(resolved.error ?? "not_found", resolved.message ?? `Prompt not found: ${promptId}`);
-    } else {
-      console.error(chalk.red(resolved.message ?? `Prompt not found: ${promptId}`));
-    }
-    process.exit(1);
+async function mutationClient(account: string | null, options: SaveOptions) {
+  if (!await isLoggedIn()) {
+    fail(options, "not_authenticated", "Please log in to manage saved prompts.", { hint: "Run 'jfp login' to sign in" });
   }
-
-  // Step 2: Check if user is authenticated
-  const loggedIn = await isLoggedIn();
-  if (!loggedIn) {
-    if (shouldOutputJson(options)) {
-      writeJsonError("not_authenticated", "Please log in to save prompts", {
-        hint: "Run 'jfp login' to sign in",
-      });
-    } else {
-      console.error(chalk.yellow("Please log in to save prompts"));
-      console.log(chalk.dim("Run 'jfp login' to sign in"));
-    }
-    process.exit(1);
-  }
-
-  // Step 3: Check if user has premium tier
   const user = await getCurrentUser();
   if (user && user.tier !== "premium") {
-    if (shouldOutputJson(options)) {
-      writeJsonError("requires_premium", "Saving prompts requires a premium subscription", {
-        tier: user.tier,
-      });
-    } else {
-      console.error(chalk.yellow("Saving prompts requires a premium subscription"));
-      console.log(chalk.dim("Visit https://pro.jeffreysprompts.com/pricing to upgrade"));
-    }
-    process.exit(1);
+    fail(options, "requires_premium", "Saving prompts requires a premium subscription.", { tier: user.tier });
   }
-
   if (!account || account !== await getLibraryAccount()) {
-    const message = "The signed-in account changed while resolving the prompt. Retry the save.";
-    if (shouldOutputJson(options)) writeJsonError("account_changed", message);
-    else console.error(chalk.yellow(message));
-    process.exit(1);
+    fail(options, "account_changed", "The signed-in account changed. Retry for the current account.");
   }
+  return { account, client: new ApiClient({ expectedAccount: account }) };
+}
 
-  // Serialize the remote mutation as well as the cache write with full syncs.
-  // Locking only the write would let a sync publish an older remote snapshot
-  // after this command had successfully saved and cached the prompt.
+function requireLibraryLock(options: SaveOptions) {
   if (!acquireSyncLock()) {
-    const message = "Another library save or sync is in progress. Please wait and try again.";
-    if (shouldOutputJson(options)) {
-      writeJsonError("sync_in_progress", message);
-    } else {
-      console.error(chalk.yellow(message));
-    }
-    process.exit(1);
+    fail(options, "sync_in_progress", "Another bookmark change or sync is in progress. Please wait and try again.");
   }
+}
 
-  let response: ApiResponse<SaveResponse | SaveErrorResponse>;
-  let offlineCached = false;
-  let cacheWarning: string | undefined;
+function failResponse(options: SaveOptions, response: ApiResponse<unknown>, id: string, action: "save" | "unsave"): never {
+  if (response.status === 401) fail(options, "session_expired", "Your session has expired. Please log in again.", { hint: "Run 'jfp login' to sign in" });
+  if (response.status === 403) fail(options, "requires_premium", response.error ?? "Managing bookmarks requires a premium subscription.");
+  if (response.status === 404) fail(options, "not_found", response.error ?? `Prompt not found: ${id}`);
+  fail(options, `${action}_failed`, response.error ?? `Failed to ${action} prompt.`);
+}
+
+function updateOfflineLibrary(id: string, account: string, saved?: SyncedPrompt): void {
+  const previous = readOfflineLibrarySnapshot(process.env, account);
+  // An unsave must never adopt or edit a legacy cache with no known owner.
+  if (!saved && previous?.account !== account) return;
+  const snapshot: OfflineLibrarySnapshot = previous?.account === account ? previous : {
+    schemaVersion: 2,
+    prompts: (previous?.prompts ?? []).map(({ sources, bookmark, ...cached }) => cached),
+    completeScopes: [], lastSync: null, account,
+  };
+  const prompts = [...snapshot.prompts];
+  const index = prompts.findIndex(p => p.id === id);
+  const existing = prompts[index];
+  if (saved) {
+    const prompt: SyncedPrompt = {
+      ...saved, sources: [...new Set([...(existing?.sources ?? []), "saved" as const])],
+      bookmark: { ...existing?.bookmark, ...saved.bookmark },
+    };
+    if (index === -1) prompts.push(prompt);
+    else prompts[index] = prompt;
+  } else {
+    if (!existing?.sources?.includes("saved")) return;
+    const sources = existing.sources.filter(source => source !== "saved");
+    if (sources.length) {
+      const { bookmark, ...remaining } = existing;
+      prompts[index] = { ...remaining, sources };
+    } else {
+      prompts.splice(index, 1);
+    }
+  }
+  const meta = readSyncMeta(process.env, account);
+  writeOfflineLibrarySnapshot({ ...snapshot, prompts });
+  atomicWriteFileSync(getMetaPath(), JSON.stringify({
+    version: "2.0.0", lastSync: new Date().toISOString(), ...meta, promptCount: prompts.length,
+  }, null, 2));
+}
+
+async function reconcile(id: string, account: string, saved?: SyncedPrompt): Promise<string | undefined> {
   try {
-    response = await new ApiClient().post<SaveResponse | SaveErrorResponse>(
-      "/cli/saved",
-      { promptId }
-    );
-    const errorData = response.data as SaveErrorResponse | undefined;
-    const alreadySaved = !response.ok
-      && response.status === 409 && errorData?.code === "already_saved";
-    const data = response.ok ? response.data as SaveResponse | undefined : undefined;
+    if (account !== await getLibraryAccount()) throw new Error("the signed-in account changed");
+    updateOfflineLibrary(id, account, saved);
+  } catch (err) {
+    return `Bookmark updated on the server, but the offline cache could not be updated: ${err instanceof Error ? err.message : "unknown error"}. Run 'jfp sync' to retry.`;
+  }
+}
 
-    if (response.ok && (!data || typeof data.id !== "string" || !data.id
-      || data.promptId !== promptId || typeof data.savedAt !== "string"
-      || !Number.isFinite(Date.parse(data.savedAt)))) {
-      response = { ok: false, status: response.status, error: "Invalid save response from server" };
-    } else if (response.ok || alreadySaved) {
-      try {
-        // An already-saved prompt may still be missing on this machine, so
-        // idempotent saves repair the offline cache too.
-        if (!account || account !== await getLibraryAccount()) {
-          throw new Error("The signed-in account changed during save");
-        }
-        updateOfflineLibrary({
-          ...prompt,
-          saved_at: data?.savedAt || new Date().toISOString(),
-        }, account);
-        offlineCached = true;
-      } catch (err) {
-        cacheWarning = `Saved to your account, but the offline cache could not be updated: ${err instanceof Error ? err.message : "Unknown error"}. Run 'jfp sync' to retry.`;
+export async function saveCommand(promptId: string, options: SaveOptions = {}): Promise<void> {
+  const requested = parseBookmarkOptions(options);
+  const id = canonicalLibraryId(promptId);
+  const expectedAccount = await getLibraryAccount();
+  const resolved = await resolvePromptById(id);
+  const prompt = resolved.prompt;
+  if (!prompt) fail(options, resolved.error ?? "not_found", resolved.message ?? `Prompt not found: ${id}`);
+  const { client, account } = await mutationClient(expectedAccount, options);
+
+  let response: ApiResponse<unknown>;
+  let receipt: z.infer<typeof SaveReceipt> | undefined;
+  let alreadySaved = false;
+  let warning: string | undefined;
+  requireLibraryLock(options);
+  try {
+    response = await client.post("/cli/saved", { promptId: id, ...requested }, { redirect: "error" });
+    if (response.ok) {
+      const result = SaveReceipt.safeParse(response.data);
+      if (!result.success || canonicalLibraryId(result.data.promptId) !== id
+        || (requested.tags !== undefined && JSON.stringify(result.data.tags) !== JSON.stringify(requested.tags))
+        || (requested.personalRating !== undefined && result.data.personalRating !== requested.personalRating)) {
+        response = { ok: false, status: response.status, error: "Invalid save response from server" };
+      } else {
+        receipt = result.data;
+        alreadySaved = response.status === 200;
       }
+    } else if (response.status === 409 && AlreadySaved.safeParse(response.data).success && !Object.keys(requested).length) {
+      // Older servers confirm existing bookmarks without returning a timestamp.
+      alreadySaved = true;
+    }
+    if (receipt || alreadySaved) {
+      warning = await reconcile(id, account, {
+        ...prompt, id, saved_at: receipt?.savedAt ?? new Date().toISOString(),
+        bookmark: BookmarkDetails.parse(receipt ?? {}),
+      });
     }
   } finally {
-    // Release before reporting errors: process.exit does not run finally blocks.
     releaseSyncLock();
   }
-
-  const cacheStatus = {
-    offline_cached: offlineCached,
-    ...(cacheWarning ? { warning: cacheWarning } : {}),
-  };
-
-  // Handle errors
-  if (!response.ok) {
-    // Auth error (token expired)
-    if (isAuthError(response)) {
-      if (shouldOutputJson(options)) {
-        writeJsonError("session_expired", "Your session has expired. Please log in again.", {
-          hint: "Run 'jfp login' to sign in",
-        });
-      } else {
-        console.error(chalk.yellow("Your session has expired. Please log in again."));
-        console.log(chalk.dim("Run 'jfp login' to sign in"));
-      }
-      process.exit(1);
-    }
-
-    // Permission error (not premium on server side)
-    if (isPermissionError(response)) {
-      if (shouldOutputJson(options)) {
-        writeJsonError("requires_premium", "Saving prompts requires a premium subscription");
-      } else {
-        console.error(chalk.yellow("Saving prompts requires a premium subscription"));
-        console.log(chalk.dim("Visit https://pro.jeffreysprompts.com/pricing to upgrade"));
-      }
-      process.exit(1);
-    }
-
-    // Not found on server (shouldn't happen if local check passed)
-    if (isNotFoundError(response)) {
-      if (shouldOutputJson(options)) {
-        writeJsonError("not_found", `Prompt not found: ${promptId}`);
-      } else {
-        console.error(chalk.red(`Prompt not found: ${promptId}`));
-      }
-      process.exit(1);
-    }
-
-    // Older servers may report an explicit already_saved conflict.
-    const errorData = response.data as SaveErrorResponse | undefined;
-    if (response.status === 409 && errorData?.code === "already_saved") {
-      if (shouldOutputJson(options)) {
-        writeJson({
-          saved: true,
-          already_saved: true,
-          prompt_id: promptId,
-          title: prompt.title,
-          message: `Already saved: ${prompt.title}`,
-          ...cacheStatus,
-        });
-      } else {
-        console.log(chalk.yellow(`Already saved: ${prompt.title}`));
-        if (cacheWarning) console.error(chalk.yellow(cacheWarning));
-      }
-      return; // Not an error, just already saved
-    }
-
-    // Other errors
-    if (shouldOutputJson(options)) {
-      writeJsonError("save_failed", response.error || "Failed to save prompt");
-    } else {
-      console.error(chalk.red("Failed to save prompt:"), response.error);
-    }
-    process.exit(1);
-  }
-
-  // Success
-  const data = response.data as SaveResponse;
-  
+  if (!receipt && !alreadySaved) failResponse(options, response, id, "save");
   if (shouldOutputJson(options)) {
-    writeJson({
-      saved: true,
-      prompt_id: data.promptId,
-      title: prompt.title,
-      saved_at: data.savedAt,
-      ...(response.status === 200 ? { already_saved: true } : {}),
-      ...cacheStatus,
-    });
+    console.log(JSON.stringify({
+      saved: true, prompt_id: id, title: prompt.title, saved_at: receipt?.savedAt,
+      ...(receipt && { bookmark: BookmarkDetails.parse(receipt) }),
+      ...(alreadySaved && { already_saved: true }), offline_cached: !warning, warning,
+    }));
   } else {
-    console.log(chalk.green(`${response.status === 200 ? "Already saved" : "Saved"}: ${prompt.title}`));
-    if (cacheWarning) console.error(chalk.yellow(cacheWarning));
+    console.log(chalk.green(`${alreadySaved && Object.keys(requested).length ? "Updated bookmark" : alreadySaved ? "Already saved" : "Saved"}: ${prompt.title}`));
+    if (warning) console.error(chalk.yellow(warning));
+  }
+}
+
+/** Removal by ID also works when the original prompt is no longer readable. */
+export async function unsaveCommand(promptId: string, options: SaveOptions = {}): Promise<void> {
+  const id = canonicalLibraryId(promptId);
+  const expectedAccount = await getLibraryAccount();
+  const { client, account } = await mutationClient(expectedAccount, options);
+  let response: ApiResponse<unknown>;
+  let absent = false;
+  let warning: string | undefined;
+  requireLibraryLock(options);
+  try {
+    response = await client.delete("/cli/saved", { body: JSON.stringify({ promptId: id }), redirect: "error" });
+    if (response.ok) {
+      const receipt = DeleteReceipt.safeParse(response.data);
+      if (!receipt.success || canonicalLibraryId(receipt.data.promptId) !== id) {
+        response = { ok: false, status: response.status, error: "Invalid bookmark removal response from server" };
+      }
+    } else {
+      absent = response.status === 404 && MissingBookmark.safeParse(response.data).success;
+    }
+    if (response.ok || absent) warning = await reconcile(id, account);
+  } finally {
+    releaseSyncLock();
+  }
+  if (!response.ok && !absent) failResponse(options, response, id, "unsave");
+  if (shouldOutputJson(options)) {
+    console.log(JSON.stringify({ saved: false, prompt_id: id, already_absent: absent, offline_reconciled: !warning, warning }));
+  } else {
+    console.log(chalk.green(`${absent ? "Already absent from saved prompts" : "Removed bookmark"}: ${id}`));
+    if (warning) console.error(chalk.yellow(warning));
   }
 }

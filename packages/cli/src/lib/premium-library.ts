@@ -1,6 +1,6 @@
 import type { Prompt } from "@jeffreysprompts/core/prompts";
 import { ApiClient } from "./api-client";
-import { getLibraryAccount, readOfflineScopes, isLibrarySource, normalizeSyncedPrompt, type LibrarySource, type SyncedPrompt } from "./offline";
+import { BookmarkDetails, canonicalLibraryId, getLibraryAccount, readOfflineScopes, isLibrarySource, normalizeSyncedPrompt, type LibrarySource, type SyncedPrompt } from "./offline";
 
 export type PremiumLibraryScope = "all" | "mine" | "saved";
 
@@ -130,17 +130,19 @@ export async function loadPremiumLibrary(options: {
     if (!isRecord(entry) || typeof entry.promptId !== "string" || !entry.promptId
       || typeof entry.savedAt !== "string" || !Number.isFinite(Date.parse(entry.savedAt))
       || !(entry.prompt === null || isRecord(entry.prompt))) invalid("Saved library contains an invalid bookmark.");
-    const id = entry.promptId;
+    const id = canonicalLibraryId(entry.promptId);
     if (savedIds.has(id)) invalid("Saved library contains duplicate prompt IDs. Retry the download.");
     savedIds.add(id);
     const existing = byId.get(id);
     const detail = entry.prompt;
-    if (detail && detail.id !== id) invalid("Saved prompt ID does not match its bookmark.");
+    if (detail && (typeof detail.id !== "string" || canonicalLibraryId(detail.id) !== id)) invalid("Saved prompt ID does not match its bookmark.");
     const content = detail ?? existing ?? publicById.get(id);
     if (!content) invalid(`Saved prompt ${id} is not in the public catalog. Run 'jfp refresh' and retry.`);
     const sources: LibrarySource[] = [...(existing?.sources ?? []), "saved"];
+    const bookmark = BookmarkDetails.safeParse(entry);
+    if (!bookmark.success) invalid(`Saved prompt ${id} has invalid bookmark metadata.`);
     const prompt = normalizeSyncedPrompt({
-      ...content, id, saved_at: entry.savedAt, sources,
+      ...content, id, saved_at: entry.savedAt, sources, bookmark: bookmark.data,
     });
     if (!prompt) invalid(`Saved prompt ${id} has invalid or missing content.`);
     byId.set(id, prompt);

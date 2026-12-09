@@ -7,6 +7,7 @@
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, readdirSync } from "fs";
 import { join, dirname } from "path";
 import { createHash } from "crypto";
+import { z } from "zod";
 import {
   PromptChangeSchema,
   PromptDifficultySchema,
@@ -19,6 +20,18 @@ import { loadCredentials } from "./credentials";
 import { atomicWriteFileSync, resolveSafeChildPath } from "./utils";
 
 export type LibrarySource = "mine" | "saved" | "pack";
+
+/** Bookmark labels are separate from the prompt author's discovery tags. */
+export const BookmarkDetails = z.object({
+  tags: z.array(z.string()).max(10).optional(),
+  personalRating: z.number().min(0).max(5).multipleOf(0.5).nullable().optional(),
+});
+export type BookmarkDetails = z.infer<typeof BookmarkDetails>;
+
+const CLOUD_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function canonicalLibraryId(id: string): string {
+  return CLOUD_UUID.test(id) ? id.toLowerCase() : id;
+}
 
 export interface SyncedPrompt {
   id: string;
@@ -43,6 +56,7 @@ export interface SyncedPrompt {
   changelog?: Prompt["changelog"];
   /** Account-library membership supplied by the premium API, not inferred from timestamps. */
   sources?: LibrarySource[];
+  bookmark?: BookmarkDetails;
 }
 
 export interface OfflineLibrarySnapshot {
@@ -67,7 +81,11 @@ const SAFE_SYNCED_PROMPT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 export async function getLibraryAccount(env = process.env): Promise<string | null> {
   const credentials = env.JFP_TOKEN ? null : await loadCredentials(env);
   const identity = env.JFP_TOKEN ? `token:${env.JFP_TOKEN}` : credentials ? `user:${credentials.user_id}` : null;
-  if (!identity) return null;
+  return identity ? libraryAccountFingerprint(identity, env) : null;
+}
+
+/** Bind a credential already selected for an HTTP request to its cache owner. */
+export function libraryAccountFingerprint(identity: string, env: NodeJS.ProcessEnv): string {
   const endpoint = env.JFP_PREMIUM_API_URL
     ?? (env.JFP_PREMIUM_URL ? `${env.JFP_PREMIUM_URL.replace(/\/$/, "")}/api` : "https://pro.jeffreysprompts.com/api");
   return createHash("sha256").update(`${endpoint.replace(/\/+$/, "")}\0${identity}`).digest("hex");
@@ -134,8 +152,10 @@ export function normalizeSyncedPrompt(value: unknown): SyncedPrompt | null {
     || sources.length === 0 || !sources.every(isLibrarySource)
     || new Set(sources).size !== sources.length)) return null;
 
+  const bookmark = BookmarkDetails.optional().safeParse(candidate.bookmark);
+  if (!bookmark.success) return null;
   return {
-    id: candidate.id,
+    id: canonicalLibraryId(candidate.id),
     title: candidate.title,
     content: candidate.content,
     saved_at: savedAt,
@@ -163,6 +183,7 @@ export function normalizeSyncedPrompt(value: unknown): SyncedPrompt | null {
     examples: normalizeStrings(candidate.examples),
     changelog: changelog.data,
     sources: sources as LibrarySource[] | undefined,
+    ...(bookmark.data ? { bookmark: bookmark.data } : {}),
   };
 }
 

@@ -7,7 +7,11 @@
 
 import { CredentialsSchema, getAccessToken, getCurrentUser, getPremiumApiBaseUrl, loadCredentials, refreshRejectedAccessToken } from "./credentials";
 
+import { libraryAccountFingerprint } from "./offline";
+
 export interface ApiClientOptions {
+  /** For account mutations, bind the selected bearer to the initiating library. */
+  expectedAccount?: string;
   /** Base URL for API requests */
   baseUrl?: string;
   /** Request timeout in milliseconds */
@@ -40,9 +44,11 @@ export class ApiClient {
   private baseUrl: string;
   private timeout: number;
   private env: NodeJS.ProcessEnv;
+  private expectedAccount?: string;
 
   constructor(options: ApiClientOptions = {}) {
     this.env = options.env ?? process.env;
+    this.expectedAccount = options.expectedAccount;
     this.baseUrl = options.baseUrl ?? getPremiumApiBaseUrl(this.env);
     this.timeout = options.timeout ?? 30000; // 30 second default
   }
@@ -72,6 +78,13 @@ export class ApiClient {
       const token = await getAccessToken(this.env, signal);
       const session = token && !this.env.JFP_TOKEN ? await loadCredentials(this.env) : null;
       const sessionUserId = session && session.access_token === token ? session.user_id : undefined;
+      if (this.expectedAccount) {
+        const identity = token && this.env.JFP_TOKEN === token ? `token:${token}`
+          : sessionUserId ? `user:${sessionUserId}` : null;
+        if (!identity || libraryAccountFingerprint(identity, this.env) !== this.expectedAccount) {
+          return { ok: false, status: 409, error: "The signed-in account changed before the request." };
+        }
+      }
       signal.throwIfAborted();
       if (token) headers.set("Authorization", `Bearer ${token}`);
 
