@@ -13,6 +13,7 @@ use std::process::ExitCode;
 
 use serde::Serialize;
 
+use super::prompt_detail::{PromptSource, Resolver};
 use crate::commands::workflows::{compile_cli, markdown, missing_prompts};
 use crate::storage::Database;
 use crate::types::{CatalogBundle, Prompt, Workflow, WorkflowStep, MAX_WORKFLOW_FILE_BYTES};
@@ -158,6 +159,7 @@ fn fail(use_json: bool, error: serde_json::Value) -> ExitCode {
 
 pub fn run(
     ids: Vec<String>,
+    prompt_source: Option<PromptSource>,
     all: bool,
     workflow_id: Option<String>,
     inputs: Option<&Path>,
@@ -200,6 +202,13 @@ pub fn run(
         }
     }
     let all = all || (ids.len() == 1 && ids[0] == "all");
+    let account_only = matches!(prompt_source, Some(PromptSource::User | PromptSource::Premium));
+    if account_only && (all || ids.is_empty() || workflow_id.is_some()) {
+        return fail(use_json, serde_json::json!({
+            "error": "invalid_selection",
+            "message": "Account exports require explicit prompt IDs. Use list or search to choose IDs; --all, curated bundles, and workflows use the installed catalog.",
+        }));
+    }
     if ids.is_empty() && !all && bundle_name.is_none() && workflow_id.is_none() {
         return fail(use_json, serde_json::json!({
             "error": "missing_ids", "message": "No prompts specified. Use <id>, --all, --bundle <id>, or --workflow <id>",
@@ -212,12 +221,22 @@ pub fn run(
             serde_json::json!({"error": "database_error", "message": error.to_string()}),
         )
     };
-    let db = match Database::open_catalog() {
-        Ok(db) => db,
-        Err(error) => return db_error(error),
+    let db = if account_only {
+        None
+    } else {
+        let catalog = if prompt_source == Some(PromptSource::Registry) {
+            Database::open_installed_catalog()
+        } else {
+            Database::open_catalog()
+        };
+        match catalog {
+            Ok(db) => Some(db),
+            Err(error) => return db_error(error),
+        }
     };
 
     if let Some(id) = workflow_id {
+        let db = db.as_ref().expect("workflow source was validated");
         if format == "json" {
             let workflow = match db.workflow_definition(&id) {
                 Ok(Some(workflow)) => workflow,
@@ -242,7 +261,7 @@ pub fn run(
                 }),
             );
         }
-        let (workflow, prompts) = match db.workflow_details(&id) {
+        let (workflow, mut prompts) = match db.workflow_details(&id) {
             Ok(Some(details)) => details,
             Ok(None) => {
                 return fail(
@@ -254,6 +273,9 @@ pub fn run(
             }
             Err(error) => return db_error(error),
         };
+        if prompt_source == Some(PromptSource::Registry) {
+            prompts.retain(|_, prompt| !prompt.is_local && prompt.saved_at.is_none());
+        }
         let missing = missing_prompts(&workflow, |prompt_id| prompts.contains_key(prompt_id));
         if !missing.is_empty() {
             return fail(use_json, serde_json::json!({
@@ -291,10 +313,14 @@ pub fn run(
 
     // Resolve the entire selection from a consistent snapshot before emitting
     // output or creating an output directory. Never silently truncate a bundle.
-    let (available, bundles) = match db.catalog_snapshot() {
-        Ok(snapshot) => snapshot,
+    let (mut available, bundles) = match db.as_ref().map(Database::catalog_snapshot).transpose() {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => (Vec::new(), Vec::new()),
         Err(error) => return db_error(error),
     };
+    if prompt_source == Some(PromptSource::Registry) {
+        available.retain(|prompt| !prompt.is_local && prompt.saved_at.is_none());
+    }
     let by_id: HashMap<&str, &Prompt> = available.iter().map(|prompt| (prompt.id.as_str(), prompt)).collect();
     let curated = if ids.is_empty() && !all {
         let name = bundle_name.as_deref().expect("selection was validated");
@@ -307,6 +333,37 @@ pub fn run(
     } else {
         None
     };
+    let mut resolved = HashMap::new();
+    let mut resolver = Resolver::default();
+    if !all && curated.is_none() {
+        for id in &ids {
+            if resolved.contains_key(id) {
+                continue;
+            }
+            let document = match resolver.resolve_with_local(id, prompt_source, || {
+                Ok(by_id.get(id.as_str()).map(|prompt| (*prompt).clone()))
+            }) {
+                Ok(document) => document,
+                Err(error) => {
+                    let mut data = serde_json::json!(error);
+                    data["id"] = serde_json::json!(id);
+                    return fail(use_json, data);
+                }
+            };
+            resolved.insert(id, document);
+        }
+    }
+    let mut canonical = HashMap::new();
+    for document in resolved.values() {
+        if let Some(previous) = canonical.insert(document.prompt.id.as_str(), document) {
+            if previous.cloud_source != document.cloud_source || previous.prompt != document.prompt {
+                return fail(use_json, serde_json::json!({
+                    "error": "ambiguous_selection", "id": document.prompt.id,
+                    "message": "Different selected prompts share the same ID. Export them separately with an explicit --prompt-source.",
+                }));
+            }
+        }
+    }
     let prompts = if let Some(bundle) = curated {
         let missing: Vec<&str> = bundle.prompt_ids.iter().map(String::as_str)
             .filter(|id| !by_id.contains_key(id)).collect();
@@ -327,15 +384,11 @@ pub fn run(
         let mut selected = Vec::with_capacity(ids.len());
         let mut seen = HashSet::new();
         for id in &ids {
-            if bundle_name.is_some() && !seen.insert(id) {
+            let prompt = &resolved[id].prompt;
+            if bundle_name.is_some() && !seen.insert(&prompt.id) {
                 continue;
             }
-            match by_id.get(id.as_str()) {
-                Some(prompt) => selected.push(*prompt),
-                None => return fail(use_json, serde_json::json!({
-                    "error": "not_found", "id": id, "message": format!("Prompt '{id}' not found"),
-                })),
-            }
+            selected.push(prompt);
         }
         selected
     };
@@ -374,7 +427,9 @@ pub fn run(
             when_to_use: curated.map(|bundle| bundle.when_to_use.clone()).unwrap_or_default(),
             steps,
         };
-        match compile_cli(&selection, |id| by_id.get(id).copied(), inputs, fill) {
+        let selected_by_id: HashMap<_, _> = prompts.iter()
+            .map(|prompt| (prompt.id.as_str(), *prompt)).collect();
+        match compile_cli(&selection, |id| selected_by_id.get(id).copied(), inputs, fill) {
             Ok(compiled) => Some(compiled),
             Err(error) => return error.report(use_json),
         }
@@ -387,26 +442,30 @@ pub fn run(
         if prepared.is_some() { prepared_by_id[prompt.id.as_str()] } else { prompt }
     }).collect();
 
-    if let Some(name) = bundle_name {
-        let content = format_bundle(&name, curated, &prompts);
-        return publish(
-            std::iter::once((name, content)),
-            format,
-            output_dir,
-            stdout,
-            use_json,
-        );
-    }
-
     // Finish rendering every selected document before creating output files.
-    let documents: anyhow::Result<Vec<_>> = prompts.into_iter().map(|prompt| {
-        let content = if format == "skill" {
-            format_skill(prompt)?
-        } else {
-            format_markdown(prompt)
-        };
-        Ok((prompt.id.clone(), content))
-    }).collect();
+    let cloud_ids: HashSet<_> = resolved.values().filter(|item| item.cloud_source.is_some())
+        .map(|item| item.prompt.id.as_str()).collect();
+    let documents: anyhow::Result<Vec<_>> = if let Some(name) = bundle_name {
+        let content = format_bundle_with_sources(&name, curated, &prompts, &cloud_ids);
+        Ok(vec![(name, content)])
+    } else {
+        prompts.into_iter().map(|prompt| {
+            let source = cloud_ids.contains(prompt.id.as_str()).then_some(ACCOUNT_SOURCE_URL);
+            let content = if format == "skill" {
+                if source.is_some() { format_skill_with_source(prompt, source)? } else { format_skill(prompt)? }
+            } else {
+                format_markdown_with_source(prompt, source)
+            };
+            Ok((prompt.id.clone(), content))
+        }).collect()
+    };
+    // A terminal prompt or context-file read may have waited while another
+    // command signed out or switched accounts. Do not publish those documents.
+    for document in resolved.values() {
+        if let Err(error) = document.check_session() {
+            return error.report(use_json);
+        }
+    }
     match documents {
         Ok(documents) => publish(documents.into_iter(), format, output_dir, stdout, use_json),
         Err(error) => fail(use_json, serde_json::json!({
@@ -545,6 +604,18 @@ fn anchor_fragment(id: &str) -> String {
 }
 
 pub(super) fn format_bundle(name: &str, bundle: Option<&CatalogBundle>, prompts: &[&Prompt]) -> String {
+    format_bundle_with_sources(name, bundle, prompts, &HashSet::new())
+}
+
+// Account documents need no invented public permalink containing a private ID.
+const ACCOUNT_SOURCE_URL: &str = "https://pro.jeffreysprompts.com";
+
+fn format_bundle_with_sources(
+    name: &str,
+    bundle: Option<&CatalogBundle>,
+    prompts: &[&Prompt],
+    cloud_ids: &HashSet<&str>,
+) -> String {
     let title = bundle.map_or(name, |bundle| bundle.title.as_str());
     let mut output = format!(
         "# {title}\n\nA collection of {} prompts from JeffreysPrompts.com\n\n",
@@ -580,7 +651,9 @@ pub(super) fn format_bundle(name: &str, bundle: Option<&CatalogBundle>, prompts:
         let anchor = prompt.id.replace('&', "&amp;").replace('"', "&quot;")
             .replace('<', "&lt;").replace('>', "&gt;");
         output.push_str(&format!("\n---\n\n<a id=\"{anchor}\"></a>\n\n"));
-        output.push_str(&format_markdown(prompt));
+        output.push_str(&format_markdown_with_source(
+            prompt, cloud_ids.contains(prompt.id.as_str()).then_some(ACCOUNT_SOURCE_URL),
+        ));
     }
     output
 }
@@ -628,12 +701,17 @@ fn prompt_source_url(prompt: &Prompt) -> String {
     }
 }
 
-fn append_prompt_source(output: &mut String, prompt: &Prompt) {
-    output.push_str(&format!("\n---\n\n*From [JeffreysPrompts.com]({})*\n", prompt_source_url(prompt)));
+fn append_prompt_source(output: &mut String, prompt: &Prompt, source: Option<&str>) {
+    let url = source.map(str::to_owned).unwrap_or_else(|| prompt_source_url(prompt));
+    output.push_str(&format!("\n---\n\n*From [JeffreysPrompts.com]({url})*\n"));
 }
 
 /// Render a complete standalone prompt, also used for every bundle member.
 fn format_markdown(prompt: &Prompt) -> String {
+    format_markdown_with_source(prompt, None)
+}
+
+fn format_markdown_with_source(prompt: &Prompt, source: Option<&str>) -> String {
     let mut output = format!("# {}\n\n", prompt.title);
     if let Some(description) = &prompt.description {
         output.push_str(&format!("> {description}\n\n"));
@@ -658,7 +736,7 @@ fn format_markdown(prompt: &Prompt) -> String {
     let fence = "`".repeat(3.max(longest + 1));
     output.push_str(&format!("\n## Prompt\n\n{fence}\n{}\n{fence}\n", prompt.content));
     append_prompt_guidance(&mut output, prompt);
-    append_prompt_source(&mut output, prompt);
+    append_prompt_source(&mut output, prompt, source);
     output
 }
 
@@ -678,6 +756,10 @@ struct SkillMetadata<'a> {
 
 /// Export the already-supported skill document without installing or managing it.
 fn format_skill(prompt: &Prompt) -> anyhow::Result<String> {
+    format_skill_with_source(prompt, None)
+}
+
+fn format_skill_with_source(prompt: &Prompt, source: Option<&str>) -> anyhow::Result<String> {
     let metadata = SkillMetadata {
         name: &prompt.id,
         description: prompt.description.as_deref().filter(|text| !text.trim().is_empty())
@@ -686,7 +768,7 @@ fn format_skill(prompt: &Prompt) -> anyhow::Result<String> {
         author: prompt.author.as_deref(),
         category: prompt.category.as_deref(),
         tags: &prompt.tags,
-        source: prompt_source_url(prompt),
+        source: source.map(str::to_owned).unwrap_or_else(|| prompt_source_url(prompt)),
         x_jfp_generated: true,
     };
     // A YAML serializer preserves quoted, multiline and numeric-looking values.
@@ -694,7 +776,7 @@ fn format_skill(prompt: &Prompt) -> anyhow::Result<String> {
     let mut output = format!("---\n{frontmatter}---\n\n# {}\n\n{}\n",
         prompt.title, prompt.content);
     append_prompt_guidance(&mut output, prompt);
-    append_prompt_source(&mut output, prompt);
+    append_prompt_source(&mut output, prompt, source);
     Ok(output)
 }
 

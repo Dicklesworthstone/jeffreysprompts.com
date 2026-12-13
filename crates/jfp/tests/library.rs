@@ -537,6 +537,9 @@ fn detail_command(root: &Path, url: &str, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_jfp"));
     command
         .env("JFP_HOME", root)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("JFP_REGISTRY_URL")
+        .env_remove("JFP_CACHE_TTL")
         .current_dir(root)
         .env("JFP_PREMIUM_API_URL", url)
         .env("JFP_TOKEN", "secret-access")
@@ -724,4 +727,298 @@ fn copy_compiles_the_requested_account_document_and_writes_the_clipboard() {
         "Private review of {{literal}}."
     );
     worker.join().unwrap();
+}
+
+#[test]
+fn default_account_lookup_follows_a_user_miss_to_a_premium_document_only() {
+    let dir = tempdir().unwrap();
+    let (url, worker) = server(3, |n, path| {
+        let source = if n == 1 { "premium" } else { "user" };
+        assert_eq!(path, format!("/api/cli/prompts/{DETAIL_ID}?source={source}"));
+        if source == "user" {
+            (404, json!({"ok":false}))
+        } else {
+            (200, detail_row(source))
+        }
+    });
+    let found = detail_command(dir.path(), &url, &["show", DETAIL_ID, "--json"])
+        .output().unwrap();
+    assert!(found.status.success(), "{}", String::from_utf8_lossy(&found.stdout));
+    let found: Value = serde_json::from_slice(&found.stdout).unwrap();
+    assert_eq!(found["source"], "premium");
+    assert_eq!(found["content"], "Private review of {{PROJECT}}.");
+
+    let strict = detail_command(dir.path(), &url,
+        &["show", DETAIL_ID, "--prompt-source=user", "--json"])
+        .output().unwrap();
+    assert!(!strict.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&strict.stdout).unwrap()["error"], "not_found");
+    worker.join().unwrap();
+}
+
+#[test]
+fn account_export_preserves_templates_and_attribution_across_stdout_files_and_skills() {
+    let dir = tempdir().unwrap();
+    let (url, worker) = server(3, |_, path| {
+        assert_eq!(path, format!("/api/cli/prompts/{DETAIL_ID}?source=premium"));
+        (200, detail_row("premium"))
+    });
+    let output = detail_command(dir.path(), &url,
+        &["export", &DETAIL_ID.to_uppercase(), "--prompt-source=premium", "--stdout", "--json"])
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    let output: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output["count"], 1);
+    assert_eq!(output["exported"][0]["id"], DETAIL_ID);
+    let markdown = output["exported"][0]["content"].as_str().unwrap();
+    assert!(markdown.contains("Private review of {{PROJECT}}."));
+    assert!(markdown.contains("## Variables"));
+    assert!(markdown.contains("(https://pro.jeffreysprompts.com)"));
+    assert!(!markdown.contains(&format!("/prompts/{DETAIL_ID}")));
+
+    let output = detail_command(dir.path(), &url,
+        &["export", DETAIL_ID, "--prompt-source=premium", "--output-dir", "exports", "--json"])
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    assert_eq!(fs::read_to_string(dir.path().join(format!("exports/{DETAIL_ID}.md"))).unwrap(), markdown);
+    let skill = detail_command(dir.path(), &url,
+        &["export", DETAIL_ID, "--prompt-source=premium", "--format=skill", "--stdout"])
+        .output().unwrap();
+    assert!(skill.status.success(), "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&skill.stdout), String::from_utf8_lossy(&skill.stderr));
+    let skill = String::from_utf8(skill.stdout).unwrap();
+    let yaml = skill.strip_prefix("---\n").unwrap().split_once("\n---\n").unwrap().0;
+    let metadata: Value = serde_yaml_ng::from_str(yaml).unwrap();
+    assert_eq!(metadata["source"], "https://pro.jeffreysprompts.com");
+    assert!(skill.contains("Private review of {{PROJECT}}."));
+    worker.join().unwrap();
+
+    // Explicit account exports have no reason to create or modify the public DB.
+    assert!(!dir.path().join(".cache/jfp/jfp.db").exists());
+    // Recovery exports require an existing database. Initialize the public
+    // catalog independently, then verify that its backup has no account data.
+    let catalog = detail_command(dir.path(), &url,
+        &["show", "idea-wizard", "--prompt-source=registry", "--json"])
+        .output().unwrap();
+    assert!(catalog.status.success(), "{}", String::from_utf8_lossy(&catalog.stdout));
+    let backup = dir.path().join("catalog.jsonl");
+    let output = detail_command(dir.path(), &url, &["export-jsonl", backup.to_str().unwrap()])
+        .output().unwrap();
+    assert!(output.status.success());
+    let backup = fs::read_to_string(backup).unwrap();
+    assert!(backup.contains("idea-wizard"));
+    assert!(!backup.contains("Private review") && !backup.contains(DETAIL_ID));
+}
+
+#[test]
+fn mixed_catalog_and_account_exports_prepare_one_complete_named_bundle() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("inputs.json"), json!({
+        "variables":{"PROJECT":"billing"},
+        "steps":{DETAIL_ID:{"context":"Earlier findings."}}
+    }).to_string()).unwrap();
+    let (url, worker) = server(2, |n, path| {
+        let source = if n == 0 { "user" } else { "premium" };
+        assert_eq!(path, format!("/api/cli/prompts/{DETAIL_ID}?source={source}"));
+        if n == 0 { (404, json!({"ok":false})) } else { (200, detail_row(source)) }
+    });
+    let output = detail_command(dir.path(), &url, &[
+        "export", "idea-wizard", DETAIL_ID, DETAIL_ID, "--bundle", "review-session",
+        "--inputs", "inputs.json", "--stdout", "--json",
+    ]).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    let output: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output["count"], 1);
+    assert_eq!(output["exported"][0]["id"], "review-session");
+    let markdown = output["exported"][0]["content"].as_str().unwrap();
+    assert!(markdown.contains("A collection of 2 prompts"));
+    assert_eq!(markdown.matches("Private review of billing.").count(), 1);
+    assert!(markdown.contains("Earlier findings."));
+    assert!(!markdown.contains("Private review of {{PROJECT}}."));
+    assert!(markdown.find("# The Idea Wizard").unwrap() < markdown.find("# Account review").unwrap());
+    assert!(markdown.contains("https://jeffreysprompts.com/prompts/idea-wizard"));
+    assert!(markdown.contains("(https://pro.jeffreysprompts.com)"));
+    worker.join().unwrap();
+}
+
+#[test]
+fn failed_account_export_preflight_publishes_neither_partial_documents_nor_directories() {
+    let dir = tempdir().unwrap();
+    let (url, worker) = server(2, |n, path| {
+        assert_eq!(path, format!("/api/cli/prompts/{DETAIL_ID}?source=user"));
+        if n == 0 { (200, detail_row("user")) } else { (403, json!({"ok":false})) }
+    });
+    let incomplete = detail_command(dir.path(), &url, &[
+        "export", "idea-wizard", DETAIL_ID, "does-not-exist", "--output-dir", "unpublished", "--json",
+    ]).output().unwrap();
+    assert!(!incomplete.status.success());
+    let incomplete: Value = serde_json::from_slice(&incomplete.stdout).unwrap();
+    assert_eq!(incomplete["error"], "not_found");
+    assert_eq!(incomplete["id"], "does-not-exist");
+    assert!(!dir.path().join("unpublished").exists());
+
+    let forbidden = detail_command(dir.path(), &url,
+        &["export", "idea-wizard", DETAIL_ID, "--stdout", "--json"])
+        .output().unwrap();
+    assert!(!forbidden.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&forbidden.stdout).unwrap()["error"], "premium_required");
+    assert!(!String::from_utf8_lossy(&forbidden.stdout).contains("Private review"));
+    worker.join().unwrap();
+}
+
+#[test]
+fn account_export_keeps_existing_files_when_inputs_are_invalid_or_session_changes() {
+    let dir = tempdir().unwrap();
+    let destination = dir.path().join(format!("{DETAIL_ID}.md"));
+    fs::write(&destination, "Existing document").unwrap();
+    // Inferred Markdown variables are optional. Malformed input is an actual
+    // preparation failure and must not replace an existing exported document.
+    fs::write(dir.path().join("inputs.json"), "{").unwrap();
+    let session = write_session(dir.path(), "2099-01-01T00:00:00Z");
+    let (url, worker) = http_server(2, move |n, method, path, _, _| {
+        assert_eq!(method, "GET");
+        assert_eq!(path, format!("/api/cli/prompts/{DETAIL_ID}?source=user"));
+        if n == 1 { fs::rename(&session, session.with_extension("detached")).unwrap(); }
+        (200, detail_row("user"))
+    });
+    let missing = detail_command(dir.path(), &url, &[
+        "export", DETAIL_ID, "--prompt-source=user", "--inputs", "inputs.json", "--json",
+    ]).output().unwrap();
+    assert!(!missing.status.success());
+    assert_eq!(fs::read_to_string(&destination).unwrap(), "Existing document");
+    assert!(!String::from_utf8_lossy(&missing.stdout).contains("Private review"));
+
+    let changed = detail_command(dir.path(), &url,
+        &["export", DETAIL_ID, "--prompt-source=user", "--json"])
+        .env_remove("JFP_TOKEN").output().unwrap();
+    assert!(!changed.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&changed.stdout).unwrap()["error"], "session_changed");
+    assert_eq!(fs::read_to_string(destination).unwrap(), "Existing document");
+    worker.join().unwrap();
+}
+
+#[test]
+fn account_export_requires_explicit_ids_without_contacting_the_service() {
+    let dir = tempdir().unwrap();
+    for args in [
+        vec!["export", "--all", "--prompt-source=user", "--json"],
+        vec!["export", "all", "--prompt-source=premium", "--json"],
+        vec!["export", "--bundle=getting-started", "--prompt-source=user", "--json"],
+        vec!["export", "--workflow=code-review", "--prompt-source=premium", "--json"],
+    ] {
+        let output = detail_command(dir.path(), "http://127.0.0.1:1/api", &args).output().unwrap();
+        assert!(!output.status.success());
+        assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap()["error"], "invalid_selection");
+    }
+}
+
+#[test]
+fn ambiguous_local_and_cloud_ids_require_an_explicit_export_source() {
+    let dir = tempdir().unwrap();
+    let local = dir.path().join(".config/jfp/local");
+    fs::create_dir_all(&local).unwrap();
+    fs::write(local.join(format!("{DETAIL_ID}.md")), "---\ntitle: Local review\n---\nLocal review instructions.\n").unwrap();
+    let (url, worker) = server(2, |_, path| {
+        assert_eq!(path, format!("/api/cli/prompts/{DETAIL_ID}?source=user"));
+        (200, detail_row("user"))
+    });
+    let upper = DETAIL_ID.to_uppercase();
+    let ambiguous = detail_command(dir.path(), &url, &[
+        "export", DETAIL_ID, &upper, "--output-dir", "unpublished", "--json",
+    ]).output().unwrap();
+    assert!(!ambiguous.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&ambiguous.stdout).unwrap()["error"], "ambiguous_selection");
+    assert!(!dir.path().join("unpublished").exists());
+
+    let selected = detail_command(dir.path(), &url, &[
+        "export", DETAIL_ID, "--prompt-source=user", "--stdout", "--json",
+    ]).output().unwrap();
+    assert!(selected.status.success(), "{}", String::from_utf8_lossy(&selected.stdout));
+    let selected: Value = serde_json::from_slice(&selected.stdout).unwrap();
+    let document = selected["exported"][0]["content"].as_str().unwrap();
+    assert!(document.contains("Private review of {{PROJECT}}."));
+    assert!(!document.contains("Local review instructions."));
+    worker.join().unwrap();
+}
+
+#[test]
+fn account_export_shares_its_own_token_rotation_across_every_selected_document() {
+    const SECOND_ID: &str = "bbbbbb00-1234-5678-9012-abcdef123456";
+    let dir = tempdir().unwrap();
+    let credentials = write_session(dir.path(), "2099-01-01T00:00:00Z");
+    let (url, worker) = http_server(4, |n, method, path, bearer, body| {
+        if n == 2 {
+            assert_eq!(method, "POST");
+            assert_eq!(path, "/api/cli/token/refresh");
+            assert_eq!(bearer, None);
+            assert_eq!(body, json!({"refresh_token":"old-refresh","client_id":"jfp-cli"}));
+            return (200, rotated());
+        }
+        assert_eq!(method, "GET");
+        assert_eq!(bearer, Some(if n == 3 { "Bearer new-access" } else { "Bearer old-access" }));
+        let id = if n == 0 { DETAIL_ID } else { SECOND_ID };
+        assert_eq!(path, format!("/api/cli/prompts/{id}?source=user"));
+        if n == 1 {
+            return (401, json!({}));
+        }
+        let mut document = detail_row("user");
+        document["data"]["id"] = json!(id);
+        if n == 3 {
+            document["data"]["title"] = json!("Second account document");
+            document["data"]["content"] = json!("The second private document.");
+        }
+        (200, document)
+    });
+    let result = detail_command(dir.path(), &url, &[
+        "export", DETAIL_ID, SECOND_ID, "--prompt-source=user", "--stdout", "--json",
+    ]).env_remove("JFP_TOKEN").output().unwrap();
+    assert!(result.status.success(), "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+    worker.join().unwrap();
+    let result: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(result["count"], 2);
+    assert_eq!(result["exported"][0]["id"], DETAIL_ID);
+    assert_eq!(result["exported"][1]["id"], SECOND_ID);
+    assert!(result["exported"][0]["content"].as_str().unwrap().contains("Private review of {{PROJECT}}."));
+    assert!(result["exported"][1]["content"].as_str().unwrap().contains("The second private document."));
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(credentials).unwrap()).unwrap(), rotated());
+}
+
+#[test]
+fn account_export_rejects_independent_logins_even_when_the_user_id_is_unchanged() {
+    const SECOND_ID: &str = "bbbbbb00-1234-5678-9012-abcdef123456";
+    for same_user in [true, false] {
+        let dir = tempdir().unwrap();
+        let credentials = write_session(dir.path(), "2099-01-01T00:00:00Z");
+        let mut replacement = rotated();
+        if !same_user {
+            replacement["user_id"] = json!("other");
+            replacement["email"] = json!("other@example.org");
+        }
+        let saved = replacement.clone();
+        let path = credentials.clone();
+        let (url, worker) = http_server(2, move |n, method, endpoint, bearer, _| {
+            assert_eq!(method, "GET");
+            assert_eq!(bearer, Some("Bearer old-access"));
+            let id = if n == 0 { DETAIL_ID } else { SECOND_ID };
+            assert_eq!(endpoint, format!("/api/cli/prompts/{id}?source=user"));
+            if n == 1 {
+                // This replacement did not come from this operation's refresh.
+                fs::write(&path, replacement.to_string()).unwrap();
+            }
+            let mut document = detail_row("user");
+            document["data"]["id"] = json!(id);
+            (200, document)
+        });
+        let result = detail_command(dir.path(), &url, &[
+            "export", DETAIL_ID, SECOND_ID, "--prompt-source=user", "--output-dir", "unpublished", "--json",
+        ]).env_remove("JFP_TOKEN").output().unwrap();
+        assert!(!result.status.success());
+        let result: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(result["error"], "session_changed");
+        worker.join().unwrap();
+        assert!(result.get("exported").is_none());
+        assert!(!dir.path().join("unpublished").exists());
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(credentials).unwrap()).unwrap(), saved);
+    }
 }

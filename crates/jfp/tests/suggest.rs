@@ -70,7 +70,7 @@ fn filters_select_candidates_before_limits_and_semantic_reranking() {
     })).collect();
     prompts.extend([
         json!({"id":"a-first", "title":"Storage Recipes", "content":"draft", "category":"testing", "tags":["rust", "sqlite"]}),
-        json!({"id":"z-match", "title":"Storage Profile", "content":"draft", "category":"testing", "tags":["rust"]}),
+        json!({"id":"z-match", "title":"Storage Profile", "content":"draft", "category":"testing", "tags":["rust", "other"]}),
         json!({"id":"other-tag", "title":"Storage Profile", "content":"draft", "category":"testing", "tags":["python"]}),
     ]);
     fs::write(root.join("prompts.jsonl"),

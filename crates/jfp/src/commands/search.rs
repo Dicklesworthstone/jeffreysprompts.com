@@ -4,13 +4,31 @@
 //! - Uses BM25 index from core (buildIndex, searchPrompts)
 //! - JSON output: { results, query, authenticated, offline?, warning? }
 
+use std::collections::HashMap;
 use std::process::ExitCode;
 
 use serde::Serialize;
 use serde_json::json;
 
+use super::auth::{Failure, finish};
+use super::library::{self, Source};
 use crate::storage::Database;
 use crate::types::PromptSummary;
+
+#[derive(Default)]
+pub struct Scope {
+    pub mine: bool,
+    pub saved: bool,
+    pub all: bool,
+    pub local: bool,
+    pub offline: bool,
+}
+
+struct Membership {
+    source: &'static str,
+    sources: Vec<Source>,
+    prompt_source: Option<&'static str>,
+}
 
 /// Search result for JSON output
 #[derive(Serialize)]
@@ -18,6 +36,12 @@ struct SearchResultOutput {
     #[serde(flatten)]
     prompt: PromptSummary,
     score: f64,
+    source: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sources: Vec<Source>,
+    /// Pass this to show/render/copy --prompt-source when the origin is known.
+    #[serde(rename = "promptSource", skip_serializing_if = "Option::is_none")]
+    prompt_source: Option<&'static str>,
 }
 
 /// JSON output for search command
@@ -40,7 +64,7 @@ fn fail(code: &str, message: impl std::fmt::Display, use_json: bool) -> ExitCode
     ExitCode::FAILURE
 }
 
-pub fn run(query: &str, limit: usize, category: Option<&str>, tags: &[String], use_json: bool) -> ExitCode {
+pub fn run(query: &str, limit: usize, category: Option<&str>, tags: &[String], scope: Scope, use_json: bool) -> ExitCode {
     // Validate limit
     if limit == 0 || limit > 100 {
         return fail("invalid_limit", "Limit must be between 1 and 100", use_json);
@@ -51,11 +75,72 @@ pub fn run(query: &str, limit: usize, category: Option<&str>, tags: &[String], u
         return fail("empty_query", "Search query cannot be empty", use_json);
     }
 
-    // Open database
-    let db = match Database::open_catalog() {
+    let personal = scope.mine || scope.saved || scope.all;
+    if scope.local && (personal || scope.offline) {
+        return fail("invalid_scope", "--local cannot be combined with --mine, --saved, --all, or --offline.", use_json);
+    }
+    if scope.offline && personal {
+        return finish(Err(Failure(
+            "offline_scope_unavailable",
+            "The native CLI does not yet maintain an offline account snapshot. Search your account online, or use --local to search the installed public and local catalog.",
+        )), use_json);
+    }
+
+    // Account downloads are explicit. An ordinary search and --local keep
+    // their existing offline behavior, without opening or refreshing a session.
+    let mut account = if personal {
+        match library::records(scope.mine || scope.all, scope.saved || scope.all, scope.all) {
+            Ok(records) => Some(records),
+            Err(error) => return finish(Err(error), use_json),
+        }
+    } else {
+        None
+    };
+
+    // Reuse exactly the public BM25/filter/typo implementation in a temporary
+    // in-memory catalog. Private documents never enter the installed jfp.db.
+    let mut db = match if personal { Database::in_memory() } else { Database::open_catalog() } {
         Ok(db) => db,
         Err(error) => return fail("database_error", format!("{error:#}"), use_json),
     };
+    let mut memberships = HashMap::new();
+    if let Some(account) = &mut account {
+        let mut prompts = if scope.all {
+            match Database::open_catalog().and_then(|local| local.list_prompts()) {
+                Ok(prompts) => prompts,
+                Err(error) => return fail("database_error", format!("{error:#}"), use_json),
+            }
+        } else {
+            Vec::new()
+        };
+        for record in account.records.drain(..) {
+            let source = if (scope.mine || scope.all) && record.sources.contains(&Source::Mine) {
+                "mine"
+            } else if (scope.saved || scope.all) && record.sources.contains(&Source::Saved) {
+                "saved"
+            } else {
+                "pack"
+            };
+            let prompt_source = if record.public {
+                Some("registry")
+            } else if record.sources.contains(&Source::Mine) {
+                Some("user")
+            } else {
+                // Bookmark/pack membership does not distinguish user and
+                // premium documents. Leave resolution to the detail command.
+                None
+            };
+            memberships.insert(record.prompt.id.clone(), Membership {
+                source, sources: record.sources, prompt_source,
+            });
+            // Upserts put the current account document ahead of a stale local
+            // copy with the same ID, preserving its membership and body.
+            prompts.push(record.prompt);
+        }
+        if let Err(error) = db.bulk_upsert_prompts(&prompts) {
+            return fail("search_error", format!("{error:#}"), use_json);
+        }
+    }
 
     // Use the same literal, any-term search as suggestions and MCP. User text
     // must not accidentally become an FTS operator or a required whole phrase.
@@ -64,21 +149,34 @@ pub fn run(query: &str, limit: usize, category: Option<&str>, tags: &[String], u
         Err(error) => return fail("search_error", format!("{error:#}"), use_json),
     };
 
+    // A user may sign out or switch accounts while a large snapshot is being
+    // indexed. Check the pinned session immediately before publishing results.
+    if let Some(account) = &account {
+        if let Err(error) = account.check() {
+            return finish(Err(error), use_json);
+        }
+    }
+
     let result_count = results.len();
 
     if use_json {
         let output = SearchOutput {
-            results: results
-                .iter()
-                .map(|(prompt, score)| SearchResultOutput {
-                    prompt: PromptSummary::from(prompt),
-                    score: *score,
+            results: results.into_iter()
+                .map(|(prompt, score)| {
+                    let membership = memberships.remove(&prompt.id);
+                    SearchResultOutput {
+                        prompt: PromptSummary::from(&prompt),
+                        score,
+                        source: membership.as_ref().map_or("local", |m| m.source),
+                        prompt_source: membership.as_ref().and_then(|m| m.prompt_source),
+                        sources: membership.map_or_else(Vec::new, |m| m.sources),
+                    }
                 })
                 .collect(),
             query: query.to_string(),
             count: result_count,
-            authenticated: false,
-            offline: None,
+            authenticated: personal,
+            offline: scope.offline.then_some(true),
         };
         match serde_json::to_string_pretty(&output) {
             Ok(json) => println!("{}", json),
@@ -90,7 +188,9 @@ pub fn run(query: &str, limit: usize, category: Option<&str>, tags: &[String], u
         } else {
             println!("Search results for \"{}\" ({} found):\n", query, result_count);
             for (prompt, score) in &results {
-                println!("  {} - {} (score: {:.2})", prompt.id, prompt.title, score);
+                let origin = memberships.get(&prompt.id)
+                    .map(|m| format!(" [{}]", m.source)).unwrap_or_default();
+                println!("  {} - {}{} (score: {:.2})", prompt.id, prompt.title, origin, score);
                 if let Some(desc) = &prompt.description {
                     let truncated = if desc.chars().nth(60).is_some() {
                         format!("{}...", desc.chars().take(57).collect::<String>())

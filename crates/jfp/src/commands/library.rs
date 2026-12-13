@@ -1,5 +1,5 @@
-//! Account library discovery. Only summaries are retained between pages, and
-//! private results are never written to the public SQLite catalog.
+//! Account library discovery. Search keeps complete records in memory; list
+//! retains only summaries. Private results never enter the public catalog.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::auth::{Access, Failure, Result, secure_web_url};
 use super::list::Entry;
 use crate::storage::Database;
-use crate::types::PromptSummary;
+use crate::types::{Prompt, PromptSummary};
 
 const INVALID: Failure = Failure(
     "invalid_response",
@@ -34,6 +34,25 @@ pub(super) enum Source {
     Mine,
     Saved,
     Pack,
+}
+
+pub(super) struct Record {
+    pub prompt: Prompt,
+    pub sources: Vec<Source>,
+    /// A public bookmark has a local document; cloud records are resolved
+    /// through the account detail endpoint, even if a local ID shadows them.
+    pub public: bool,
+}
+
+pub(super) struct Records {
+    pub records: Vec<Record>,
+    reader: Reader,
+}
+
+impl Records {
+    pub(super) fn check(&self) -> Result<()> {
+        self.reader.check()
+    }
 }
 
 pub(super) struct Reader {
@@ -261,7 +280,7 @@ fn safe_id(id: &str) -> bool {
 }
 
 impl LibraryPrompt {
-    fn into_entry(self) -> Result<Entry> {
+    fn into_record(self, include_body: bool) -> Result<Record> {
         if !safe_id(&self.id) || self.title.trim().is_empty() || self.content.trim().is_empty() {
             return Err(INVALID);
         }
@@ -271,24 +290,23 @@ impl LibraryPrompt {
             | "debugging" | "communication" => category,
             _ => "workflow".to_owned(),
         };
-        Ok(Entry {
-            summary: PromptSummary {
-                id: self.id,
-                title: self.title,
-                description: self.description,
-                category: Some(category),
-                tags: self.tags,
-                featured: self
-                    .featured
-                    .or_else(|| self.metadata.and_then(|m| m.featured))
-                    .unwrap_or(false),
-            },
+        let content = if include_body { self.content } else { String::new() };
+        let mut prompt = Prompt::new(self.id, self.title, content);
+        prompt.description = self.description;
+        prompt.category = Some(category);
+        prompt.tags = self.tags;
+        prompt.featured = self.featured
+            .or_else(|| self.metadata.and_then(|m| m.featured))
+            .unwrap_or(false);
+        Ok(Record {
+            prompt,
             sources: self.sources,
+            public: false,
         })
     }
 }
 
-fn public_bookmark(id: &str, db: &mut Option<Database>) -> Result<PromptSummary> {
+fn public_bookmark(id: &str, db: &mut Option<Database>) -> Result<Prompt> {
     let error = || {
         Failure(
             "registry_error",
@@ -301,16 +319,18 @@ fn public_bookmark(id: &str, db: &mut Option<Database>) -> Result<PromptSummary>
     db.as_ref()
         .and_then(|db| db.get_prompt(id).ok().flatten())
         .filter(|p| !p.is_local && p.saved_at.is_none())
-        .as_ref()
-        .map(PromptSummary::from)
         .ok_or_else(error)
 }
 
-pub(super) fn entries(mine: bool, saved: bool) -> Result<Vec<Entry>> {
+pub(super) fn records(mine: bool, saved: bool, pack: bool) -> Result<Records> {
+    load_records(mine, saved, pack, true)
+}
+
+fn load_records(mine: bool, saved: bool, pack: bool, include_body: bool) -> Result<Records> {
     let mut reader = Reader::new()?;
-    let mut entries: Vec<Entry> = Vec::new();
+    let mut entries: Vec<Record> = Vec::new();
     let mut index = HashMap::new();
-    if mine {
+    if mine || pack {
         reader.read("prompts", |row| {
             let prompt: LibraryPrompt = serde_json::from_value(row).map_err(|_| INVALID)?;
             if prompt.sources.is_empty()
@@ -319,9 +339,9 @@ pub(super) fn entries(mine: bool, saved: bool) -> Result<Vec<Entry>> {
             {
                 return Err(INVALID);
             }
-            let mut entry = prompt.into_entry()?;
+            let mut entry = prompt.into_record(include_body)?;
             if index
-                .insert(entry.summary.id.clone(), entries.len())
+                .insert(entry.prompt.id.clone(), entries.len())
                 .is_some()
             {
                 return Err(INVALID);
@@ -356,19 +376,25 @@ pub(super) fn entries(mine: bool, saved: bool) -> Result<Vec<Entry>> {
                 if prompt.id != id {
                     return Err(INVALID);
                 }
-                let summary = prompt.into_entry()?.summary;
+                let prompt = prompt.into_record(include_body)?.prompt;
                 if let Some(i) = pos {
-                    entries[i].summary = summary;
+                    entries[i].prompt = prompt;
                 } else {
-                    entries.push(Entry {
-                        summary,
+                    entries.push(Record {
+                        prompt,
                         sources: vec![Source::Saved],
+                        public: false,
                     });
                 }
             } else if pos.is_none() {
-                entries.push(Entry {
-                    summary: public_bookmark(&id, &mut db)?,
+                let mut prompt = public_bookmark(&id, &mut db)?;
+                if !include_body {
+                    prompt.content.clear();
+                }
+                entries.push(Record {
+                    prompt,
                     sources: vec![Source::Saved],
+                    public: true,
                 });
             }
             if let Some(i) = pos {
@@ -380,6 +406,14 @@ pub(super) fn entries(mine: bool, saved: bool) -> Result<Vec<Entry>> {
     reader.access.check()?;
     entries.retain(|e| {
         (mine && e.sources.contains(&Source::Mine)) || (saved && e.sources.contains(&Source::Saved))
+            || (pack && e.sources.contains(&Source::Pack))
     });
-    Ok(entries)
+    Ok(Records { records: entries, reader })
+}
+
+pub(super) fn entries(mine: bool, saved: bool) -> Result<Vec<Entry>> {
+    Ok(load_records(mine, saved, false, false)?.records.into_iter().map(|record| Entry {
+        summary: PromptSummary::from(&record.prompt),
+        sources: record.sources,
+    }).collect())
 }

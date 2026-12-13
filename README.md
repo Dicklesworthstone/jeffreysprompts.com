@@ -350,6 +350,48 @@ scopes. `jfp save <id>` uses the Pro bookmark API and updates saved membership
 without discarding ownership, and saves serialize with syncs to avoid publishing
 an older library over a newly saved prompt.
 
+### Native account search and export
+
+The Rust CLI can search owned prompts and bookmarks online, including words in
+the full prompt body. Filters apply before the result limit. Combine `--mine`
+and `--saved` for both scopes, or use `--all` to include installed packs and the
+public/local catalog in the same ranked results:
+
+```bash
+jfp search "release review" --mine --json
+jfp search "release review" --mine --saved --tag review --limit 5
+jfp search "release review" --all
+jfp search "release review" --local
+```
+
+Account results include their memberships and, when the service identifies the
+origin, a `promptSource` value for `show`, `render`, `copy`, or `export`.
+Public bookmarks use `promptSource: "registry"` to keep the published version
+selected even when a local scratchpad prompt has the same ID. Pass that source
+to the consuming command, for example `jfp show idea-wizard --prompt-source registry`.
+Registry lookups use the installed public catalog and work offline; the default
+lookup and `--prompt-source local` continue to include local overrides.
+Ordinary searches and `--local` use the installed catalog without signing in or
+contacting the account service. Offline account snapshots remain a Bun CLI
+feature; native account searches require a connection.
+
+Native exports accept account prompt IDs alongside public/local IDs. The default
+lookup tries the installed catalog first, then a user document for UUIDs, and
+finally a premium document when the user lookup returns not found. An explicit
+source keeps the selection unambiguous:
+
+```bash
+jfp export <account-prompt-id> --prompt-source user --stdout
+jfp export <account-prompt-id> --prompt-source premium --inputs inputs.json --output-dir ./prepared
+jfp export idea-wizard <account-prompt-id> --bundle release-review --stdout
+```
+
+All selected documents and prepared inputs must resolve before export starts.
+Private documents stay out of the installed SQLite catalog, retain their account
+attribution, and are checked against the active session before publication.
+`--all`, curated bundles, and workflows continue to use the installed catalog;
+account exports require explicit prompt IDs.
+
 ### Local Markdown prompts
 
 With the Bun CLI, save a Markdown file in `~/.config/jfp/local/` to use it with

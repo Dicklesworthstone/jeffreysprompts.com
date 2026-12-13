@@ -73,6 +73,26 @@ enum Commands {
         /// Search query
         query: String,
 
+        /// Search prompts you own in your online account library
+        #[arg(long)]
+        mine: bool,
+
+        /// Search bookmarks in your online account library
+        #[arg(long)]
+        saved: bool,
+
+        /// Search the installed catalog and all account library memberships
+        #[arg(long)]
+        all: bool,
+
+        /// Search only the installed public and local catalog, without using a session
+        #[arg(long)]
+        local: bool,
+
+        /// Avoid network access (account snapshots are not yet supported natively)
+        #[arg(long)]
+        offline: bool,
+
         /// Filter by category
         #[arg(long, short)]
         category: Option<String>,
@@ -91,7 +111,7 @@ enum Commands {
         /// Prompt ID
         id: String,
 
-        /// Select local, user, or premium prompts. By default, try local first, then user for UUIDs.
+        /// Select local, registry (without local overrides), user, or premium. Defaults to local, then user/premium for UUIDs.
         #[arg(long, value_enum)]
         prompt_source: Option<PromptSource>,
 
@@ -105,7 +125,7 @@ enum Commands {
         /// Prompt ID
         id: String,
 
-        /// Select local, user, or premium prompts. By default, try local first, then user for UUIDs.
+        /// Select local, registry (without local overrides), user, or premium. Defaults to local, then user/premium for UUIDs.
         #[arg(long, value_enum)]
         prompt_source: Option<PromptSource>,
 
@@ -123,7 +143,7 @@ enum Commands {
         /// Prompt ID
         id: String,
 
-        /// Select local, user, or premium prompts. By default, try local first, then user for UUIDs.
+        /// Select local, registry (without local overrides), user, or premium. Defaults to local, then user/premium for UUIDs.
         #[arg(long, value_enum)]
         prompt_source: Option<PromptSource>,
 
@@ -157,6 +177,10 @@ enum Commands {
     Export {
         /// Prompt IDs to export (or 'all')
         ids: Vec<String>,
+
+        /// Select local, registry (without local overrides), user, or premium documents
+        #[arg(long, value_enum)]
+        prompt_source: Option<PromptSource>,
 
         /// Export every prompt
         #[arg(long, conflicts_with = "ids")]
@@ -501,8 +525,9 @@ fn main() -> ExitCode {
         Commands::List { category, tag, featured, mine, saved, limit } => {
             commands::list::run(category, tag, featured, mine, saved, limit, use_json)
         }
-        Commands::Search { query, limit, category, tag } => {
-            commands::search::run(&query, limit, category.as_deref(), &tag, use_json)
+        Commands::Search { query, limit, category, tag, mine, saved, all, local, offline } => {
+            commands::search::run(&query, limit, category.as_deref(), &tag,
+                commands::search::Scope { mine, saved, all, local, offline }, use_json)
         }
         Commands::Show { id, raw, prompt_source } => {
             commands::show::run(&id, prompt_source, raw, use_json)
@@ -540,10 +565,10 @@ fn main() -> ExitCode {
         Commands::Copy { id, fill, variables, prompt_source } => {
             commands::copy::run(&id, prompt_source, fill, variables, use_json)
         }
-        Commands::Export { ids, all, workflow, inputs, fill, bundle, format, output_dir, stdout } => {
+        Commands::Export { ids, prompt_source, all, workflow, inputs, fill, bundle, format, output_dir, stdout } => {
             // A redirected --stdout is a document stream unless JSON was explicitly requested.
             let json_output = cli.json || (use_json && !stdout);
-            commands::export::run(ids, all, workflow, inputs.as_deref(), fill, bundle, &format, output_dir, stdout, json_output)
+            commands::export::run(ids, prompt_source, all, workflow, inputs.as_deref(), fill, bundle, &format, output_dir, stdout, json_output)
         }
         Commands::ExportJsonl { path } => {
             commands::recovery::run(
