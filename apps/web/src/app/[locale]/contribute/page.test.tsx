@@ -4,6 +4,7 @@ import { PromptSchema } from "@jeffreysprompts/core/prompts";
 import { ToastProvider } from "@/components/ui/toast";
 import { CONTRIBUTION_DRAFT_KEY, createContributionDraft } from "@/lib/contribution-draft";
 import * as clipboard from "@/lib/clipboard";
+import * as communityData from "@/lib/swap-meet/data";
 import ContributePage from "./page";
 
 const navigation = vi.hoisted(() => ({ query: "" }));
@@ -297,7 +298,7 @@ it("resumes each community fork separately and credits its source at submission"
   view.rerender(editor());
   expect(screen.getByLabelText(/^Title$/)).toHaveValue("My adapted review");
 
-  vi.spyOn(window, "confirm").mockReturnValue(true);
+  vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
   fireEvent.click(screen.getByRole("button", { name: "Reset fork" }));
   expect(screen.getByLabelText(/^Title$/)).toHaveValue("Ultimate Code Review Assistant");
   navigation.query = "fork=missing";
@@ -306,4 +307,28 @@ it("resumes each community fork separately and credits its source at submission"
   navigation.query = "";
   view.rerender(editor());
   expect(screen.getByLabelText(/^Title$/)).toHaveValue("Unrelated draft");
+});
+
+it("keeps declared variables, defaults and usage guidance when forking a community template", () => {
+  const source = {
+    ...communityData.getCommunityPrompt("comm-2")!,
+    id: "typed-community-source", title: "Typed community template",
+    content: "Review {{SOURCE}} in {{MODE}} mode before publishing the change.",
+    variables: [
+      { name: "SOURCE", label: "Source code", type: "file" as const, required: true, description: "Code to review" },
+      { name: "MODE", label: "Review mode", type: "select" as const, required: true, options: ["quick", "full"], default: "full" },
+    ],
+    whenToUse: ["Before publishing a change"], tips: ["Include relevant source files"],
+  };
+  vi.spyOn(communityData, "getCommunityPrompt").mockReturnValue(source);
+  navigation.query = `fork=${source.id}`;
+  render(<ToastProvider><ContributePage /></ToastProvider>);
+  expect(screen.getByLabelText("Input type for SOURCE")).toHaveValue("file");
+  expect(screen.getByLabelText("Label for SOURCE")).toHaveValue("Source code");
+  expect(screen.getByLabelText("Input type for MODE")).toHaveValue("select");
+  expect(screen.getByLabelText("Choices for MODE")).toHaveValue("quick\nfull");
+  expect(screen.getByLabelText("Default value for MODE")).toHaveValue("full");
+  expect(definition().variables).toEqual(source.variables);
+  expect(definition().whenToUse).toEqual(source.whenToUse);
+  expect(definition().tips).toEqual(source.tips);
 });

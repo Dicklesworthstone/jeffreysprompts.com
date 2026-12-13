@@ -19,7 +19,8 @@ function getCodeFence(content: string): string {
 }
 
 /** Generate SKILL.md content for a single prompt. */
-export function generateSkillMd(prompt: Prompt): string {
+export function generateSkillMd(prompt: Prompt, options: { sourceUrl?: string } = {}): string {
+  const sourceUrl = options.sourceUrl ?? `https://jeffreysprompts.com/prompts/${prompt.id}`;
   const frontmatter = [
     "---",
     `name: ${escapeYamlValue(prompt.id)}`,
@@ -28,7 +29,8 @@ export function generateSkillMd(prompt: Prompt): string {
     `author: ${escapeYamlValue(prompt.author)}`,
     `category: ${escapeYamlValue(prompt.category)}`,
     `tags: [${prompt.tags.map((t) => `"${escapeYamlArrayItem(t)}"`).join(", ")}]`,
-    `source: https://jeffreysprompts.com/prompts/${prompt.id}`,
+    // Keep existing catalog files byte-stable; quote an explicit attribution URL.
+    `source: ${options.sourceUrl === undefined ? sourceUrl : escapeYamlValue(sourceUrl)}`,
     "x_jfp_generated: true",
     "---",
     "",
@@ -55,7 +57,7 @@ export function generateSkillMd(prompt: Prompt): string {
   }
 
   content.push("---", "");
-  content.push(`*From [JeffreysPrompts.com](https://jeffreysprompts.com/prompts/${prompt.id})*`, "");
+  content.push(`*From [JeffreysPrompts.com](${sourceUrl})*`, "");
   return frontmatter + content.join("\n");
 }
 

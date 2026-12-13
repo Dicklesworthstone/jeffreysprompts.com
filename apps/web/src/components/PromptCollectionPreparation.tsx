@@ -21,11 +21,13 @@ export interface PromptCollectionPreparationProps {
   exportId?: string;
   bundle?: Bundle;
   copyLabel?: string;
+  /** Public source for a single prompt supplied outside the curated registry. */
+  sourceUrl?: string;
 }
 
 /** Prepare one authorized selection locally, independently of reusable templates. */
 export function PromptCollectionPreparation(props: PromptCollectionPreparationProps) {
-  const identity = JSON.stringify([props.exportId, props.bundle?.id, props.title, props.promptIds]);
+  const identity = JSON.stringify([props.exportId, props.bundle?.id, props.title, props.promptIds, props.sourceUrl]);
   return <PreparedCollection key={identity} {...props} />;
 }
 
@@ -46,7 +48,7 @@ function download(blob: Blob, filename: string) {
 }
 
 function PreparedCollection({
-  promptIds, promptsMap, title, exportId, bundle, copyLabel,
+  promptIds, promptsMap, title, exportId, bundle, copyLabel, sourceUrl,
 }: PromptCollectionPreparationProps) {
   const { success, error } = useToast();
   const [busy, setBusy] = useState(false);
@@ -70,7 +72,7 @@ function PreparedCollection({
   const unavailable = promptIds.filter((id) => !promptsMap.has(id));
 
   const markdown = () => single
-    ? generatePromptMarkdown(prepared[0])
+    ? generatePromptMarkdown(prepared[0], { sourceUrl })
     : generateBundleMarkdown(prepared, bundle ?? title);
 
   async function handleCopy() {
@@ -106,7 +108,7 @@ function PreparedCollection({
       } else {
         const content = format === "md" ? markdown()
           : bundle ? generateBundleSkillMd(bundle, (_promptId, index) => prepared[index])
-            : generateSkillMd(prepared[0]);
+            : generateSkillMd(prepared[0], { sourceUrl });
         download(new Blob([content], { type: "text/markdown; charset=utf-8" }),
           `${id}-prepared.${format === "skill" ? "SKILL.md" : "md"}`);
       }

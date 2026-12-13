@@ -6,7 +6,7 @@
  * Shows full prompt details with author info, ratings, and related prompts.
  */
 
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useMemo } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { useLocale } from "next-intl";
@@ -26,6 +26,7 @@ import {
   ThumbsUp,
   ThumbsDown,
   GitFork,
+  Download,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -41,8 +42,11 @@ import { copyToClipboard } from "@/lib/clipboard";
 import { localizeHref } from "@/i18n/config";
 import { CommunityPromptCard } from "@/components/swap-meet/CommunityPromptCard";
 import { ClientDate } from "@/components/ClientDate";
+import { PromptCollectionPreparation } from "@/components/PromptCollectionPreparation";
 import type { CommunityPrompt } from "@/lib/swap-meet/types";
-import { getCommunityPrompt, getRelatedCommunityPrompts } from "@/lib/swap-meet/data";
+import { communityPromptToPrompt, getCommunityPrompt, getCommunityPromptSourceUrl, getRelatedCommunityPrompts } from "@/lib/swap-meet/data";
+import { generatePromptMarkdown } from "@jeffreysprompts/core/export/markdown";
+import { generateSkillMd } from "@jeffreysprompts/core/export/skill-document";
 
 function formatNumber(num: number): string {
   if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`;
@@ -69,6 +73,14 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
   const { success, error: toastError } = useToast();
   const [copied, setCopied] = useState(false);
   const prompt = getCommunityPrompt(promptId);
+  const template = useMemo(() => prompt ? communityPromptToPrompt(prompt) : null, [prompt]);
+  const sourceUrl = getCommunityPromptSourceUrl(promptId);
+  const promptIds = useMemo(() => template ? [template.id] : [], [template]);
+  const promptsMap = useMemo(() => new Map(template ? [[template.id, template]] : []), [template]);
+  const templateDownloads = useMemo(() => template ? {
+    markdown: "data:text/markdown;charset=utf-8," + encodeURIComponent(generatePromptMarkdown(template, { sourceUrl })),
+    skill: "data:text/markdown;charset=utf-8," + encodeURIComponent(generateSkillMd(template, { sourceUrl })),
+  } : null, [template, sourceUrl]);
   const { userRating, rate, remove, loading: ratingPending, error: ratingError } = useRating({
     contentType: "community-prompt", contentId: promptId, enabled: !!prompt,
   });
@@ -276,7 +288,7 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
                     ) : (
                       <>
                         <Copy className="mr-2 h-4 w-4" />
-                        Copy
+                        Copy template
                       </>
                     )}
                   </Button>
@@ -301,7 +313,7 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
               ) : (
                 <>
                   <Copy className="mr-2 h-5 w-5" />
-                  Copy Prompt
+                  Copy Prompt Template
                 </>
               )}
             </Button>
@@ -317,6 +329,46 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
               Share
             </Button>
           </div>
+
+          {template && templateDownloads && (
+            <>
+              <div className="mb-8 space-y-3">
+                <div className="flex flex-wrap gap-3">
+                  <Button variant="outline" asChild>
+                    <a download={`${template.id}.md`} href={templateDownloads.markdown}>
+                      <Download className="mr-2 h-4 w-4" />
+                      Download original Markdown
+                    </a>
+                  </Button>
+                  <Button variant="outline" asChild>
+                    <a download={`${template.id}.SKILL.md`} href={templateDownloads.skill}>
+                      <Download className="mr-2 h-4 w-4" />
+                      Download original SKILL.md
+                    </a>
+                  </Button>
+                </div>
+                <p className="text-sm text-neutral-600 dark:text-neutral-400">
+                  Original downloads keep the reusable template. To install a skill, save the downloaded file as{" "}
+                  <code className="break-all">.claude/skills/{template.id}/SKILL.md</code> in your project.
+                </p>
+              </div>
+              <section aria-labelledby="prepare-community-prompt" className="mb-8">
+                <Card>
+                  <CardContent className="space-y-4 p-6">
+                    <h2 id="prepare-community-prompt" className="text-xl font-semibold text-neutral-900 dark:text-white">
+                      Prepare this prompt
+                    </h2>
+                    <PromptCollectionPreparation
+                      title={template.title}
+                      promptIds={promptIds}
+                      promptsMap={promptsMap}
+                      sourceUrl={sourceUrl}
+                    />
+                  </CardContent>
+                </Card>
+              </section>
+            </>
+          )}
 
           {/* Rating Section */}
           <Card className="mb-8">

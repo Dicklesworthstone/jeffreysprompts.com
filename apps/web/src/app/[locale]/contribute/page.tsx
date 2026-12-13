@@ -101,7 +101,15 @@ function ContributionEditor({ source }: { source?: CommunityPrompt }) {
     if (!source) return empty;
     return { ...empty, title: source.title, description: source.description,
       category: source.category, tagsInput: source.tags.join(", "),
-      author: source.author.displayName, content: source.content };
+      author: source.author.displayName, content: source.content,
+      whenToUseInput: source.whenToUse?.join("\n") ?? "",
+      tipsInput: source.tips?.join("\n") ?? "",
+      variables: (source.variables ?? []).map((variable) => ({
+        name: variable.name, label: variable.label, type: variable.type,
+        required: variable.required ?? false, description: variable.description ?? "",
+        optionsText: variable.options?.join("\n") ?? "", defaultValue: variable.default ?? "",
+      })),
+    };
   }, [source]);
   // Resume each fork independently, including when the author opens multiple tabs.
   const draftKey = source ? `${CONTRIBUTION_DRAFT_KEY}:fork:${source.id}` : CONTRIBUTION_DRAFT_KEY;

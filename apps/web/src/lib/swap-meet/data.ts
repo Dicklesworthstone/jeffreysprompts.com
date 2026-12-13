@@ -1,4 +1,28 @@
 import type { CommunityPrompt } from "./types";
+import type { Prompt } from "@jeffreysprompts/core/prompts/types";
+
+/** Adapt a published community template for the shared local preparation/export tools. */
+export function communityPromptToPrompt(prompt: CommunityPrompt): Prompt {
+  return {
+    id: prompt.id,
+    title: prompt.title,
+    description: prompt.description,
+    content: prompt.content,
+    category: prompt.category,
+    tags: [...prompt.tags],
+    author: `${prompt.author.displayName} (@${prompt.author.username})`,
+    version: prompt.version ?? "1.0.0",
+    created: prompt.createdAt.slice(0, 10),
+    updatedAt: prompt.updatedAt.slice(0, 10),
+    variables: prompt.variables,
+    whenToUse: prompt.whenToUse,
+    tips: prompt.tips,
+  };
+}
+
+export function getCommunityPromptSourceUrl(id: string): string {
+  return `https://jeffreysprompts.com/swap-meet/${encodeURIComponent(id)}`;
+}
 
 export const communityPrompts: CommunityPrompt[] = [
   {
@@ -70,7 +94,13 @@ For each issue found, provide:
     title: "Creative Story Generator",
     description: "Generate engaging short stories with compelling characters and plot twists.",
     content:
-      "Write a creative short story with the following elements: [GENRE], [SETTING], [MAIN CHARACTER]. Include: an engaging hook, rising tension, a surprising twist, and a satisfying conclusion. Use vivid imagery and dialogue.",
+      "Write a creative short story with the following elements: {{GENRE}}, {{SETTING}}, {{MAIN_CHARACTER}}. Include: an engaging hook, rising tension, a surprising twist, and a satisfying conclusion. Use vivid imagery and dialogue.",
+    variables: [
+      { name: "GENRE", label: "Genre", type: "text", required: true },
+      { name: "SETTING", label: "Setting", type: "text", required: true },
+      { name: "MAIN_CHARACTER", label: "Main character", type: "text", required: true },
+    ],
+    version: "1.1.0",
     category: "ideation",
     tags: ["creative-writing", "storytelling", "fiction"],
     author: {
@@ -89,7 +119,7 @@ For each issue found, provide:
     },
     featured: false,
     createdAt: "2026-01-09T15:30:00Z",
-    updatedAt: "2026-01-09T15:30:00Z",
+    updatedAt: "2026-12-12",
   },
   {
     id: "comm-3",

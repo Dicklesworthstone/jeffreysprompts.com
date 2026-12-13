@@ -22,7 +22,8 @@ function getCodeFence(content: string): string {
 /**
  * Generate standalone markdown for a single prompt
  */
-export function generatePromptMarkdown(prompt: Prompt): string {
+export function generatePromptMarkdown(prompt: Prompt, options: { sourceUrl?: string } = {}): string {
+  const sourceUrl = options.sourceUrl ?? `https://jeffreysprompts.com/prompts/${prompt.id}`;
   const sections: string[] = [
     `# ${prompt.title}`,
     "",
@@ -66,7 +67,7 @@ export function generatePromptMarkdown(prompt: Prompt): string {
     "",
     "---",
     "",
-    `*From [JeffreysPrompts.com](https://jeffreysprompts.com/prompts/${prompt.id})*`
+    `*From [JeffreysPrompts.com](${sourceUrl})*`
   );
 
   return sections.join("\n") + "\n";

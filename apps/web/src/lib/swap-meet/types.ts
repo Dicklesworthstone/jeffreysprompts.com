@@ -2,7 +2,7 @@
  * Types for the Swap Meet (Community Prompts) feature
  */
 
-import type { PromptCategory } from "@jeffreysprompts/core/prompts/types";
+import type { Prompt, PromptCategory } from "@jeffreysprompts/core/prompts/types";
 
 /**
  * Author information for community prompts
@@ -29,7 +29,7 @@ export interface CommunityPromptStats {
 /**
  * A community-contributed prompt
  */
-export interface CommunityPrompt {
+export interface CommunityPrompt extends Pick<Prompt, "variables" | "whenToUse" | "tips"> {
   id: string;
   title: string;
   description: string;
@@ -41,6 +41,7 @@ export interface CommunityPrompt {
   featured: boolean;
   createdAt: string;
   updatedAt: string;
+  version?: string;
 }
 
 /**
