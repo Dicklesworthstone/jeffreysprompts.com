@@ -486,6 +486,17 @@ prompt with the same ID as a catalog prompt takes precedence on your machine.
 
 ### Use a workflow from the web builder
 
+Choose **Create workflow** in the basket or **Customize as workflow** on a
+bundle to save the selected prompts and open them in the builder. The handoff
+preserves their order, repeated bundle steps, and bundle guidance. Your existing
+draft asks for confirmation before replacement; cancelling keeps the incoming
+definition in **My workflows** for later. The definition is saved before
+navigation, so it remains recoverable if opening the builder fails.
+
+Basket preparation also survives **Back to basket** and closing the sidebar
+within the current page. Changing the selection starts a fresh preparation.
+Filled inputs and extra context remain in memory for that session.
+
 Use **Save to My workflows** to keep a reusable workflow on the current browser/device,
 or **Save as copy** to retain a separate version. The **My workflows** tab lets
 you reopen, duplicate, remove, or download saved definitions. Saving preserves

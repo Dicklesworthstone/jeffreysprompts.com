@@ -1,12 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import type { ComponentType } from "react";
-import { ArrowLeft, Download, Sparkles, Rocket, Code, FileText, Brain, Zap, Package, Star } from "lucide-react";
+import { useState, type ComponentType } from "react";
+import { useRouter } from "next/navigation";
+import { ArrowLeft, Download, Sparkles, Rocket, Code, FileText, Brain, Zap, Package, Star, Workflow } from "lucide-react";
+import { MAX_WORKFLOW_STEPS } from "@jeffreysprompts/core/prompts";
 import { getBundlePrompts, generateBundleSkillMd, type Bundle, type BundleIcon } from "@jeffreysprompts/core/prompts/bundles";
 import { useRegistry } from "@/contexts/registry-context";
 import { localizeHref } from "@/i18n/config";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
+import { handoffWorkflow, workflowFromSelection } from "@/lib/workflow-handoff";
 import { CopyButton } from "@/components/ui/copy-button";
 import { ReportDialog } from "@/components/reporting/ReportDialog";
 import { HistoryTracker } from "@/components/history/HistoryTracker";
@@ -31,6 +36,9 @@ export function BundleDetails({
   locale,
 }: { initialBundle?: Bundle; bundleId?: string; locale: string }) {
   const { bundlesMap, promptsMap, source, initialized } = useRegistry();
+  const router = useRouter();
+  const { success, error } = useToast();
+  const [creatingWorkflow, setCreatingWorkflow] = useState(false);
   const bundle = source === "embedded"
     ? initialBundle ?? bundlesMap.get(bundleId)
     : bundlesMap.get(bundleId);
@@ -50,6 +58,27 @@ export function BundleDetails({
   const installUrl = `https://jeffreysprompts.com/install.sh?${new URLSearchParams({ ids: bundle.promptIds.join(",") })}`;
   const installCommand = `curl -fsSL "${installUrl}" | bash`;
   const skillMdContent = missingPromptIds.length ? null : generateBundleSkillMd(bundle, promptsMap);
+
+  const handleCreateWorkflow = async () => {
+    if (creatingWorkflow) return;
+    setCreatingWorkflow(true);
+    try {
+      const workflow = workflowFromSelection({
+        title: bundle.title,
+        description: bundle.description,
+        promptIds: bundle.promptIds,
+        promptsMap,
+        guidance: bundle.workflow,
+        whenToUse: bundle.whenToUse,
+      });
+      await handoffWorkflow(workflow, () => router.push(localizeHref(locale, "/workflows")));
+      success("Workflow saved", "This bundle is ready to customize in Workflow Builder.");
+    } catch (cause) {
+      error("Could not open workflow", cause instanceof Error ? cause.message : "Please try again.");
+    } finally {
+      setCreatingWorkflow(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-violet-50/50 to-white dark:from-neutral-950 dark:to-neutral-900">
@@ -252,6 +281,21 @@ export function BundleDetails({
 
                 </>
               )}
+
+              <div className="mb-4">
+                <Button
+                  variant="outline"
+                  className="w-full"
+                  onClick={handleCreateWorkflow}
+                  disabled={creatingWorkflow || missingPromptIds.length > 0 || !bundle.promptIds.length || bundle.promptIds.length > MAX_WORKFLOW_STEPS}
+                >
+                  <Workflow className="mr-2 h-4 w-4" />
+                  {creatingWorkflow ? "Creating workflow…" : "Customize as workflow"}
+                </Button>
+                <p className="mt-2 text-xs text-neutral-500 dark:text-neutral-400">
+                  Save a reusable copy with this order and guidance, then edit its steps and notes in Workflow Builder.
+                </p>
+              </div>
 
               {/* Prompt count */}
               <div className="pt-4 border-t dark:border-neutral-700">

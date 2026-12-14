@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import Link from "next/link";
 import { useLocale } from "next-intl";
@@ -18,6 +18,7 @@ import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import { useRegistry } from "@/contexts/registry-context";
 import { downloadWorkflow } from "@/lib/workflow-export";
 import { getSavedWorkflow, removeSavedWorkflow, saveWorkflow, useWorkflowLibrary, type SavedWorkflow } from "@/lib/workflow-library";
+import { finishWorkflowHandoff, readWorkflowHandoff, WORKFLOW_HANDOFF_EVENT } from "@/lib/workflow-handoff";
 
 export default function WorkflowsPage() {
   const { workflows } = useRegistry();
@@ -27,6 +28,31 @@ export default function WorkflowsPage() {
   const { success, error } = useToast();
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [libraryError, setLibraryError] = useState<string | null>(null);
+  const [handoffError, setHandoffError] = useState<string | null>(null);
+  const handledRequest = useRef<string | null>(null);
+
+  const receiveHandoff = useCallback(() => {
+    try {
+      const request = readWorkflowHandoff();
+      if (!request || request.requestId === handledRequest.current || !builder.current) return;
+      handledRequest.current = request.requestId;
+      setHandoffError(null);
+      // The editor reads the saved entry and confirms replacement of its draft.
+      // Cancelling keeps both the current editor and the incoming saved workflow.
+      if (builder.current.openSavedWorkflow(request.savedWorkflowId)) setActiveTab("builder");
+      finishWorkflowHandoff(request.requestId);
+    } catch (cause) {
+      setHandoffError(cause instanceof Error ? cause.message : "Could not open the saved workflow. Find it in My workflows or try again.");
+    }
+  }, []);
+
+  useEffect(() => {
+    // Let the editor and browser library hydrate before considering replacement.
+    if (!library.ready) return;
+    window.addEventListener(WORKFLOW_HANDOFF_EVENT, receiveHandoff);
+    receiveHandoff();
+    return () => window.removeEventListener(WORKFLOW_HANDOFF_EVENT, receiveHandoff);
+  }, [library.ready, receiveHandoff]);
 
   function reportFailure(cause: unknown) {
     const message = cause instanceof Error ? cause.message : "This workflow action could not be completed. Please try again.";
@@ -127,6 +153,18 @@ export default function WorkflowsPage() {
             </button>
           </div>
         </div>
+
+        {handoffError && (
+          <div role="alert" className="mb-6 space-y-3 rounded-lg border border-amber-300 p-4">
+            <p className="text-sm">{handoffError}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={() => { handledRequest.current = null; receiveHandoff(); }}>
+                Retry opening workflow
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setActiveTab("saved")}>View My workflows</Button>
+            </div>
+          </div>
+        )}
 
         {/* Content */}
         {/* Keep the editor mounted while browsing the library so session inputs

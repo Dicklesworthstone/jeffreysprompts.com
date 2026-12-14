@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useRouter } from "next/navigation";
+import { useLocale } from "next-intl";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import {
   X,
@@ -13,11 +15,15 @@ import {
   Sparkles,
   Terminal,
   Share2,
+  Workflow,
 } from "lucide-react";
 import { useBasket } from "@/hooks/use-basket";
 import { Button } from "./ui/button";
 import { useToast } from "./ui/toast";
 import { cn } from "@/lib/utils";
+import { localizeHref } from "@/i18n/config";
+import { handoffWorkflow, workflowFromSelection } from "@/lib/workflow-handoff";
+import { MAX_WORKFLOW_STEPS } from "@jeffreysprompts/core/prompts";
 import { trackEvent } from "@/lib/analytics";
 import { copyToClipboard } from "@/lib/clipboard";
 import { useRegistry } from "@/contexts/registry-context";
@@ -54,12 +60,16 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
   const { items, removeItem, clearBasket } = useBasket();
   const { promptsMap } = useRegistry();
   const { toast } = useToast();
+  const router = useRouter();
+  const locale = useLocale();
   const [copied, setCopied] = useState(false);
   const [, setCopyFlash] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [isMounted, setIsMounted] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [preparing, setPreparing] = useState(false);
+  const [preparationStarted, setPreparationStarted] = useState(false);
+  const [creatingWorkflow, setCreatingWorkflow] = useState(false);
   const prepareButtonRef = useRef<HTMLButtonElement>(null);
   const [basketShare, setBasketShare] = useState<{ selection: string; link: ShareLink } | null>(null);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -183,6 +193,30 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
         message: "Could not copy to clipboard",
         type: "error",
       });
+    }
+  };
+
+  const handleCreateWorkflow = async () => {
+    if (creatingWorkflow) return;
+    setCreatingWorkflow(true);
+    try {
+      const workflow = workflowFromSelection({
+        title: "My prompt workflow",
+        description: "A workflow created from your selected prompts.",
+        promptIds: items,
+        promptsMap,
+      });
+      await handoffWorkflow(workflow, () => router.push(localizeHref(locale, "/workflows")));
+      toast({ type: "success", title: "Workflow saved", message: "Your selection is ready to customize in Workflow Builder." });
+      onClose();
+    } catch (cause) {
+      toast({
+        type: "error",
+        title: "Could not open workflow",
+        message: cause instanceof Error ? cause.message : "Please try again. Your basket has been kept.",
+      });
+    } finally {
+      setCreatingWorkflow(false);
     }
   };
 
@@ -351,7 +385,7 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
                     ref={prepareButtonRef}
                     variant="outline"
                     className="w-full h-11 rounded-xl font-bold border-2"
-                    onClick={() => setPreparing(true)}
+                    onClick={() => { setPreparationStarted(true); setPreparing(true); }}
                     disabled={hasUnavailableItems || items.length > MAX_EXPORT_IDS}
                   >
                     <FileText className="h-4 w-4 mr-2" />
@@ -359,6 +393,18 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
                   </Button>
                   <p className="text-xs text-neutral-500 dark:text-neutral-400">
                     Fill inputs and add context before copying or downloading. The options below export reusable templates.
+                  </p>
+                  <Button
+                    variant="outline"
+                    className="w-full h-11 rounded-xl font-bold border-2"
+                    onClick={handleCreateWorkflow}
+                    disabled={creatingWorkflow || hasUnavailableItems || items.length > MAX_WORKFLOW_STEPS}
+                  >
+                    <Workflow className="h-4 w-4 mr-2" />
+                    {creatingWorkflow ? "Creating workflow…" : "Create workflow"}
+                  </Button>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    Save these prompts as reusable steps, then reorder them and add handoff notes in Workflow Builder.
                   </p>
                   <Button
                     onClick={handleCopyInstallCommand}
@@ -440,28 +486,33 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
         </>
       )}
     </AnimatePresence>
-    <Dialog open={isOpen && preparing} onOpenChange={setPreparing}>
-      <DialogContent
-        size="xl"
-        className="max-h-[90vh] overflow-y-auto"
-        closeButtonLabel="Back to basket"
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          requestAnimationFrame(() => prepareButtonRef.current?.focus());
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>Prepare your basket</DialogTitle>
-          <DialogDescription>Fill each prompt locally, then copy or download the complete prepared collection.</DialogDescription>
-        </DialogHeader>
-        <PromptCollectionPreparation
-          promptIds={items}
-          promptsMap={promptsMap}
-          title="My prompt collection"
-          exportId="basket"
-        />
-      </DialogContent>
-    </Dialog>
+    {preparationStarted && (
+      <PromptCollectionPreparation
+        promptIds={items}
+        promptsMap={promptsMap}
+        title="My prompt collection"
+        exportId="basket"
+        renderContainer={(content) => (
+          <Dialog open={isOpen && preparing} onOpenChange={setPreparing}>
+            <DialogContent
+              size="xl"
+              className="max-h-[90vh] overflow-y-auto"
+              closeButtonLabel="Back to basket"
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                requestAnimationFrame(() => prepareButtonRef.current?.focus());
+              }}
+            >
+              <DialogHeader>
+                <DialogTitle>Prepare your basket</DialogTitle>
+                <DialogDescription>Fill each prompt locally, then copy or download the complete prepared collection.</DialogDescription>
+              </DialogHeader>
+              {content}
+            </DialogContent>
+          </Dialog>
+        )}
+      />
+    )}
     <ShareDialog
       key={selection}
       open={isOpen && sharing}

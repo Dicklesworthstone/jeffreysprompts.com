@@ -18,6 +18,8 @@ import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { ToastProvider } from "@/components/ui/toast";
 import { BasketSidebar } from "./BasketSidebar";
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+
 // Real prompt IDs from the registry
 const REAL_PROMPT_IDS = ["idea-wizard", "readme-reviser", "robot-mode-maker"];
 
@@ -70,6 +72,7 @@ describe("BasketSidebar", () => {
 
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     vi.useFakeTimers({ shouldAdvanceTime: true });
     mockOnClose.mockClear();
     mockCreateObjectURL.mockClear();
@@ -79,6 +82,7 @@ describe("BasketSidebar", () => {
   afterEach(() => {
     vi.useRealTimers();
     localStorage.clear();
+    sessionStorage.clear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -626,6 +630,17 @@ describe("BasketSidebar", () => {
       expect(original).toContain(template.content);
       expect(original).not.toContain("Private release");
       expect(original).not.toContain("Local review notes");
+
+      fireEvent.click(screen.getByRole("button", { name: "Prepare Prompts" }));
+      expect(await screen.findByRole("textbox", { name: "Step 1 Project" })).toHaveValue("Private release");
+      expect(screen.getByRole("textbox", { name: "Step 1 additional context" })).toHaveValue("Local review notes");
+      expect(screen.getByRole("button", { name: "Download prepared Markdown" })).toBeEnabled();
+      expect(Array.from({ length: localStorage.length }, (_, index) => localStorage.getItem(localStorage.key(index)!)).join("")).not.toContain("Private release");
+      expect(sessionStorage.length).toBe(0);
+
+      fireEvent.click(screen.getByRole("button", { name: "Reset filled values" }));
+      expect(screen.getByRole("textbox", { name: "Step 1 Project" })).toHaveValue("");
+      expect(screen.getByRole("button", { name: "Download prepared Markdown" })).toBeDisabled();
     });
 
     it("discards prepared values when another tab replaces the basket selection", async () => {
@@ -645,10 +660,36 @@ describe("BasketSidebar", () => {
       expect(screen.queryByText(/Previous selection only/)).not.toBeInTheDocument();
     });
 
+    it("resumes preparation after closing the basket and resets a changed selection while hidden", async () => {
+      loadCatalog();
+      seedBasket([template.id]);
+      const view = render(<RegistryProvider><TestWrapper>
+        <BasketSidebar isOpen onClose={mockOnClose} />
+      </TestWrapper></RegistryProvider>);
+      await waitFor(() => expect(screen.getByRole("button", { name: "Prepare Prompts" })).toBeEnabled());
+      fireEvent.click(screen.getByRole("button", { name: "Prepare Prompts" }));
+      fireEvent.change(await screen.findByRole("textbox", { name: "Step 1 Project" }), { target: { value: "Resume this session" } });
+      view.rerender(<RegistryProvider><TestWrapper>
+        <BasketSidebar isOpen={false} onClose={mockOnClose} />
+      </TestWrapper></RegistryProvider>);
+      expect(screen.queryByRole("dialog", { name: "Prepare your basket" })).not.toBeInTheDocument();
+      view.rerender(<RegistryProvider><TestWrapper>
+        <BasketSidebar isOpen onClose={mockOnClose} />
+      </TestWrapper></RegistryProvider>);
+      expect(await screen.findByRole("textbox", { name: "Step 1 Project" })).toHaveValue("Resume this session");
+      fireEvent.click(screen.getByRole("button", { name: "Back to basket" }));
+      updateBasketFromAnotherTab([another.id]);
+      fireEvent.click(await screen.findByRole("button", { name: "Prepare Prompts" }));
+      expect(await screen.findByRole("textbox", { name: "Step 1 Project" })).toHaveValue("");
+      expect(screen.getByRole("button", { name: "Download prepared Markdown" })).toBeDisabled();
+      expect(screen.queryByText(/Resume this session/)).not.toBeInTheDocument();
+    });
+
     it("requires the complete selection before opening preparation", () => {
       seedBasket([REAL_PROMPT_IDS[0], "unavailable-basket-prompt"]);
       render(<TestWrapper><BasketSidebar isOpen onClose={mockOnClose} /></TestWrapper>);
       expect(screen.getByRole("button", { name: "Prepare Prompts" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Create workflow" })).toBeDisabled();
       expect(screen.getByRole("button", { name: "MD Files" })).toBeEnabled();
       expect(screen.queryByRole("dialog", { name: "Prepare your basket" })).not.toBeInTheDocument();
     });

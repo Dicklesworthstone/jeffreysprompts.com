@@ -15,6 +15,7 @@ vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ success: mockSucces
 vi.mock("@/components/history/HistoryTracker", () => ({ HistoryTracker: () => null }));
 vi.mock("@/components/reporting/ReportDialog", () => ({ ReportDialog: () => null }));
 vi.mock("@/components/reviews", () => ({ ReviewList: () => null }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
 const review: Prompt = {
   id: "collection-review", title: "Review", description: "Prepare a project review",

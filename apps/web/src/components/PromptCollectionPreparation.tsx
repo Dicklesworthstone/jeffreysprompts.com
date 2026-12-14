@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import JSZip from "jszip";
 import { Copy, Download, Package } from "lucide-react";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
@@ -23,6 +23,8 @@ export interface PromptCollectionPreparationProps {
   copyLabel?: string;
   /** Public source for a single prompt supplied outside the curated registry. */
   sourceUrl?: string;
+  /** Keep session state mounted while a dialog container opens and closes. */
+  renderContainer?: (content: ReactNode) => ReactNode;
 }
 
 /** Prepare one authorized selection locally, independently of reusable templates. */
@@ -48,7 +50,7 @@ function download(blob: Blob, filename: string) {
 }
 
 function PreparedCollection({
-  promptIds, promptsMap, title, exportId, bundle, copyLabel, sourceUrl,
+  promptIds, promptsMap, title, exportId, bundle, copyLabel, sourceUrl, renderContainer,
 }: PromptCollectionPreparationProps) {
   const { success, error } = useToast();
   const [busy, setBusy] = useState(false);
@@ -120,7 +122,7 @@ function PreparedCollection({
     }
   }
 
-  return (
+  const content = (
     <div className="space-y-5">
       <p className="text-sm text-muted-foreground">
         Fill the inputs and add context for this session. These values stay in this tab until you copy or download the prepared content.
@@ -193,4 +195,5 @@ function PreparedCollection({
       )}
     </div>
   );
+  return renderContainer ? renderContainer(content) : content;
 }

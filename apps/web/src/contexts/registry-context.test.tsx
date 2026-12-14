@@ -12,6 +12,8 @@ import { ToastProvider } from "@/components/ui/toast";
 import { RegistryProvider, useRegistry } from "./registry-context";
 import { buildSpotlightDestinations, searchSpotlight } from "@/lib/spotlight-catalog";
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+
 const freshPrompt: Prompt = {
   ...embeddedPrompts[0],
   id: "quasarlattice-blueprint",
