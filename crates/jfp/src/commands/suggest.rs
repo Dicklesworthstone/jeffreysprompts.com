@@ -1,6 +1,6 @@
 //! Task suggestions using SQLite BM25 and an optional offline hash reranker.
 
-mod semantic;
+pub(super) mod semantic;
 
 use std::process::ExitCode;
 

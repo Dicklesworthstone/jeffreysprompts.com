@@ -883,6 +883,8 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "unicode-general-category",
+ "unicode-normalization",
 ]
 
 [[package]]

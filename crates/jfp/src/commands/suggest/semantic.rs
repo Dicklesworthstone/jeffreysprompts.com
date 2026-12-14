@@ -1,7 +1,7 @@
 //! Offline projection used by the TypeScript CLI's semantic search fallback.
 //! Hash whole tokens and character trigrams into a fixed-size unit vector.
 
-pub(super) type Embedding = [f64; 128];
+pub(in crate::commands) type Embedding = [f64; 128];
 
 fn hash(units: &[u16]) -> u32 {
     units.iter().fold(2166136261, |state, &unit| {
@@ -9,7 +9,7 @@ fn hash(units: &[u16]) -> u32 {
     })
 }
 
-pub(super) fn embedding(text: &str) -> Embedding {
+pub(in crate::commands) fn embedding(text: &str) -> Embedding {
     let mut vector = [0.0_f64; 128];
     let text = text.to_lowercase();
     for word in text.split(|c: char| !c.is_alphanumeric() && c != '+' && c != '#') {
@@ -42,7 +42,7 @@ pub(super) fn embedding(text: &str) -> Embedding {
     vector
 }
 
-pub(super) fn similarity(left: &Embedding, right: &Embedding) -> f64 {
+pub(in crate::commands) fn similarity(left: &Embedding, right: &Embedding) -> f64 {
     left.iter().zip(right).map(|(a, b)| a * b).sum()
 }
 

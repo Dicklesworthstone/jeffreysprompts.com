@@ -29,6 +29,10 @@ sha2.workspace = true
 serde_yaml_ng = "0.10"
 rmcp.workspace = true
 
+# Match the shared metadata assistant's Unicode tokenizer.
+unicode-normalization = "0.1"
+unicode-general-category = "1"
+
 # Terminal output
 crossterm.workspace = true
 

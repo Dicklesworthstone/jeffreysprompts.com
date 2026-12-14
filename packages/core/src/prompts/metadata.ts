@@ -192,7 +192,8 @@ function analyzeSimilarity(
     tokenize(buildPromptText(candidate))
   ).slice(0, 8);
 
-  const titleMatch = normalizeTitle(base.title) === normalizeTitle(candidate.title);
+  const normalizedTitle = normalizeTitle(base.title);
+  const titleMatch = normalizedTitle.length > 0 && normalizedTitle === normalizeTitle(candidate.title);
 
   let score = contentScore * 0.7 + tagOverlap * 0.2 + titleOverlap * 0.1;
   score = Math.max(score, contentScore);

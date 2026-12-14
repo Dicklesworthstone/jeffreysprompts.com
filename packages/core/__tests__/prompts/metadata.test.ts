@@ -92,4 +92,16 @@ describe("metadata assistant", () => {
     );
     expect(hasIdeaPair).toBe(true);
   });
+
+  it("does not promote unrelated titles whose ASCII-normalized keys are empty", () => {
+    for (const [titleA, titleB] of [["猫", "犬"], ["🦀", "🚀"], ["!!!", "???"]]) {
+      const first = { ...promptA, id: "first", title: titleA, description: "", content: "", tags: [] };
+      const second = { ...promptB, id: "second", title: titleB, description: "", content: "", tags: [] };
+      const candidates = findDuplicateCandidates([first, second], { minScore: 0.98 });
+      expect(candidates).toEqual([]);
+      const similar = findSimilarPrompts(first, [first, second], { similarityThreshold: 0 });
+      expect(similar[0].titleMatch).toBe(false);
+      expect(similar[0].score).toBe(0);
+    }
+  });
 });

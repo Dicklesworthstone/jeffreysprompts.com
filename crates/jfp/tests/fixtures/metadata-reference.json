@@ -1,0 +1,469 @@
+{
+  "prompts": [
+    {
+      "id": "review",
+      "title": "01 Code Review",
+      "description": "Review café and C++ changes safely",
+      "content": "Review café C++ changes. Check memory safety, performance, and tests.",
+      "category": "refactoring",
+      "tags": [
+        "c++",
+        "perf",
+        "review"
+      ],
+      "author": "Metadata fixture",
+      "version": "1.0.0",
+      "created": "2026-01-01"
+    },
+    {
+      "id": "review-copy",
+      "title": "01 code-review!",
+      "description": "Check memory safety and performance",
+      "content": "Review café C++ changes. Check memory safety, performance, and tests.",
+      "category": "refactoring",
+      "tags": [
+        "performance",
+        "review",
+        "safety"
+      ],
+      "author": "Metadata fixture",
+      "version": "1.0.0",
+      "created": "2026-01-01"
+    },
+    {
+      "id": "tests",
+      "title": "02 Test Design",
+      "description": "Design C# tests from review findings",
+      "content": "Check code changes and design C# tests. Cover memory safety and café Unicode input.",
+      "category": "testing",
+      "tags": [
+        "analysis",
+        "c#",
+        "safety",
+        "testing"
+      ],
+      "author": "Metadata fixture",
+      "version": "1.0.0",
+      "created": "2026-01-01"
+    },
+    {
+      "id": "recipes",
+      "title": "03 Dinner Recipes",
+      "description": "Plan seasonal vegetarian meals",
+      "content": "Choose fresh vegetables and plan a nutritious dinner for the family.",
+      "category": "ideation",
+      "tags": [
+        "cooking",
+        "planning"
+      ],
+      "author": "Metadata fixture",
+      "version": "1.0.0",
+      "created": "2026-01-01"
+    },
+    {
+      "id": "unicode-one",
+      "title": "代码审查",
+      "description": "检查系统可靠性",
+      "content": "审查代码并检查边界条件。",
+      "category": "refactoring",
+      "tags": [
+        "审查"
+      ],
+      "author": "Metadata fixture",
+      "version": "1.0.0",
+      "created": "2026-01-01"
+    },
+    {
+      "id": "unicode-two",
+      "title": "旅行计划",
+      "description": "探索新的城市",
+      "content": "为周末旅行安排酒店和交通。",
+      "category": "ideation",
+      "tags": [
+        "旅行"
+      ],
+      "author": "Metadata fixture",
+      "version": "1.0.0",
+      "created": "2026-01-01"
+    }
+  ],
+  "cases": [
+    {
+      "args": [
+        "tags",
+        "suggest",
+        "review"
+      ],
+      "expected": {
+        "promptId": "review",
+        "promptTitle": "01 Code Review",
+        "suggestions": {
+          "tags": [
+            {
+              "tag": "safety",
+              "score": 1.5145026637808678,
+              "reasons": [
+                "Appears in 2 similar prompts"
+              ]
+            },
+            {
+              "tag": "performance",
+              "score": 0.98,
+              "reasons": [
+                "Appears in 1 similar prompts"
+              ]
+            },
+            {
+              "tag": "analysis",
+              "score": 0.5345026637808677,
+              "reasons": [
+                "Appears in 1 similar prompts"
+              ]
+            },
+            {
+              "tag": "c#",
+              "score": 0.5345026637808677,
+              "reasons": [
+                "Appears in 1 similar prompts"
+              ]
+            },
+            {
+              "tag": "testing",
+              "score": 0.5345026637808677,
+              "reasons": [
+                "Appears in 1 similar prompts"
+              ]
+            },
+            {
+              "tag": "cooking",
+              "score": 0.385166905873286,
+              "reasons": [
+                "Appears in 1 similar prompts"
+              ]
+            }
+          ],
+          "categories": [
+            {
+              "category": "refactoring",
+              "score": 0.98,
+              "reasons": [
+                "Matches 1 similar prompts"
+              ]
+            },
+            {
+              "category": "testing",
+              "score": 0.5345026637808677,
+              "reasons": [
+                "Matches 1 similar prompts"
+              ]
+            },
+            {
+              "category": "ideation",
+              "score": 0.385166905873286,
+              "reasons": [
+                "Matches 1 similar prompts"
+              ]
+            }
+          ],
+          "descriptions": [
+            {
+              "description": "Review café C++ changes. Check memory safety, performance, and tests.",
+              "reason": "Derived from prompt content and top tags"
+            },
+            {
+              "description": "Check memory safety and performance",
+              "reason": "Matches description style from similar prompt \"01 code-review!\""
+            }
+          ]
+        },
+        "similar": [
+          {
+            "id": "review-copy",
+            "title": "01 code-review!",
+            "score": 0.98,
+            "sharedTags": [
+              "review"
+            ],
+            "sharedTokens": [
+              "01",
+              "code",
+              "review",
+              "café",
+              "c++",
+              "changes",
+              "check",
+              "memory"
+            ],
+            "titleMatch": true
+          },
+          {
+            "id": "tests",
+            "title": "02 Test Design",
+            "score": 0.5345026637808677,
+            "sharedTags": [],
+            "sharedTokens": [
+              "code",
+              "review",
+              "café",
+              "changes",
+              "check",
+              "memory",
+              "safety",
+              "tests"
+            ],
+            "titleMatch": false
+          },
+          {
+            "id": "recipes",
+            "title": "03 Dinner Recipes",
+            "score": 0.385166905873286,
+            "sharedTags": [],
+            "sharedTokens": [],
+            "titleMatch": false
+          }
+        ]
+      }
+    },
+    {
+      "args": [
+        "tags",
+        "suggest",
+        "review",
+        "--limit",
+        "2",
+        "--similar",
+        "2",
+        "--threshold",
+        "0.2"
+      ],
+      "mappings": "{\"perf\":\"performance\",\"PERF\":\"speed\",\"performance\":\"speed\",\"analysis\":\"reasoning\"}",
+      "expected": {
+        "promptId": "review",
+        "promptTitle": "01 Code Review",
+        "suggestions": {
+          "tags": [
+            {
+              "tag": "safety",
+              "score": 1.5145026637808678,
+              "reasons": [
+                "Appears in 2 similar prompts"
+              ]
+            },
+            {
+              "tag": "reasoning",
+              "score": 0.5345026637808677,
+              "reasons": [
+                "Appears in 1 similar prompts"
+              ]
+            }
+          ],
+          "categories": [
+            {
+              "category": "refactoring",
+              "score": 0.98,
+              "reasons": [
+                "Matches 1 similar prompts"
+              ]
+            },
+            {
+              "category": "testing",
+              "score": 0.5345026637808677,
+              "reasons": [
+                "Matches 1 similar prompts"
+              ]
+            }
+          ],
+          "descriptions": [
+            {
+              "description": "Review café C++ changes. Check memory safety, performance, and tests.",
+              "reason": "Derived from prompt content and top tags"
+            },
+            {
+              "description": "Check memory safety and performance",
+              "reason": "Matches description style from similar prompt \"01 code-review!\""
+            }
+          ]
+        },
+        "similar": [
+          {
+            "id": "review-copy",
+            "title": "01 code-review!",
+            "score": 0.98,
+            "sharedTags": [
+              "speed",
+              "review"
+            ],
+            "sharedTokens": [
+              "01",
+              "code",
+              "review",
+              "café",
+              "c++",
+              "changes",
+              "check",
+              "memory"
+            ],
+            "titleMatch": true
+          },
+          {
+            "id": "tests",
+            "title": "02 Test Design",
+            "score": 0.5345026637808677,
+            "sharedTags": [],
+            "sharedTokens": [
+              "code",
+              "review",
+              "café",
+              "changes",
+              "check",
+              "memory",
+              "safety",
+              "tests"
+            ],
+            "titleMatch": false
+          }
+        ]
+      }
+    },
+    {
+      "args": [
+        "dedupe",
+        "scan",
+        "--min-score",
+        "0",
+        "--limit",
+        "3"
+      ],
+      "expected": [
+        {
+          "promptA": {
+            "id": "review",
+            "title": "01 Code Review"
+          },
+          "promptB": {
+            "id": "review-copy",
+            "title": "01 code-review!"
+          },
+          "score": 0.98,
+          "reasons": [
+            "Titles normalize to the same text",
+            "Shared tags: review",
+            "Shared tokens: 01, code, review, café, c++"
+          ],
+          "sharedTags": [
+            "review"
+          ],
+          "sharedTokens": [
+            "01",
+            "code",
+            "review",
+            "café",
+            "c++",
+            "changes",
+            "check",
+            "memory"
+          ],
+          "titleMatch": true
+        },
+        {
+          "promptA": {
+            "id": "review",
+            "title": "01 Code Review"
+          },
+          "promptB": {
+            "id": "tests",
+            "title": "02 Test Design"
+          },
+          "score": 0.5345026637808677,
+          "reasons": [
+            "Shared tokens: code, review, café, changes, check"
+          ],
+          "sharedTags": [],
+          "sharedTokens": [
+            "code",
+            "review",
+            "café",
+            "changes",
+            "check",
+            "memory",
+            "safety",
+            "tests"
+          ],
+          "titleMatch": false
+        },
+        {
+          "promptA": {
+            "id": "review-copy",
+            "title": "01 code-review!"
+          },
+          "promptB": {
+            "id": "tests",
+            "title": "02 Test Design"
+          },
+          "score": 0.5192845947492885,
+          "reasons": [
+            "Shared tags: safety",
+            "Shared tokens: code, review, check, memory, safety"
+          ],
+          "sharedTags": [
+            "safety"
+          ],
+          "sharedTokens": [
+            "code",
+            "review",
+            "check",
+            "memory",
+            "safety",
+            "café",
+            "changes",
+            "tests"
+          ],
+          "titleMatch": false
+        }
+      ]
+    },
+    {
+      "args": [
+        "dedupe",
+        "--min-score",
+        "1",
+        "--limit",
+        "50"
+      ],
+      "mappings": "{\"perf\":\"performance\",\"PERF\":\"speed\",\"performance\":\"speed\",\"analysis\":\"reasoning\"}",
+      "expected": [
+        {
+          "promptA": {
+            "id": "review",
+            "title": "01 Code Review"
+          },
+          "promptB": {
+            "id": "review-copy",
+            "title": "01 code-review!"
+          },
+          "score": 0.98,
+          "reasons": [
+            "Titles normalize to the same text",
+            "Shared tags: speed, review",
+            "Shared tokens: 01, code, review, café, c++"
+          ],
+          "sharedTags": [
+            "speed",
+            "review"
+          ],
+          "sharedTokens": [
+            "01",
+            "code",
+            "review",
+            "café",
+            "c++",
+            "changes",
+            "check",
+            "memory"
+          ],
+          "titleMatch": true
+        }
+      ]
+    }
+  ]
+}

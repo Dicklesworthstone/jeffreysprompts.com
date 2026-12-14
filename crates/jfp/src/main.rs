@@ -290,8 +290,42 @@ enum Commands {
     /// List available categories
     Categories,
 
-    /// List available tags
-    Tags,
+    /// List tags or suggest metadata for an installed prompt (Premium)
+    Tags {
+        /// Action: list or suggest
+        #[arg(default_value = "list")]
+        action: String,
+
+        /// Installed or local prompt ID for suggestions
+        id: Option<String>,
+
+        /// Maximum suggested tags (default: 6; suggest only)
+        #[arg(long)]
+        limit: Option<String>,
+
+        /// Maximum similar prompts (default: 5; suggest only)
+        #[arg(long)]
+        similar: Option<String>,
+
+        /// Minimum similarity from 0 to 1 (default: 0.35; suggest only)
+        #[arg(long)]
+        threshold: Option<String>,
+    },
+
+    /// Find likely duplicates in installed and local prompts (Premium)
+    Dedupe {
+        /// Action: scan
+        #[arg(default_value = "scan")]
+        action: String,
+
+        /// Minimum similarity from 0 to 1 (default: 0.85)
+        #[arg(long)]
+        min_score: Option<String>,
+
+        /// Maximum duplicate pairs (default: 50)
+        #[arg(long)]
+        limit: Option<String>,
+    },
 
     /// List published prompt workflows
     Workflows,
@@ -653,37 +687,77 @@ fn main() -> ExitCode {
 
     // Dispatch to command handlers
     match command {
-        Commands::List { category, tag, featured, mine, saved, offline, limit } => {
-            commands::list::run(category, tag, featured, mine, saved, offline, limit, use_json)
-        }
-        Commands::Search { query, limit, category, tag, mine, saved, all, local, offline } => {
-            commands::search::run(&query, limit, category.as_deref(), &tag,
-                commands::search::Scope { mine, saved, all, local, offline }, use_json)
-        }
-        Commands::Show { id, raw, prompt_source } => {
-            commands::show::run(&id, prompt_source, raw, use_json)
-        }
-        Commands::Categories => {
-            commands::categories::run(use_json)
-        }
-        Commands::Tags => {
-            commands::tags::run(use_json)
-        }
-        Commands::About => {
-            commands::about::run(use_json)
-        }
-        Commands::Random { category, tag, copy } => {
-            commands::random::run(category, tag, copy, use_json)
-        }
-        Commands::Open { id } => {
-            commands::open::run(&id, use_json)
-        }
-        Commands::Doctor => {
-            commands::doctor::run(use_json)
-        }
-        Commands::Completion { shell } => {
-            commands::completion::run(&shell, Cli::command())
-        }
+        Commands::List {
+            category,
+            tag,
+            featured,
+            mine,
+            saved,
+            offline,
+            limit,
+        } => commands::list::run(
+            category, tag, featured, mine, saved, offline, limit, use_json,
+        ),
+        Commands::Search {
+            query,
+            limit,
+            category,
+            tag,
+            mine,
+            saved,
+            all,
+            local,
+            offline,
+        } => commands::search::run(
+            &query,
+            limit,
+            category.as_deref(),
+            &tag,
+            commands::search::Scope {
+                mine,
+                saved,
+                all,
+                local,
+                offline,
+            },
+            use_json,
+        ),
+        Commands::Show {
+            id,
+            raw,
+            prompt_source,
+        } => commands::show::run(&id, prompt_source, raw, use_json),
+        Commands::Categories => commands::categories::run(use_json),
+        Commands::Tags {
+            action,
+            id,
+            limit,
+            similar,
+            threshold,
+        } => commands::metadata::tags(
+            &action,
+            id.as_deref(),
+            commands::metadata::TagOptions {
+                limit,
+                similar,
+                threshold,
+            },
+            use_json,
+        ),
+        Commands::Dedupe {
+            action,
+            min_score,
+            limit,
+        } => commands::metadata::dedupe(&action, min_score.as_deref(), limit.as_deref(), use_json),
+        Commands::About => commands::about::run(use_json),
+        Commands::Random {
+            category,
+            tag,
+            copy,
+        } => commands::random::run(category, tag, copy, use_json),
+        Commands::Open { id } => commands::open::run(&id, use_json),
+        Commands::Doctor => commands::doctor::run(use_json),
+        Commands::Completion { shell } => commands::completion::run(&shell, Cli::command()),
         Commands::Config { action, key, value } => {
             commands::config::run(&action, key, value, use_json)
         }
