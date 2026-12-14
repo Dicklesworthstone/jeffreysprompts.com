@@ -4,9 +4,10 @@ import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import { buildScorerIndex, searchScorerIndex, type ScorerIndex } from "@jeffreysprompts/core/search";
 import { searchPrompts } from "@jeffreysprompts/core/search/engine";
 import { communityPrompts } from "./swap-meet/data";
+import type { SavedWorkflow } from "./workflow-library-record";
 
 interface Destination extends Pick<Prompt, "id" | "title" | "description" | "content" | "tags" | "featured"> {
-  kind: "Bundle" | "Workflow" | "Community prompt";
+  kind: "Bundle" | "Workflow" | "Saved workflow" | "Community prompt";
   href: string;
   categories: PromptCategory[];
 }
@@ -36,7 +37,10 @@ const community = indexDestinations(communityPrompts.map((prompt) => ({
   categories: [prompt.category],
 })));
 
-export function buildSpotlightDestinations(bundles: Bundle[], workflows: Workflow[], prompts: Map<string, Prompt>) {
+export function buildSpotlightDestinations(
+  bundles: Bundle[], workflows: Workflow[], prompts: Map<string, Prompt>,
+  savedWorkflows: readonly SavedWorkflow[] = [],
+) {
   function members(ids: string[]) {
     const resolved = ids.flatMap(id => prompts.get(id) ?? []);
     return {
@@ -60,6 +64,15 @@ export function buildSpotlightDestinations(bundles: Bundle[], workflows: Workflo
         id: workflow.id, title: workflow.title, description: workflow.description,
         kind: "Workflow", href: `/workflows/${encodeURIComponent(workflow.id)}`, categories, tags: categories,
         content: [...workflow.whenToUse, ...workflow.steps.map(step => step.note), ...titles].join("\n"),
+      };
+    })),
+    indexDestinations(savedWorkflows.map(({ id, workflow }) => {
+      const { categories, titles } = members(workflow.steps.map(step => step.promptId));
+      return {
+        // The saved entry ID distinguishes copies that share a definition ID.
+        id, title: workflow.title, description: workflow.description,
+        kind: "Saved workflow", href: `/workflows#saved=${encodeURIComponent(id)}`, categories, tags: categories,
+        content: [workflow.id, ...workflow.whenToUse, ...workflow.steps.flatMap(step => [step.promptId, step.note]), ...titles].join("\n"),
       };
     })),
     community,

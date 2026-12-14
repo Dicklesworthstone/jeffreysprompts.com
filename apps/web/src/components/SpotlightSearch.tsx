@@ -21,6 +21,8 @@ import { useIsSmallScreen } from "@/hooks/useIsMobile"
 import { trackHistoryView } from "@/lib/history/client"
 import { copyToClipboard } from "@/lib/clipboard"
 import { getPromptCopyContent } from "@/lib/prompt-copy"
+import { useWorkflowLibrary } from "@/lib/workflow-library"
+import { SAVED_WORKFLOW_LINK_EVENT } from "@/lib/workflow-handoff"
 import { AgenticScan } from "./AgenticScan"
 
 const PromptDetailModal = dynamic(
@@ -162,9 +164,10 @@ export function SpotlightSearch({
   copyOnSelect = true,
 }: SpotlightSearchProps) {
   const { bundles, workflows, featuredPrompts, categories, promptsMap, scorerIndex } = useRegistry()
+  const savedWorkflows = useWorkflowLibrary()
   const locale = useLocale()
-  const destinations = React.useMemo(() => onSelect ? [] : buildSpotlightDestinations(bundles, workflows, promptsMap),
-    [onSelect, bundles, workflows, promptsMap])
+  const destinations = React.useMemo(() => onSelect ? [] : buildSpotlightDestinations(bundles, workflows, promptsMap, savedWorkflows.entries),
+    [onSelect, bundles, workflows, promptsMap, savedWorkflows.entries])
   const availableCategories = React.useMemo(() => {
     const all = new Set(categories)
     for (const { documents } of destinations) {
@@ -207,13 +210,13 @@ export function SpotlightSearch({
   }, [])
 
   // Save search to recent searches
-  const saveRecentSearch = React.useCallback((searchQuery: string) => {
+  const saveRecentSearch = React.useCallback((searchQuery: string, localOnly = false) => {
     if (!searchQuery.trim() || searchQuery.length < 2) return
     setRecentSearches(prev => {
       const filtered = prev.filter(s => s.toLowerCase() !== searchQuery.toLowerCase())
       return [searchQuery, ...filtered].slice(0, MAX_RECENT_SEARCHES)
     })
-    trackHistoryView({ resourceType: "search", searchQuery: searchQuery.trim(), source: "spotlight" })
+    if (!localOnly) trackHistoryView({ resourceType: "search", searchQuery: searchQuery.trim(), source: "spotlight" })
   }, [setRecentSearches])
 
   // Clear recent searches
@@ -231,6 +234,14 @@ export function SpotlightSearch({
 
     async function performSearch() {
       setSelectedKey(null);
+      // Closing clears the results before the debounce timer catches up. A
+      // quick reopen with the same query must start a fresh search even when
+      // the debounced text never changed.
+      if (!isOpen || isSearching) {
+        setResults([]);
+        setIsReranking(false);
+        return;
+      }
       if (!debouncedQuery.trim() && !selectedCategory) {
         if (searchGeneration.cancelled) return;
         setResults([]);
@@ -338,7 +349,7 @@ export function SpotlightSearch({
       searchGeneration.cancelled = true;
       setIsReranking(false);
     };
-  }, [debouncedQuery, semanticMode, selectedCategory, destinations, promptsMap, scorerIndex]);
+  }, [isOpen, isSearching, debouncedQuery, semanticMode, selectedCategory, destinations, promptsMap, scorerIndex]);
 
   // Global keyboard shortcut (Cmd+K / Ctrl+K)
   React.useEffect(() => {
@@ -441,7 +452,7 @@ export function SpotlightSearch({
     async (result: SpotlightResult) => {
       // Save search query to recent searches
       if (query.trim()) {
-        saveRecentSearch(query.trim())
+        saveRecentSearch(query.trim(), "href" in result.item && result.item.kind === "Saved workflow")
       }
       if ("href" in result.item) {
         if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
@@ -876,7 +887,19 @@ export function SpotlightSearch({
                         y: { duration: 0.2, delay: index * 0.02 },
                       }}
                     >
-                      {"href" in result.item ? (
+                      {"href" in result.item && result.item.kind === "Saved workflow" ? (
+                        // Native hash navigation also works in a new tab and
+                        // notifies the builder when it is already mounted.
+                        <a {...option} href={localizeHref(locale, result.item.href)} onClick={(event) => {
+                          void handleSelect(result)
+                          const link = event.currentTarget
+                          if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey &&
+                            link.pathname === window.location.pathname && link.search === window.location.search &&
+                            link.hash === window.location.hash) {
+                            window.dispatchEvent(new Event(SAVED_WORKFLOW_LINK_EVENT))
+                          }
+                        }}>{content}</a>
+                      ) : "href" in result.item ? (
                         <Link {...option} href={localizeHref(locale, result.item.href)} prefetch={false}>{content}</Link>
                       ) : (
                         <button {...option} type="button">{content}</button>

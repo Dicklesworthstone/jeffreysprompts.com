@@ -9,6 +9,7 @@ import { saveWorkflow } from "./workflow-library";
 
 export const WORKFLOW_HANDOFF_KEY = "jfp:workflow-handoff:v1";
 export const WORKFLOW_HANDOFF_EVENT = "jfp:workflow-handoff";
+export const SAVED_WORKFLOW_LINK_EVENT = "jfp:saved-workflow-link";
 
 const handoffSchema = z.object({
   version: z.literal(1),

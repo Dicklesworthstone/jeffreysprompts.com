@@ -15,6 +15,11 @@ import { prompts } from "@jeffreysprompts/core/prompts/registry";
 import { bundles, type Bundle } from "@jeffreysprompts/core/prompts/bundles";
 import { workflows, type Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
+import { saveWorkflow, removeSavedWorkflow, SAVED_WORKFLOW_PREFIX } from "@/lib/workflow-library";
+import { trackHistoryView } from "@/lib/history/client";
+import { SAVED_WORKFLOW_LINK_EVENT } from "@/lib/workflow-handoff";
+
+vi.mock("@/lib/history/client", () => ({ trackHistoryView: vi.fn() }));
 
 const mockWriteText = vi.fn().mockResolvedValue(undefined);
 
@@ -262,6 +267,7 @@ describe("Spotlight catalog destinations", () => {
     cleanup();
     vi.unstubAllGlobals();
     localStorage.clear();
+    window.history.replaceState(null, "", "/");
   });
 
   it("keeps same-ID prompts, bundles, and workflows distinct after a live catalog refresh", async () => {
@@ -306,10 +312,92 @@ describe("Spotlight catalog destinations", () => {
       .toContain("Ultimate Code Review Assistant"));
   });
 
+  it("finds saved workflow copies by their handoff notes and keeps their identities distinct", async () => {
+    const definition = {
+      ...workflows[0], id: "personal-review", title: "My release review",
+      steps: [{ id: "one", promptId: catalogTemplate.id, note: "Check the quasarlatch handoff." }],
+    };
+    const first = await saveWorkflow(definition);
+    const second = await saveWorkflow({ ...definition, title: "Second review" });
+    const { user } = await openCatalogSearch(catalogTemplate);
+    await navigator.clipboard.writeText("Keep clipboard contents");
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "quasarlatch" } });
+    await screen.findByRole("option", { name: /My release review/ });
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(2);
+    expect(options.map(item => item.getAttribute("href")).sort()).toEqual(
+      [first, second].map(entry => `/workflows#saved=${entry.id}`).sort()
+    );
+    expect(new Set(options.map(item => item.id)).size).toBe(2);
+    expect(options.every(item => item.textContent?.includes("Saved workflow"))).toBe(true);
+
+    const selected = document.getElementById(screen.getByRole("combobox").getAttribute("aria-activedescendant")!)!;
+    const click = vi.fn((event: Event) => event.preventDefault());
+    selected.addEventListener("click", click);
+    vi.mocked(trackHistoryView).mockClear();
+    await user.keyboard("{Enter}");
+    expect(click).toHaveBeenCalledOnce();
+    expect(await navigator.clipboard.readText()).toBe("Keep clipboard contents");
+    expect(trackHistoryView).not.toHaveBeenCalled();
+    await waitFor(() => expect(JSON.parse(localStorage.getItem("jfp-recent-searches") ?? "[]"))
+      .toContain("quasarlatch"));
+  });
+
+  it("refreshes saved workflow results after edits in another tab and removal without reopening search", async () => {
+    const entry = await saveWorkflow({
+      ...workflows[0], id: "local-observatory", title: "Observatory review",
+      steps: [{ id: "one", promptId: catalogTemplate.id, note: "Plan the launch." }],
+    });
+    await openCatalogSearch(catalogTemplate);
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "observatory" } });
+    await screen.findByRole("option", { name: /Observatory review/ });
+    const revised = { ...entry, revision: crypto.randomUUID(), workflow: { ...entry.workflow, title: "Observatory launch" } };
+    act(() => {
+      localStorage.setItem(SAVED_WORKFLOW_PREFIX + entry.id, JSON.stringify(revised));
+      window.dispatchEvent(new StorageEvent("storage", { key: SAVED_WORKFLOW_PREFIX + entry.id }));
+    });
+    await screen.findByRole("option", { name: /Observatory launch/ });
+    expect(screen.queryByRole("option", { name: /Observatory review/ })).not.toBeInTheDocument();
+    await act(() => removeSavedWorkflow({ id: entry.id, revision: revised.revision }));
+    await screen.findByText(/No results for/);
+    expect(screen.queryByRole("option")).not.toBeInTheDocument();
+  });
+
+  it("reopens a saved result with the same URL while preserving modified-click navigation", async () => {
+    const entry = await saveWorkflow({
+      ...workflows[0], title: "Orbitglass review",
+      steps: [{ id: "one", promptId: catalogTemplate.id, note: "Review the launch." }],
+    });
+    window.history.replaceState(null, "", `/workflows#saved=${entry.id}`);
+    const { user, trigger } = await openCatalogSearch(catalogTemplate);
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "orbitglass" } });
+    const reopen = vi.fn();
+    window.addEventListener(SAVED_WORKFLOW_LINK_EVENT, reopen);
+    try {
+      const modified = await screen.findByRole("option", { name: /Orbitglass review/ });
+      modified.addEventListener("click", event => event.preventDefault());
+      fireEvent.click(modified, { button: 0, ctrlKey: true });
+      expect(reopen).not.toHaveBeenCalled();
+      await user.click(trigger);
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "orbitglass" } });
+      const option = await screen.findByRole("option", { name: /Orbitglass review/ });
+      option.addEventListener("click", event => event.preventDefault());
+      fireEvent.click(option, { button: 0 });
+      expect(reopen).toHaveBeenCalledOnce();
+      expect(option).toHaveAttribute("href", `/workflows#saved=${entry.id}`);
+    } finally {
+      window.removeEventListener(SAVED_WORKFLOW_LINK_EVENT, reopen);
+    }
+  });
+
   it("keeps prompt-only selection callbacks scoped to the current prompt catalog", async () => {
+    await saveWorkflow({
+      ...workflows[0], title: "Ultimate Code Review Assistant",
+      steps: [{ id: "one", promptId: catalogTemplate.id, note: "A personal workflow" }],
+    });
     await openCatalogSearch(catalogTemplate, { onSelect: vi.fn() });
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "Ultimate Code Review Assistant" } });
     await screen.findByText(/No results for/);
-    expect(screen.queryByRole("option")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("option")).not.toBeInTheDocument());
   });
 });

@@ -18,7 +18,7 @@ import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import { useRegistry } from "@/contexts/registry-context";
 import { downloadWorkflow } from "@/lib/workflow-export";
 import { getSavedWorkflow, removeSavedWorkflow, saveWorkflow, useWorkflowLibrary, type SavedWorkflow } from "@/lib/workflow-library";
-import { finishWorkflowHandoff, readWorkflowHandoff, WORKFLOW_HANDOFF_EVENT } from "@/lib/workflow-handoff";
+import { finishWorkflowHandoff, readWorkflowHandoff, SAVED_WORKFLOW_LINK_EVENT, WORKFLOW_HANDOFF_EVENT } from "@/lib/workflow-handoff";
 
 export default function WorkflowsPage() {
   const { workflows } = useRegistry();
@@ -31,18 +31,31 @@ export default function WorkflowsPage() {
   const [handoffError, setHandoffError] = useState<string | null>(null);
   const handledRequest = useRef<string | null>(null);
 
-  const receiveHandoff = useCallback(() => {
+  const receiveHandoff = useCallback((event?: Event) => {
     try {
-      const request = readWorkflowHandoff();
-      if (!request || request.requestId === handledRequest.current || !builder.current) return;
+      const hash = window.location.hash;
+      const fromLink = event?.type !== WORKFLOW_HANDOFF_EVENT && hash.startsWith("#saved=");
+      if (event?.type === SAVED_WORKFLOW_LINK_EVENT) handledRequest.current = null;
+      // Saved definitions stay in this browser; links carry only the entry ID.
+      const request = fromLink ? {
+        requestId: `link:${hash}`,
+        savedWorkflowId: decodeURIComponent(hash.slice("#saved=".length)),
+      } : readWorkflowHandoff();
+      if (!request) { handledRequest.current = null; setHandoffError(null); return; }
+      if (request.requestId === handledRequest.current || !builder.current) return;
       handledRequest.current = request.requestId;
       setHandoffError(null);
       // The editor reads the saved entry and confirms replacement of its draft.
       // Cancelling keeps both the current editor and the incoming saved workflow.
       if (builder.current.openSavedWorkflow(request.savedWorkflowId)) setActiveTab("builder");
-      finishWorkflowHandoff(request.requestId);
+      if (!fromLink) finishWorkflowHandoff(request.requestId);
     } catch (cause) {
-      setHandoffError(cause instanceof Error ? cause.message : "Could not open the saved workflow. Find it in My workflows or try again.");
+      // An invalid hash is still a navigation. Returning to the previous valid
+      // link must retry it instead of retaining the invalid-link error.
+      if (cause instanceof URIError) handledRequest.current = null;
+      setHandoffError(cause instanceof URIError
+        ? "This saved workflow link is invalid. Choose a workflow from My workflows."
+        : cause instanceof Error ? cause.message : "Could not open the saved workflow. Find it in My workflows or try again.");
     }
   }, []);
 
@@ -50,8 +63,16 @@ export default function WorkflowsPage() {
     // Let the editor and browser library hydrate before considering replacement.
     if (!library.ready) return;
     window.addEventListener(WORKFLOW_HANDOFF_EVENT, receiveHandoff);
+    window.addEventListener(SAVED_WORKFLOW_LINK_EVENT, receiveHandoff);
+    window.addEventListener("hashchange", receiveHandoff);
+    window.addEventListener("popstate", receiveHandoff);
     receiveHandoff();
-    return () => window.removeEventListener(WORKFLOW_HANDOFF_EVENT, receiveHandoff);
+    return () => {
+      window.removeEventListener(WORKFLOW_HANDOFF_EVENT, receiveHandoff);
+      window.removeEventListener(SAVED_WORKFLOW_LINK_EVENT, receiveHandoff);
+      window.removeEventListener("hashchange", receiveHandoff);
+      window.removeEventListener("popstate", receiveHandoff);
+    };
   }, [library.ready, receiveHandoff]);
 
   function reportFailure(cause: unknown) {
