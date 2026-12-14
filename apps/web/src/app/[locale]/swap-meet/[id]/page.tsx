@@ -32,6 +32,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { useRating } from "@/hooks/use-rating";
+import { useAllRatings } from "@/hooks/useAllRatings";
+import { RatingDisplay } from "@/components/ratings/RatingDisplay";
 import { ReportDialog } from "@/components/reporting/ReportDialog";
 import { CommunityBookmarkButton } from "@/components/swap-meet/CommunityBookmarkButton";
 import { useToast } from "@/components/ui/toast";
@@ -81,8 +83,11 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
     markdown: "data:text/markdown;charset=utf-8," + encodeURIComponent(generatePromptMarkdown(template, { sourceUrl })),
     skill: "data:text/markdown;charset=utf-8," + encodeURIComponent(generateSkillMd(template, { sourceUrl })),
   } : null, [template, sourceUrl]);
-  const { userRating, rate, remove, loading: ratingPending, error: ratingError } = useRating({
+  const { summary: ratingSummary, userRating, rate, remove, loading: ratingPending, error: ratingError, refresh: refreshRating } = useRating({
     contentType: "community-prompt", contentId: promptId, enabled: !!prompt,
+  });
+  const { summaries: relatedRatings, loading: relatedRatingsLoading, error: relatedRatingsError, refresh: refreshRelatedRatings } = useAllRatings({
+    contentType: "community-prompt", fresh: true,
   });
   const relatedPrompts: CommunityPrompt[] = getRelatedCommunityPrompts(promptId);
 
@@ -217,11 +222,12 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
                 <ClientDate date={prompt.createdAt} format="date" fallback={formatDate(prompt.createdAt)} />
               </div>
               <div className="flex items-center gap-1">
-                <Star className="h-4 w-4 text-amber-500" fill="currentColor" />
-                <span className="font-medium text-neutral-900 dark:text-white">
-                  {prompt.stats.rating.toFixed(1)}
-                </span>
-                <span>({formatNumber(prompt.stats.ratingCount)} ratings)</span>
+                {ratingSummary && ratingSummary.total > 0 ? (
+                  <RatingDisplay contentType="community-prompt" contentId={prompt.id} summary={ratingSummary} />
+                ) : (
+                  <span>{ratingPending ? "Loading votes…"
+                    : ratingError || !ratingSummary ? "Votes unavailable" : "No votes yet"}</span>
+                )}
               </div>
             </div>
 
@@ -376,6 +382,10 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
               <h3 className="mb-4 text-lg font-semibold text-neutral-900 dark:text-white">
                 Was this prompt helpful?
               </h3>
+              {ratingSummary && ratingSummary.total > 0 && (
+                <RatingDisplay className="mb-4" contentType="community-prompt" contentId={prompt.id}
+                  summary={ratingSummary} variant="detailed" />
+              )}
               <div className="flex items-center gap-4">
                 <Button
                   variant={userRating === "up" ? "default" : "outline"}
@@ -408,7 +418,12 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
                     contentTitle={prompt.title} triggerSize="sm" showLabel />
                 </div>
               </div>
-              {ratingError && <p role="alert" className="mt-3 text-sm text-red-600">{ratingError}</p>}
+              {ratingError && (
+                <div role="alert" className="mt-3 flex flex-wrap items-center gap-3 text-sm text-red-600">
+                  <p>{ratingError}</p>
+                  <Button variant="outline" size="sm" onClick={() => void refreshRating()} disabled={ratingPending}>Reload ratings</Button>
+                </div>
+              )}
             </CardContent>
           </Card>
 
@@ -418,12 +433,21 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
               <h2 className="mb-6 text-2xl font-bold text-neutral-900 dark:text-white">
                 Related Prompts
               </h2>
+              {relatedRatingsError && (
+                <div role="status" className="mb-4 flex flex-wrap items-center gap-3 text-sm">
+                  <p>Related prompt votes could not be refreshed.</p>
+                  <Button variant="outline" size="sm" onClick={() => void refreshRelatedRatings()} disabled={relatedRatingsLoading}>Retry related ratings</Button>
+                </div>
+              )}
               <div className="grid gap-6 sm:grid-cols-2">
                 {relatedPrompts.map((relatedPrompt, index) => (
                   <CommunityPromptCard
                     key={relatedPrompt.id}
                     prompt={relatedPrompt}
                     index={index}
+                    ratingSummary={relatedRatings[relatedPrompt.id] ?? null}
+                    ratingsLoading={relatedRatingsLoading}
+                    ratingsError={!!relatedRatingsError}
                     onClick={(p) => router.push(localizeHref(locale, `/swap-meet/${p.id}`))}
                   />
                 ))}

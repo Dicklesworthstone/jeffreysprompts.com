@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, act , fireEvent} from "@testing-library/react";
 import { CommunityPromptCard } from "./CommunityPromptCard";
 import { COMMUNITY_BOOKMARK_CHANGE_EVENT, COMMUNITY_BOOKMARK_PREFIX, writeCommunityBookmark } from "@/lib/swap-meet/bookmarks";
+import type { RatingSummary } from "@/lib/ratings/rating-store";
 
 vi.mock("framer-motion", () => ({
   motion: {
@@ -66,6 +67,10 @@ const mockPrompt = {
   },
   createdAt: new Date().toISOString(),
 };
+const liveSummary: RatingSummary = {
+  contentType: "community-prompt", contentId: mockPrompt.id,
+  upvotes: 3, downvotes: 1, total: 4, approvalRate: 75, lastUpdated: null,
+};
 
 describe("CommunityPromptCard", () => {
   beforeEach(() => {
@@ -109,11 +114,24 @@ describe("CommunityPromptCard", () => {
     expect(screen.getByText("+1")).toBeInTheDocument();
   });
 
-  it("renders stats (rating, views, copies)", () => {
-    render(<CommunityPromptCard prompt={mockPrompt as never} />);
-    expect(screen.getByText("4.5")).toBeInTheDocument();
-    expect(screen.getByText("(120)")).toBeInTheDocument();
+  it("renders confirmed approval and vote counts without the catalog's seeded star rating", () => {
+    render(<CommunityPromptCard prompt={mockPrompt as never} ratingSummary={liveSummary} />);
+    expect(screen.getByRole("meter", { name: "75% approval rate from 4 votes" })).toBeInTheDocument();
+    expect(screen.queryByText("4.5")).not.toBeInTheDocument();
+    expect(screen.queryByText("(120)")).not.toBeInTheDocument();
     expect(screen.getByText("2.5K")).toBeInTheDocument();
+  });
+
+  it("distinguishes loading, no votes, and unavailable totals while retaining a confirmed snapshot", () => {
+    const view = render(<CommunityPromptCard prompt={mockPrompt as never} ratingSummary={null} ratingsLoading />);
+    expect(screen.getByText("Loading votes…")).toBeInTheDocument();
+    view.rerender(<CommunityPromptCard prompt={mockPrompt as never} ratingSummary={null} />);
+    expect(screen.getByText("No votes yet")).toBeInTheDocument();
+    view.rerender(<CommunityPromptCard prompt={mockPrompt as never} ratingSummary={null} ratingsError />);
+    expect(screen.getByText("Votes unavailable")).toBeInTheDocument();
+    view.rerender(<CommunityPromptCard prompt={mockPrompt as never} ratingSummary={liveSummary} ratingsError />);
+    expect(screen.getByRole("meter", { name: "75% approval rate from 4 votes" })).toBeInTheDocument();
+    expect(screen.queryByText("4.5")).not.toBeInTheDocument();
   });
 
   it("shows Featured badge when featured", () => {

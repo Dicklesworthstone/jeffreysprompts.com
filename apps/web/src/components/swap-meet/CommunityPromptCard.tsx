@@ -13,7 +13,6 @@ import {
   Copy,
   Check,
   ChevronRight,
-  Star,
   Eye,
   Sparkles,
   User,
@@ -22,6 +21,8 @@ import { Card, CardHeader, CardContent, CardFooter } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CommunityBookmarkButton } from "./CommunityBookmarkButton";
+import { RatingDisplay } from "@/components/ratings/RatingDisplay";
+import type { RatingSummary } from "@/lib/ratings/rating-store";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
@@ -32,6 +33,9 @@ interface CommunityPromptCardProps {
   prompt: CommunityPrompt;
   index?: number;
   featured?: boolean;
+  ratingSummary?: RatingSummary | null;
+  ratingsLoading?: boolean;
+  ratingsError?: boolean;
   onCopy?: (prompt: CommunityPrompt) => void;
   onClick?: (prompt: CommunityPrompt) => void;
 }
@@ -76,6 +80,9 @@ export function CommunityPromptCard({
   prompt,
   index = 0,
   featured = false,
+  ratingSummary,
+  ratingsLoading = false,
+  ratingsError = false,
   onCopy,
   onClick,
 }: CommunityPromptCardProps) {
@@ -234,13 +241,12 @@ export function CommunityPromptCard({
 
           {/* Stats Row */}
           <div className="flex items-center gap-4 text-xs text-neutral-500">
-            <div className="flex items-center gap-1">
-              <Star className="h-3.5 w-3.5 text-amber-500" fill="currentColor" />
-              <span className="font-medium text-neutral-700 dark:text-neutral-300">
-                {prompt.stats.rating.toFixed(1)}
-              </span>
-              <span>({formatNumber(prompt.stats.ratingCount)})</span>
-            </div>
+            {ratingSummary && ratingSummary.total > 0 ? (
+              <RatingDisplay contentType="community-prompt" contentId={prompt.id} summary={ratingSummary} />
+            ) : (
+              <span>{ratingsLoading ? "Loading votes…"
+                : ratingsError || ratingSummary === undefined ? "Votes unavailable" : "No votes yet"}</span>
+            )}
             <div className="flex items-center gap-1">
               <Eye className="h-3.5 w-3.5" />
               <span>{formatNumber(prompt.stats.views)}</span>

@@ -12,10 +12,10 @@
 import { ThumbsUp, ThumbsDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useRating } from "@/hooks/use-rating";
-import type { RatingSummary } from "@/lib/ratings/rating-store";
+import type { RatingContentType, RatingSummary } from "@/lib/ratings/rating-store";
 
 interface RatingDisplayProps {
-  contentType: "prompt" | "bundle" | "workflow" | "collection" | "skill";
+  contentType: RatingContentType;
   contentId: string;
   summary?: RatingSummary | null;
   variant?: "compact" | "detailed";

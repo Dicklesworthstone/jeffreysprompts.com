@@ -16,6 +16,9 @@ vi.mock("@/lib/history/client", () => ({ trackHistoryView: vi.fn() }));
 vi.mock("@/hooks/use-rating", () => ({
   useRating: () => ({ userRating: null, rate: vi.fn(), remove: vi.fn(), loading: false, error: null }),
 }));
+vi.mock("@/hooks/useAllRatings", () => ({
+  useAllRatings: () => ({ summaries: {}, loading: false, error: null, refresh: vi.fn() }),
+}));
 vi.mock("@/components/reporting/ReportDialog", () => ({ ReportDialog: () => null }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }));
 

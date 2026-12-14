@@ -36,6 +36,7 @@ import type { CommunityPrompt } from "@/lib/swap-meet/types";
 import { sortByTrending } from "@/lib/discovery/trending";
 import { localizeHref } from "@/i18n/config";
 import { useCommunityBookmarks } from "@/hooks/use-community-bookmarks";
+import { useAllRatings } from "@/hooks/useAllRatings";
 import { communityPrompts } from "@/lib/swap-meet/data";
 
 const PAGE_SIZE = 12;
@@ -70,6 +71,9 @@ export default function SwapMeetPage() {
   const [showFilters, setShowFilters] = useState(false);
 
   const savedIds = useCommunityBookmarks();
+  const { summaries: ratings, loading: ratingsLoading, error: ratingsError, refresh: refreshRatings } = useAllRatings({
+    contentType: "community-prompt", fresh: true,
+  });
   const [savedOnly, setSavedOnly] = useState(false);
   const [resultLimit, setResultLimit] = useState(PAGE_SIZE);
 
@@ -96,14 +100,30 @@ export default function SwapMeetPage() {
     // Sort
     switch (sortBy) {
       case "trending":
-        // Use multi-factor trending algorithm
-        results = sortByTrending(results);
+        // The ranking's quality signal uses confirmed votes too. Its other
+        // engagement inputs remain the published catalog's usage statistics.
+        results = sortByTrending(results.map((prompt) => ({
+          ...prompt,
+          stats: {
+            ...prompt.stats,
+            rating: (ratings[prompt.id]?.approvalRate ?? 0) / 20,
+            ratingCount: ratings[prompt.id]?.total ?? 0,
+          },
+        })));
         break;
       case "newest":
         results.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         break;
       case "top-rated":
-        results.sort((a, b) => b.stats.rating - a.stats.rating);
+        results.sort((a, b) => {
+          const left = ratings[a.id];
+          const right = ratings[b.id];
+          return Number(Boolean(right?.total)) - Number(Boolean(left?.total))
+            || (right?.approvalRate ?? 0) - (left?.approvalRate ?? 0)
+            || (right?.total ?? 0) - (left?.total ?? 0)
+            || b.createdAt.localeCompare(a.createdAt)
+            || a.id.localeCompare(b.id);
+        });
         break;
       case "most-copied":
         results.sort((a, b) => b.stats.copies - a.stats.copies);
@@ -111,7 +131,7 @@ export default function SwapMeetPage() {
     }
 
     return results;
-  }, [searchQuery, selectedCategory, sortBy, savedOnly, savedIds]);
+  }, [searchQuery, selectedCategory, sortBy, savedOnly, savedIds, ratings]);
 
   const visiblePrompts = filteredPrompts.slice(0, resultLimit);
 
@@ -210,6 +230,9 @@ export default function SwapMeetPage() {
                   prompt={prompt}
                   index={index}
                   onClick={handlePromptClick}
+                  ratingSummary={ratings[prompt.id] ?? null}
+                  ratingsLoading={ratingsLoading}
+                  ratingsError={!!ratingsError}
                   featured
                 />
               ))}
@@ -258,7 +281,7 @@ export default function SwapMeetPage() {
 
             {/* Sort Dropdown */}
             <Select value={sortBy} onValueChange={setSortBy}>
-              <SelectTrigger className="w-[160px]">
+              <SelectTrigger className="w-[160px]" aria-label="Sort community prompts">
                 <ArrowUpDown className="mr-2 h-4 w-4" />
                 <SelectValue placeholder="Sort by" />
               </SelectTrigger>
@@ -302,7 +325,7 @@ export default function SwapMeetPage() {
       </section>
 
       {/* Results */}
-      <section className="py-12">
+      <section className="py-12" aria-label="Community prompt results">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           {/* Results Header */}
           <div className="mb-6 flex items-center justify-between">
@@ -316,6 +339,17 @@ export default function SwapMeetPage() {
             </p>
           </div>
 
+          {ratingsLoading && <p role="status" className="mb-4 text-sm text-muted-foreground">Loading community votes…</p>}
+          {ratingsError && (
+            <div role="alert" className="mb-6 flex flex-wrap items-center gap-3 text-sm">
+              <p>Community votes could not be refreshed. Retry to load current totals.</p>
+              <Button variant="outline" size="sm" onClick={() => void refreshRatings()} disabled={ratingsLoading}>Retry ratings</Button>
+            </div>
+          )}
+          {sortBy === "top-rated" && !ratingsLoading && !ratingsError && (
+            <p className="mb-4 text-sm text-muted-foreground">Sorted by approval, then number of votes. Unrated prompts follow.</p>
+          )}
+
           {/* Prompt Grid */}
           {filteredPrompts.length > 0 ? (
             <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
@@ -325,6 +359,9 @@ export default function SwapMeetPage() {
                   prompt={prompt}
                   index={index}
                   onClick={handlePromptClick}
+                  ratingSummary={ratings[prompt.id] ?? null}
+                  ratingsLoading={ratingsLoading}
+                  ratingsError={!!ratingsError}
                 />
               ))}
             </div>

@@ -5,6 +5,7 @@ import { renderHook, waitFor, act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { useAllRatings } from "./useAllRatings";
 import { publishRatingUpdate } from "@/lib/ratings/rating-events";
+import type { RatingContentType, RatingSummary } from "@/lib/ratings/rating-store";
 import {
   setFetchMock,
   mockFetchSuccess,
@@ -13,6 +14,10 @@ import {
 } from "@/test-utils/fetch-fixtures";
 
 const { allRatingsSummaries, allRatingsResponse } = fixtures;
+const communitySummary: RatingSummary = {
+  contentType: "community-prompt", contentId: "idea-wizard",
+  upvotes: 3, downvotes: 1, total: 4, approvalRate: 75, lastUpdated: "2026-01-15T00:00:00Z",
+};
 
 describe("useAllRatings", () => {
   const originalFetch = globalThis.fetch;
@@ -211,5 +216,87 @@ describe("useAllRatings", () => {
     const nonces = fetchMock.mock.calls.slice(1).map(([url]) => new URL(url, "http://localhost").searchParams.get("_refresh"));
     expect(nonces.every((nonce) => nonce !== null)).toBe(true);
     expect(new Set(nonces).size).toBe(5);
+  });
+
+  it("scopes requests and confirmed votes to community prompts even when curated IDs overlap", async () => {
+    let resolveRead!: (response: Response) => void;
+    const fetchMock = vi.fn<(url: string) => Promise<Response>>(
+      () => new Promise<Response>((resolve) => { resolveRead = resolve; }),
+    );
+    setFetchMock(fetchMock);
+    const { result } = renderHook(() => useAllRatings({ contentType: "community-prompt" }));
+    expect(new URL(fetchMock.mock.calls[0][0], "http://localhost").searchParams.get("contentType")).toBe("community-prompt");
+    act(() => publishRatingUpdate({ summary: communitySummary, userRating: "up" }));
+    act(() => publishRatingUpdate({ summary: fixtures.ratingSummaryAfterUpvote, userRating: "up" }));
+    expect(result.current.getRating("idea-wizard")).toEqual(communitySummary);
+
+    await act(async () => resolveRead(new Response(JSON.stringify({
+      summaries: {}, generated_at: "2026-01-15T00:00:00Z",
+    }))));
+    expect(result.current.getRating("idea-wizard")).toEqual(communitySummary);
+    act(() => publishRatingUpdate({
+      summary: { ...communitySummary, upvotes: 0, downvotes: 0, total: 0, approvalRate: 0, lastUpdated: null },
+      userRating: null,
+    }));
+    expect(result.current.getRating("idea-wizard")).toBeNull();
+  });
+
+  it("hides the previous catalog immediately and ignores its late response when the scope changes", async () => {
+    const pending: Array<{ resolve: (response: Response) => void; signal?: AbortSignal | null }> = [];
+    setFetchMock(vi.fn((_url: string, options?: RequestInit) => new Promise<Response>((resolve) => {
+      pending.push({ resolve, signal: options?.signal });
+    })));
+    const { result, rerender } = renderHook(({ contentType }: { contentType: RatingContentType }) => useAllRatings({ contentType }), {
+      initialProps: { contentType: "prompt" },
+    });
+    await act(async () => pending[0].resolve(new Response(JSON.stringify(allRatingsResponse))));
+    expect(result.current.getRating("idea-wizard")).toEqual(allRatingsSummaries["idea-wizard"]);
+    let oldRefresh!: Promise<void>;
+    act(() => { oldRefresh = result.current.refresh(); });
+    rerender({ contentType: "community-prompt" });
+    expect(result.current.getRating("idea-wizard")).toBeNull();
+    expect(result.current.loading).toBe(true);
+    expect(pending[1].signal?.aborted).toBe(true);
+    await act(async () => {
+      pending[1].resolve(new Response(JSON.stringify(allRatingsResponse)));
+      await oldRefresh;
+    });
+    expect(result.current.summaries).toEqual({});
+    await act(async () => pending[2].resolve(new Response(JSON.stringify({
+      summaries: { "idea-wizard": communitySummary }, generated_at: "2026-01-15T00:01:00Z",
+    }))));
+    expect(result.current.getRating("idea-wizard")).toEqual(communitySummary);
+  });
+
+  it("requests a fresh community snapshot on remount so a detail-page vote is visible on return", async () => {
+    let current = communitySummary;
+    const fetchMock = vi.fn(async (url: string) => {
+      const params = new URL(url, "http://localhost").searchParams;
+      const nonce = params.get("_refresh");
+      return new Response(JSON.stringify({
+        summaries: { "idea-wizard": nonce ? current : communitySummary },
+        generated_at: "2026-01-15T00:00:00Z", refresh_nonce: nonce,
+      }));
+    });
+    setFetchMock(fetchMock);
+    const options = { contentType: "community-prompt" as const, fresh: true };
+    const first = renderHook(() => useAllRatings(options));
+    await waitFor(() => expect(first.result.current.loading).toBe(false));
+    first.unmount();
+    current = { ...communitySummary, upvotes: 4, total: 5, approvalRate: 80 };
+    const next = renderHook(() => useAllRatings(options));
+    await waitFor(() => expect(next.result.current.loading).toBe(false));
+    expect(next.result.current.getRating("idea-wizard")).toEqual(current);
+    const queries = fetchMock.mock.calls.map(([url]) => new URL(url, "http://localhost").searchParams);
+    expect(queries.every((params) => params.get("contentType") === "community-prompt" && params.has("_refresh"))).toBe(true);
+    expect(queries[0].get("_refresh")).not.toBe(queries[1].get("_refresh"));
+  });
+
+  it("reports an unavailable snapshot instead of accepting a different catalog's same-named prompt", async () => {
+    setFetchMock(mockFetchSuccess(allRatingsResponse));
+    const { result } = renderHook(() => useAllRatings({ contentType: "community-prompt" }));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.error).toContain("could not be loaded");
+    expect(result.current.getRating("idea-wizard")).toBeNull();
   });
 });
