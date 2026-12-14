@@ -231,18 +231,22 @@ describe("/api/reviews/[id]/vote", () => {
             "x-vercel-forwarded-for": "203.0.113.40",
             "x-forwarded-for": "198.51.100." + attempt,
           },
-          // No cookie: every request receives a newly generated user ID.
+          // No cookie: rejected duplicate admissions never issue another identity.
           body: JSON.stringify({ isHelpful: true }),
         }),
         makeContext(review.id)
       );
-      expect(response.status).toBe(attempt < 30 ? 200 : 429);
+      expect(response.status).toBe(attempt === 0 ? 200 : attempt < 30 ? 409 : 429);
+      if (attempt > 0 && attempt < 30) {
+        expect(await response.json()).toMatchObject({ code: "already_voted" });
+        expect(response.headers.get("set-cookie")).toBeNull();
+      }
       if (attempt === 30) {
         expect(Number(response.headers.get("Retry-After"))).toBeGreaterThan(0);
       }
     }
 
-    expect(getReviewById(review.id)?.helpfulCount).toBe(30);
+    expect(getReviewById(review.id)?.helpfulCount).toBe(1);
     const otherClient = await POST(
       makeRequest("http://localhost/api/reviews/vote-limit/vote", {
         method: "POST",
@@ -255,7 +259,53 @@ describe("/api/reviews/[id]/vote", () => {
       makeContext(review.id)
     );
     expect(otherClient.status).toBe(200);
-    expect(getReviewById(review.id)?.helpfulCount).toBe(31);
+    expect(getReviewById(review.id)?.helpfulCount).toBe(2);
+  });
+
+  it("keeps signed ownership after a cookie reset without merging unrelated clients' votes", async () => {
+    const { review } = submitReview({
+      contentType: "prompt", contentId: "vote-admission-owner", userId: "review-author",
+      rating: "up", content: "A review for checking anonymous vote ownership.",
+    });
+    const vote = (options: { cookie?: string; ip?: string; attempt?: number; isHelpful?: boolean } = {}) => POST(
+      makeRequest(`http://localhost/api/reviews/${review.id}/vote`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json", "user-agent": "ReviewAdmissionTest/1",
+          "x-vercel-forwarded-for": options.ip ?? "198.51.100.60",
+          "x-forwarded-for": "203.0.113." + (options.attempt ?? 0),
+          ...(options.cookie ? { cookie: `${USER_ID_COOKIE_NAME}=${options.cookie}` } : {}),
+        },
+        body: JSON.stringify({ isHelpful: options.isHelpful ?? true, clientFingerprint: `untrusted-${options.attempt}` }),
+      }),
+      makeContext(review.id)
+    );
+    const first = await vote();
+    expect(first.status).toBe(200);
+    const ownerCookie = first.cookies.get(USER_ID_COOKIE_NAME)!.value;
+    const original = await first.json();
+    expect(original.vote).not.toHaveProperty("clientFingerprint");
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const duplicate = await vote({ attempt, isHelpful: false });
+      expect(duplicate.status).toBe(409);
+      expect(duplicate.headers.get("cache-control")).toContain("no-store");
+      expect(duplicate.headers.get("set-cookie")).toBeNull();
+      expect(await duplicate.json()).toMatchObject({ code: "already_voted" });
+    }
+    const unknownOwner = await GET(makeRequest(`http://localhost/api/reviews/${review.id}/vote`, {
+      headers: { "x-vercel-forwarded-for": "198.51.100.60", "user-agent": "ReviewAdmissionTest/1" },
+    }), makeContext(review.id));
+    expect(await unknownOwner.json()).toMatchObject({ vote: null });
+
+    expect((await vote({ ip: "198.51.100.61" })).status).toBe(200);
+    const changed = await vote({ cookie: ownerCookie, ip: "198.51.100.61", isHelpful: false });
+    expect(changed.status).toBe(200);
+    expect((await changed.json()).review).toMatchObject({ helpfulCount: 1, notHelpfulCount: 1 });
+    expect((await vote({ attempt: 4 })).status).toBe(409);
+    const signed = await GET(makeRequest(`http://localhost/api/reviews/${review.id}/vote`, {
+      headers: { cookie: `${USER_ID_COOKIE_NAME}=${ownerCookie}` },
+    }), makeContext(review.id));
+    expect(await signed.json()).toMatchObject({ vote: { isHelpful: false } });
   });
 
   it("keeps the signed user quota when the client IP changes", async () => {

@@ -70,6 +70,7 @@ describe("review mutation quotas", () => {
       const body = operation === "vote" ? { isHelpful: true } : { reason: "Needs moderation" };
       const statuses: Record<number, number> = {};
       let deniedIdentities = 0;
+      let firstVoteCookie: string | undefined;
 
       // This exceeds the real in-memory limiter's bucket capacity. The old
       // parallel user/IP checks admitted new mutations once rejected requests'
@@ -78,6 +79,7 @@ describe("review mutation quotas", () => {
       for (let attempt = 0; attempt < 10_050; attempt += 1) {
         const review = reports[attempt] ?? target;
         const response = await route.POST(request("POST", body, { attempt }), context(review.id));
+        if (attempt === 0 && operation === "vote") firstVoteCookie = response.cookies.get("jfp_uid")?.value;
         statuses[response.status] = (statuses[response.status] ?? 0) + 1;
         if (response.status === 429 && response.headers.has("set-cookie")) deniedIdentities += 1;
       }
@@ -99,7 +101,9 @@ describe("review mutation quotas", () => {
       const otherClient = await route.POST(request("POST", body, { ip: "198.51.100.81" }), context(otherTarget.id));
       expect(otherClient.status).toBe(200);
       vi.setSystemTime(new Date("2026-12-01T12:01:01Z"));
-      const recovered = await route.POST(request("POST", body), context(target.id));
+      // Reuse the signed vote owner: quota expiry permits an update, not a
+      // second vote from the same browser after its cookie has been discarded.
+      const recovered = await route.POST(request("POST", body, { cookie: firstVoteCookie }), context(target.id));
       expect(recovered.status).toBe(200);
     },
     30_000

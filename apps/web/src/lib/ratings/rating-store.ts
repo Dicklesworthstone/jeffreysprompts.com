@@ -409,7 +409,9 @@ export function createRatingStore(config: { url?: string; token?: string } = {
   url: process.env.UPSTASH_REDIS_REST_URL,
   token: process.env.UPSTASH_REDIS_REST_TOKEN,
 }) {
-  const useMemory = config.url === undefined && config.token === undefined;
+  // Only local development may acknowledge process-local votes. Production
+  // must report missing shared persistence instead of losing accepted writes.
+  const useMemory = config.url === undefined && config.token === undefined && process.env.NODE_ENV !== "production";
   let endpoint: string | null = null;
   const token = config.token?.trim() ?? "";
   if (config.url && token) {

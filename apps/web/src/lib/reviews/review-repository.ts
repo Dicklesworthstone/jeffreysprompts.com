@@ -7,7 +7,7 @@ import type {
   ReportedReview, ReviewModerationInput, ReviewModerationResult,
 } from "./review-store";
 
-export { REVIEW_MAX_LENGTH, RESPONSE_MAX_LENGTH } from "./review-store";
+export { REVIEW_MAX_LENGTH, RESPONSE_MAX_LENGTH, ReviewVoteConflictError } from "./review-store";
 export type {
   Review, ReviewSummary, ReviewSortBy, RatingContentType,
   ReportedReview, ReviewModerationInput, ReviewModerationResult,
@@ -158,7 +158,7 @@ local function validReview(r)
 end
 for index, key in ipairs(KEYS) do
   local kind = redis.call('TYPE', key).ok
-  local expected = (index == 1 or index == 7) and 'hash' or 'zset'
+  local expected = (index == 1 or index == 7 or index == 9) and 'hash' or 'zset'
   if kind ~= 'none' and kind ~= expected then return redis.error_reply('Invalid review storage type') end
 end
 local input = cjson.decode(ARGV[1])
@@ -174,6 +174,11 @@ if review and (not validReview(review) or review.id ~= input.id or
   return redis.error_reply('Invalid stored review')
 end
 if not review and redis.call('HLEN', KEYS[1]) ~= 0 then return redis.error_reply('Review missing from vote storage') end
+local clientsLength = redis.call('HLEN', KEYS[9])
+local voteCount = review and (review.helpfulCount + review.notHelpfulCount) or 0
+if clientsLength % 2 ~= 0 or clientsLength > 2 * voteCount then
+  return redis.error_reply('Invalid review vote client index')
+end
 if review and now <= review.updatedAt then
   now = nextTimestamp(review.updatedAt)
   if not now then return redis.error_reply('Review timestamp overflow') end
@@ -193,6 +198,7 @@ local oldDown = wasVisible and review.notHelpfulCount or 0
 local isNew = not review
 local deleted = false
 local vote = nil
+local newClientFingerprint = nil
 local restoreOrder = nil
 if operation == 'submit' then
   if review then
@@ -234,6 +240,22 @@ elseif operation == 'moderate' then
 elseif operation == 'vote' then
   if review.reported or review.userId == input.actor then return nil end
   local previous = redis.call('HGET', KEYS[1], input.voteField)
+  local originalFingerprint = redis.call('HGET', KEYS[9], input.voteField)
+  if originalFingerprint and (not previous or originalFingerprint == '' or
+      redis.call('HGET', KEYS[9], 'client:' .. originalFingerprint) ~= input.voteField) then
+    return redis.error_reply('Invalid review vote client owner')
+  end
+  local fingerprint = input.clientFingerprint or ''
+  local clientOwner = fingerprint ~= '' and redis.call('HGET', KEYS[9], 'client:' .. fingerprint) or false
+  if clientOwner and (#clientOwner ~= 69 or not string.match(clientOwner, '^vote:%x+$') or
+      redis.call('HGET', KEYS[9], clientOwner) ~= fingerprint or
+      not redis.call('HGET', KEYS[1], clientOwner)) then
+    return redis.error_reply('Invalid review vote client owner')
+  end
+  if not previous and clientOwner then return 'already_voted' end
+  if not originalFingerprint and fingerprint ~= '' and not clientOwner then
+    newClientFingerprint = fingerprint
+  end
   vote = input.vote
   if previous then
     local old = cjson.decode(previous)
@@ -276,11 +298,15 @@ local rankedMember = review.createdAt .. '|' .. KEYS[1]
 local encoded = cjson.encode(review)
 local encodedVote = vote and cjson.encode(vote) or false
 if deleted then
-  redis.call('DEL', KEYS[1])
+  redis.call('DEL', KEYS[1], KEYS[9])
   redis.call('ZREM', KEYS[2], KEYS[1])
   redis.call('ZREM', KEYS[4], rankedMember)
   redis.call('ZREM', KEYS[8], KEYS[1])
 else
+  if newClientFingerprint then
+    redis.call('HSET', KEYS[9], input.voteField, newClientFingerprint,
+      'client:' .. newClientFingerprint, input.voteField)
+  end
   redis.call('HSET', KEYS[1], 'review', encoded)
   if vote then redis.call('HSET', KEYS[1], input.voteField, encodedVote) end
   if operation == 'submit' or operation == 'update' then
@@ -333,12 +359,15 @@ if total > 0 and (not stats[1] or not stats[2]) then return redis.error_reply('M
 return {total, recent, stats[1] or '0', stats[2] or '0'}
 `;
 
-/** Absent Redis configuration uses the existing local backend; partial or failed configuration never does. */
+/** Only non-production callers without Redis configuration may use the local backend. */
 export function createReviewRepository(config: { url?: string; token?: string } = {
   url: process.env.UPSTASH_REDIS_REST_URL,
   token: process.env.UPSTASH_REDIS_REST_TOKEN,
 }) {
-  const useMemory = config.url === undefined && config.token === undefined;
+  // A production worker's memory cannot preserve accepted reviews across
+  // requests or cold starts. Missing persistence follows the same error path
+  // as an unavailable configured backend.
+  const useMemory = config.url === undefined && config.token === undefined && process.env.NODE_ENV !== "production";
   const token = config.token?.trim() ?? "";
   let endpoint: string | null = null;
   if (config.url && token) {
@@ -408,11 +437,13 @@ export function createReviewRepository(config: { url?: string; token?: string } 
   ): Promise<{ review: Review; vote: ReviewVote | null; isNew: boolean } | null> {
     const now = new Date();
     const result = await command([
-      "EVAL", MUTATE_REVIEW_SCRIPT, 8, reviewKey(target.id), ...contentKeys(target), REPORTED_REVIEWS_KEY,
+      "EVAL", MUTATE_REVIEW_SCRIPT, 9, reviewKey(target.id), ...contentKeys(target), REPORTED_REVIEWS_KEY,
+      reviewKey(target.id) + ":vote-clients",
       JSON.stringify({
         id: target.id, contentType: target.contentType, contentId: target.contentId, ...fields,
       }), operation, now.toISOString(), now.getTime(),
     ]);
+    if (result === "already_voted" && operation === "vote") throw new memory.ReviewVoteConflictError();
     if (result === null) return null;
     if (!Array.isArray(result) || result.length !== 3 || (result[2] !== 0 && result[2] !== 1)) {
       throw new ReviewStoreUnavailableError();
@@ -538,7 +569,10 @@ export function createReviewRepository(config: { url?: string; token?: string } 
         reviewId: input.reviewId, userId: input.visitorId,
         isHelpful: input.isHelpful, createdAt: new Date().toISOString(),
       };
-      const result = await mutate("vote", previous, { actor: input.visitorId, vote, voteField: "vote:" + hash(input.visitorId) });
+      const result = await mutate("vote", previous, {
+        actor: input.visitorId, vote, voteField: "vote:" + hash(input.visitorId),
+        clientFingerprint: input.clientFingerprint ?? "",
+      });
       if (result && !result.vote) throw new ReviewStoreUnavailableError();
       return result ? { review: result.review, vote: result.vote! } : null;
     },

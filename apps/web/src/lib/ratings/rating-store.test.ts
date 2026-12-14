@@ -218,8 +218,32 @@ const submission = { ...target, userId: "reader", value: "up" as const };
 
 describe("rating persistence failure handling", () => {
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it("refuses production reads and writes without shared storage, even when local votes exist", async () => {
+    clearMemoryStore();
+    const local = createRatingStore({});
+    await local.submitRating(submission);
+    const before = await local.getRatingSummary(target);
+    vi.stubEnv("NODE_ENV", "production");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const production = createRatingStore({});
+    for (const operation of [
+      () => production.getUserRating(submission),
+      () => production.getRatingSummary(target),
+      () => production.getRatingSummaries([target]),
+      () => production.submitRating({ ...submission, value: "down" }),
+      () => production.removeRating(submission),
+    ]) {
+      await expect(operation()).rejects.toBeInstanceOf(RatingStoreUnavailableError);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await local.getRatingSummary(target)).toEqual(before);
+    expect(await local.getUserRating(submission)).toBe("up");
   });
 
   it.each([

@@ -55,6 +55,13 @@ export interface ReviewVote {
   createdAt: string;
 }
 
+export class ReviewVoteConflictError extends Error {
+  constructor() {
+    super("A helpfulness vote is already recorded for this browser and network. Use the original session to change it.");
+    this.name = "ReviewVoteConflictError";
+  }
+}
+
 export interface ReviewSummary {
   contentType: RatingContentType;
   contentId: string;
@@ -79,6 +86,8 @@ export type ReviewModerationResult = "restored" | "removed" | "not_found" | "con
 interface ReviewStore {
   reviews: Map<string, Review>;
   votes: Map<string, ReviewVote>;
+  clientVoteOwners: Map<string, string>;
+  voteFingerprints: Map<string, string>;
   responses: Map<string, AuthorResponse>;
   order: string[]; // Review IDs in reverse chronological order
 }
@@ -120,12 +129,18 @@ function getStore(): ReviewStore {
     globalStore[STORE_KEY] = {
       reviews: new Map(),
       votes: new Map(),
+      clientVoteOwners: new Map(),
+      voteFingerprints: new Map(),
       responses: new Map(),
       order: [],
     };
   }
 
-  return globalStore[STORE_KEY];
+  const store = globalStore[STORE_KEY];
+  // Preserve existing votes when a development module reload adds admission metadata.
+  store.clientVoteOwners ??= new Map();
+  store.voteFingerprints ??= new Map();
+  return store;
 }
 
 export function makeReviewId(contentType: RatingContentType, contentId: string, userId: string): string {
@@ -134,6 +149,12 @@ export function makeReviewId(contentType: RatingContentType, contentId: string, 
 
 function makeVoteKey(reviewId: string, visitorId: string): string {
   return `vote:${reviewId}:${visitorId}`;
+}
+
+function releaseVoteFingerprint(store: ReviewStore, voteKey: string): void {
+  const clientKey = store.voteFingerprints.get(voteKey);
+  if (clientKey) store.clientVoteOwners.delete(clientKey);
+  store.voteFingerprints.delete(voteKey);
 }
 
 function nextReviewTimestamp(previous?: string): string {
@@ -163,6 +184,7 @@ function evictOldestReviewsIfNeeded(store: ReviewStore): void {
         for (const [key, vote] of store.votes) {
           if (vote.reviewId === oldestId) {
             store.votes.delete(key);
+            releaseVoteFingerprint(store, key);
           }
         }
 
@@ -377,6 +399,7 @@ export function deleteReview(input: {
   for (const [key, vote] of store.votes) {
     if (vote.reviewId === input.reviewId) {
       store.votes.delete(key);
+      releaseVoteFingerprint(store, key);
     }
   }
 
@@ -392,6 +415,7 @@ export function voteReview(input: {
   reviewId: string;
   visitorId: string;
   isHelpful: boolean;
+  clientFingerprint?: string;
 }): { review: Review; vote: ReviewVote } | null {
   const store = getStore();
   const review = store.reviews.get(input.reviewId);
@@ -402,6 +426,10 @@ export function voteReview(input: {
 
   const voteKey = makeVoteKey(input.reviewId, input.visitorId);
   const existingVote = store.votes.get(voteKey);
+  const clientKey = input.clientFingerprint
+    ? JSON.stringify([input.reviewId, input.clientFingerprint]) : null;
+  const clientOwner = clientKey ? store.clientVoteOwners.get(clientKey) : undefined;
+  if (!existingVote && clientOwner) throw new ReviewVoteConflictError();
   const now = nextReviewTimestamp(review.updatedAt);
 
   // Remove old vote counts if changing vote
@@ -429,6 +457,12 @@ export function voteReview(input: {
   };
 
   store.votes.set(voteKey, vote);
+  // The original admission claim survives network changes. Only the signed
+  // visitor ID authorizes an update, including votes predating this metadata.
+  if (clientKey && !clientOwner && !store.voteFingerprints.has(voteKey)) {
+    store.clientVoteOwners.set(clientKey, voteKey);
+    store.voteFingerprints.set(voteKey, clientKey);
+  }
   review.updatedAt = now;
   store.reviews.set(input.reviewId, review);
 

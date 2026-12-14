@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createReviewRepository, ReviewStoreUnavailableError } from "./review-repository";
+import { createReviewRepository, ReviewStoreUnavailableError, ReviewVoteConflictError } from "./review-repository";
 import type { SubmitReviewInput } from "./review-store";
 
 const config = { url: "https://reviews-redis.test", token: "test-review-token" };
@@ -18,11 +18,101 @@ const clearMemory = () => {
   delete (globalThis as unknown as Record<string, unknown>).__jfp_review_store__;
 };
 
+async function exerciseVoteAdmission(first: ReturnType<typeof createReviewRepository>, second: ReturnType<typeof createReviewRepository>) {
+  const saved = await first.submitReview(submission);
+  const owner = { reviewId: saved.review.id, visitorId: "original-reader", clientFingerprint: "first-browser-network" };
+  const initial = await first.voteReview({ ...owner, isHelpful: true });
+  expect(initial).not.toBeNull();
+  expect(initial!.vote).not.toHaveProperty("clientFingerprint");
+  expect(initial!.review).not.toHaveProperty("clientFingerprint");
+  const before = { ...initial!.review };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await expect(second.voteReview({ ...owner, visitorId: `rotated-${attempt}`, isHelpful: false }))
+      .rejects.toBeInstanceOf(ReviewVoteConflictError);
+  }
+  expect(await second.getVote({ ...owner, visitorId: "rotated-0" })).toBeNull();
+  expect(await second.getReviewById(owner.reviewId)).toEqual(before);
+
+  const other = { ...owner, visitorId: "other-reader", clientFingerprint: "second-browser-network" };
+  await second.voteReview({ ...other, isHelpful: true });
+  // Moving into an already represented network cannot lock out a signed owner,
+  // and does not abandon the original admission claim for cookie resets to reuse.
+  const changed = await first.voteReview({ ...owner, clientFingerprint: other.clientFingerprint, isHelpful: false });
+  expect(changed!.vote.createdAt).toBe(initial!.vote.createdAt);
+  expect(changed!.review).toMatchObject({ helpfulCount: 1, notHelpfulCount: 1 });
+  expect(await second.getReviewSummary(target)).toMatchObject({ averageHelpfulness: 50 });
+  await expect(second.voteReview({ ...owner, visitorId: "reset-after-moving", isHelpful: true }))
+    .rejects.toBeInstanceOf(ReviewVoteConflictError);
+
+  const another = await first.submitReview({ ...submission, contentId: "another-review" });
+  expect(await second.voteReview({ ...owner, reviewId: another.review.id, isHelpful: true })).not.toBeNull();
+  // Existing votes without a claim remain mutable, even behind another owner's network.
+  await first.voteReview({ reviewId: another.review.id, visitorId: "legacy-reader", isHelpful: true });
+  expect((await second.voteReview({ ...owner, reviewId: another.review.id, visitorId: "legacy-reader", isHelpful: false }))!.review)
+    .toMatchObject({ helpfulCount: 1, notHelpfulCount: 1 });
+  await expect(first.voteReview({ ...owner, reviewId: another.review.id, visitorId: "another-reset", isHelpful: true }))
+    .rejects.toBeInstanceOf(ReviewVoteConflictError);
+
+  // Delete and recreation must clear the old votes and their admission claims.
+  expect(await first.deleteReview({ reviewId: owner.reviewId, userId: submission.userId })).toBe(true);
+  await second.submitReview(submission);
+  expect(await first.getVote(owner)).toBeNull();
+  expect((await second.voteReview({ ...owner, visitorId: "new-owner", isHelpful: true }))!.review.helpfulCount).toBe(1);
+  expect((await first.voteReview({ ...other, visitorId: "new-other", isHelpful: true }))!.review.helpfulCount).toBe(2);
+
+  await first.reportReview({ reviewId: owner.reviewId, reporterId: "moderator" });
+  const reported = (await second.listReportedReviews()).reviews[0];
+  const decision = { reviewId: reported.id, expectedUpdatedAt: reported.updatedAt, expectedReportedAt: reported.reportInfo.createdAt };
+  expect(await first.moderateReview({ ...decision, action: "restore" })).toBe("restored");
+  await expect(second.voteReview({ ...owner, visitorId: "reset-after-restoring", isHelpful: true }))
+    .rejects.toBeInstanceOf(ReviewVoteConflictError);
+  await second.reportReview({ reviewId: owner.reviewId, reporterId: "moderator" });
+  const queued = (await first.listReportedReviews()).reviews[0];
+  expect(await first.moderateReview({
+    reviewId: queued.id, action: "remove", expectedUpdatedAt: queued.updatedAt, expectedReportedAt: queued.reportInfo.createdAt,
+  })).toBe("removed");
+  await second.submitReview(submission);
+  expect((await first.voteReview({ ...owner, visitorId: "after-removal", isHelpful: true }))!.review.helpfulCount).toBe(1);
+}
+
+describe("review vote admission in memory", () => {
+  beforeEach(clearMemory);
+
+  it("rejects cookie-reset duplicates without using fingerprints as ownership credentials", async () => {
+    await exerciseVoteAdmission(createReviewRepository({}), createReviewRepository({}));
+  });
+});
+
 describe("review repository failure handling", () => {
   beforeEach(clearMemory);
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it("refuses production reads and writes without shared storage instead of changing local reviews", async () => {
+    const local = createReviewRepository({});
+    const saved = await local.submitReview(submission);
+    const before = structuredClone(saved.review);
+    vi.stubEnv("NODE_ENV", "production");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const production = createReviewRepository({});
+    for (const operation of [
+      () => production.getReviewById(saved.review.id),
+      () => production.getReviewSummary(target),
+      () => production.listReviewsForContent(target),
+      () => production.submitReview({ ...submission, content: "A review that must never be acknowledged as saved." }),
+      () => production.updateReview({ reviewId: saved.review.id, userId: submission.userId, rating: "down" }),
+      () => production.deleteReview({ reviewId: saved.review.id, userId: submission.userId }),
+      () => production.voteReview({ reviewId: saved.review.id, visitorId: "reader", isHelpful: true }),
+      () => production.reportReview({ reviewId: saved.review.id, reporterId: "reader" }),
+    ]) {
+      await expect(operation()).rejects.toBeInstanceOf(ReviewStoreUnavailableError);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await local.getReviewById(saved.review.id)).toEqual(before);
   });
 
   it.each([
@@ -221,6 +311,49 @@ describe.skipIf(!redisServerPath || !redisCliPath)("written reviews with real Re
     expect(await first.getReviewSummary(target)).toEqual({
       ...target, totalReviews: 1, recentReviews: 1, averageHelpfulness: 92,
     });
+  });
+
+  it("preserves admission claims, signed ownership and moderation cleanup across workers", async () => {
+    await exerciseVoteAdmission(createReviewRepository(config), createReviewRepository(config));
+  });
+
+  it("admits only one concurrent helpfulness vote after cookie resets", async () => {
+    const first = createReviewRepository(config);
+    const second = createReviewRepository(config);
+    const saved = await first.submitReview(submission);
+    const results = await Promise.allSettled(Array.from({ length: 20 }, (_, index) =>
+      (index % 2 ? first : second).voteReview({
+        reviewId: saved.review.id, visitorId: `rotated-${index}`, isHelpful: true, clientFingerprint: "same-client",
+      })
+    ));
+    expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    const rejected = results.filter(result => result.status === "rejected");
+    expect(rejected).toHaveLength(19);
+    for (const result of rejected) expect(result.reason).toBeInstanceOf(ReviewVoteConflictError);
+    clearMemory();
+    const restarted = createReviewRepository(config);
+    expect(await restarted.getReviewById(saved.review.id)).toMatchObject({ helpfulCount: 1, notHelpfulCount: 0 });
+    expect(await restarted.getReviewSummary(target)).toMatchObject({ averageHelpfulness: 100 });
+    await expect(restarted.voteReview({ reviewId: saved.review.id, visitorId: "reset-again", isHelpful: false, clientFingerprint: "same-client" }))
+      .rejects.toBeInstanceOf(ReviewVoteConflictError);
+  });
+
+  it("rejects a corrupt vote admission index before changing votes or aggregates", async () => {
+    const client = createReviewRepository(config);
+    const saved = await client.submitReview(submission);
+    const vote = { reviewId: saved.review.id, visitorId: "reader", isHelpful: true, clientFingerprint: "guarded-client" };
+    const initial = await client.voteReview(vote);
+    const summary = await client.getReviewSummary(target);
+    const keys = await redis(["KEYS", "jfp:{reviews:v1}:review:*:vote-clients"]) as string[];
+    expect(keys).toHaveLength(1);
+    await redis(["HSET", keys[0], "client:guarded-client", "vote:" + "0".repeat(64)]);
+    const corrupt = await redis(["HGETALL", keys[0]]);
+    await expect(client.voteReview({ ...vote, isHelpful: false })).rejects.toBeInstanceOf(ReviewStoreUnavailableError);
+    await expect(client.voteReview({ ...vote, visitorId: "new-cookie" })).rejects.toBeInstanceOf(ReviewStoreUnavailableError);
+    expect(await client.getReviewById(saved.review.id)).toEqual(initial!.review);
+    expect(await client.getVote(vote)).toMatchObject({ isHelpful: true });
+    expect(await client.getReviewSummary(target)).toEqual(summary);
+    expect(await redis(["HGETALL", keys[0]])).toEqual(corrupt);
   });
 
   it("preserves concurrent disjoint edits even when both callers read the old review first", async () => {
@@ -609,8 +742,8 @@ describe.skipIf(!redisServerPath || !redisCliPath)("written reviews with real Re
     const saved = await client.submitReview(submission);
     await client.reportReview({ reviewId: saved.review.id, reporterId: "reporter" });
     const queued = (await client.listReportedReviews()).reviews[0];
-    const call = vi.mocked(fetch).mock.calls.find(([, init]) => JSON.parse(String(init?.body))[2] === 8)!;
-    const keys = (JSON.parse(String(call[1]?.body)) as Array<string | number>).slice(3, 11);
+    const call = vi.mocked(fetch).mock.calls.find(([, init]) => JSON.parse(String(init?.body))[2] === 9)!;
+    const keys = (JSON.parse(String(call[1]?.body)) as Array<string | number>).slice(3, 12);
     await redis(["ZREM", keys[1], keys[0]]);
     const before = await redis(["HGET", keys[0], "review"]);
     await expect(client.moderateReview({
@@ -629,9 +762,9 @@ describe.skipIf(!redisServerPath || !redisCliPath)("written reviews with real Re
     const saved = await client.submitReview(submission);
     const call = vi.mocked(fetch).mock.calls.find(([, init]) => {
       const args = JSON.parse(String(init?.body));
-      return args[0] === "EVAL" && args[2] === 8;
+      return args[0] === "EVAL" && args[2] === 9;
     })!;
-    const keys = (JSON.parse(String(call[1]?.body)) as Array<string | number>).slice(3, 11);
+    const keys = (JSON.parse(String(call[1]?.body)) as Array<string | number>).slice(3, 12);
     expect(keys[7]).toBe(pendingReviewsKey);
     const originalRecord = await redis(["HGET", keys[0], "review"]);
     await redis(["HSET", keys[6], "helpful", "-1"]);

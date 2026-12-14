@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { getReviewById, voteReview, getVote } from "@/lib/reviews/review-repository";
+import { getReviewById, voteReview, getVote, ReviewVoteConflictError } from "@/lib/reviews/review-repository";
 import { reviewRateLimitResponse, withReviewStore } from "@/lib/reviews/review-http";
 import { getOrCreateUserId, getUserIdFromRequest } from "@/lib/user-id";
 import { checkCommunityWriteAccess } from "@/lib/moderation/moderation-http";
-import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
+import { createRateLimiter, getTrustedClientIp, getAnonymousVoteFingerprint } from "@/lib/rate-limit";
 
 const reviewVoteRateLimiter = createRateLimiter({
   name: "review-vote",
@@ -108,11 +108,20 @@ export const POST = withReviewStore(async function POST(request: NextRequest, co
   const moderationResponse = await checkCommunityWriteAccess(userId);
   if (moderationResponse) return moderationResponse;
 
-  const result = await voteReview({
-    reviewId,
-    visitorId: userId,
-    isHelpful: payload.isHelpful,
-  });
+  let result: Awaited<ReturnType<typeof voteReview>>;
+  try {
+    result = await voteReview({
+      reviewId,
+      visitorId: userId,
+      isHelpful: payload.isHelpful,
+      clientFingerprint: getAnonymousVoteFingerprint(request),
+    });
+  } catch (error) {
+    if (error instanceof ReviewVoteConflictError) {
+      return NextResponse.json({ error: error.message, code: "already_voted" }, { status: 409 });
+    }
+    throw error;
+  }
 
   if (!result) {
     return NextResponse.json({ error: "Review changed. Please reload and try again." }, { status: 409 });

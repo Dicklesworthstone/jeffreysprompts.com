@@ -110,6 +110,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -196,11 +197,25 @@ describe("public-metadata signatures cannot claim victim ownership", () => {
     expect([update.status, deletion.status]).toEqual([401, 401]);
     expect(getReviewById(fixture.reviewId)?.content).toBe(originalReview);
 
+    // Keep the independent moderation service healthy for the signed owner.
+    // Production enforcement correctly refuses writes without shared storage;
+    // this test isolates identity verification from backend availability.
+    vi.stubEnv("UPSTASH_REDIS_REST_URL", "https://identity-moderation.test");
+    vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", "test-moderation-token");
+    const fetchMock = vi.fn(async (_url, init?: RequestInit) => {
+      const command = JSON.parse(String(init?.body));
+      return command[0] === "HGET" && command[1] === "jfp:{moderation:v1}:records"
+        ? Response.json({ result: null })
+        : new Response("Unexpected persistence operation", { status: 500 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
     const ownerUpdate = await review.PUT(request("reviews/" + fixture.reviewId, "PUT", {
       content: "The owner can still update their own review.",
     }, createUserIdCookieValue(victimId)), idContext(fixture.reviewId));
     expect(ownerUpdate.status).toBe(200);
     expect(getReviewById(fixture.reviewId)?.content).toBe("The owner can still update their own review.");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("rejects share settings/revocation and private listings signed with the public hostname", async () => {
