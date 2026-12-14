@@ -330,6 +330,36 @@ jfp --version
 jfp --help
 ```
 
+### Estimate a prepared prompt's cost (Bun CLI)
+
+`jfp cost` accepts the same `--VAR=value`, `--fill`, `--context`, `--stdin`, and
+`--max-context` inputs as `jfp render`. It resolves authored and dynamic defaults,
+reads explicit file variables, validates required inputs and select choices, and
+counts the completed prompt with its context headers and truncation notes.
+Every placeholder needs a value; optional inputs can be explicitly empty.
+
+```bash
+jfp cost custom-review --TARGET=Atlas --FILE=./changes.txt --output-tokens 1200
+jfp cost idea-wizard --context ./notes.txt --model gpt-4o-mini --json
+cat ./notes.txt | jfp cost idea-wizard --stdin --max-context 204800
+jfp cost <account-prompt-id> --prompt-source user --TARGET=Atlas --json
+```
+
+`--prompt-source registry`, `local`, `user`, `premium`, or `cache` selects the
+same document used by show/render/export, including when IDs collide. JSON adds
+source and preparation metadata without including input values, file contents,
+or the rendered prompt. Account content and Pro entitlement are checked again
+after input preparation, before results or budget alerts are written.
+
+Prepared text uses the existing approximate token heuristic (one token per four
+UTF-16 code units after trimming). Unchanged plain prompts retain their authored
+token estimate; `--input-tokens` overrides the count after input validation.
+`--price-in` and `--price-out` override prices per 1,000 tokens. Estimates and
+budget alerts are local calculations, with no model request or billable run.
+Configured caps compare against this single estimate; the monthly cap does not
+represent a cumulative spending ledger. Cost estimation requires a stored Pro
+sign-in; `--list-models` and `--alerts` remain available without one.
+
 ### Premium library and offline scopes
 
 The Bun CLI reads the canonical Pro `/api/cli/prompts` and `/api/cli/saved`

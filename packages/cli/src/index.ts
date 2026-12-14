@@ -191,8 +191,13 @@ cli
   .option("--json", "Output JSON")
   .action(recommendCommand);
 
-cli
+const costCli = cli
   .command("cost [prompt-id]", "Estimate token usage and cost (Premium)")
+  .option("--prompt-source <source>", "Select exactly: local, registry, cache, user, or premium")
+  .option("--fill", "Prompt interactively for missing variables before estimating")
+  .option("--context <path>", "Include appended file context in the estimate")
+  .option("--stdin", "Read context from stdin before estimating")
+  .option("--max-context <bytes>", "Max context bytes (default: 200KB)")
   .option("--model <model>", "Model identifier (default: gpt-4o-mini)")
   .option("--input-tokens <n>", "Override input token estimate")
   .option("--output-tokens <n>", "Estimate output tokens (default: 0)")
@@ -575,9 +580,9 @@ cli.help();
 cli.version(version);
 
 // CAC must know about --VAR=value before it validates the command. Keep other
-// unknown options as errors, and let the render/copy handlers read the original
+// unknown options as errors, and let the render/copy/cost handlers read the original
 // strings so numeric-looking values and embedded newlines survive parsing.
-for (const command of [renderCli, copyCli]) {
+for (const command of [renderCli, copyCli, costCli]) {
   for (const name of Object.keys(parseVariables(process.argv.slice(2)))) {
     if (!command.hasOption(name) && !cli.globalCommand.hasOption(name)) {
       // CAC treats an explicit empty assignment as a missing value. The value

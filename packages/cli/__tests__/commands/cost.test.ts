@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { costCommand } from "../../src/commands/cost";
+import { getPrompt } from "@jeffreysprompts/core/prompts";
 
 let output: string[] = [];
 let errors: string[] = [];
@@ -43,6 +44,10 @@ function setupTestEnv(options: CredentialSetup = {}) {
   const testDir = join(tmpdir(), "jfp-cost-test-" + randomUUID());
   const fakeHome = join(testDir, "home");
   process.env.JFP_HOME = fakeHome;
+  const configDir = join(fakeHome, ".config", "jfp");
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(join(configDir, "config.json"), JSON.stringify({ registry: { autoRefresh: false }, updates: { autoCheck: false } }));
+  writeFileSync(join(configDir, "registry.json"), JSON.stringify({ prompts: [getPrompt("idea-wizard")!], bundles: [], workflows: [] }));
   if (withCredentials) {
     const credDir = join(fakeHome, ".config", "jfp");
     mkdirSync(credDir, { recursive: true });
@@ -121,7 +126,7 @@ describe("costCommand", () => {
   });
 
   it("returns error payload when prompt is not found", async () => {
-    await expectExit(costCommand("not-a-real-prompt", { json: true }, mockEnv));
+    await expectExit(costCommand("not-a-real-prompt", { json: true, promptSource: "registry" }, mockEnv));
     const payload = JSON.parse(output.join(""));
     expect(payload.code).toBe("prompt_not_found");
     expect(exitCode).toBe(1);
