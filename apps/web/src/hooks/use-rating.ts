@@ -3,6 +3,7 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import type { RatingValue, RatingSummary, RatingContentType } from "@/lib/ratings/rating-store";
 import { publishRatingUpdate, subscribeToRatingUpdates } from "@/lib/ratings/rating-events";
+import { isRatingSummary } from "@/lib/ratings/rating-response";
 
 interface RatingState {
   summary: RatingSummary | null;
@@ -45,19 +46,7 @@ function readResponse(
 ): { summary: RatingSummary; userRating: RatingValue | null } {
   const summary = payload.summary;
   const invalid = () => new Error("Ratings could not be confirmed. Reload ratings and try again.");
-  if (!isRecord(summary) || summary.contentType !== target.contentType || summary.contentId !== target.contentId) {
-    throw invalid();
-  }
-  const { upvotes, downvotes, total, approvalRate, lastUpdated } = summary;
-  if (
-    typeof upvotes !== "number" || !Number.isSafeInteger(upvotes) || upvotes < 0 ||
-    typeof downvotes !== "number" || !Number.isSafeInteger(downvotes) || downvotes < 0 ||
-    typeof total !== "number" || !Number.isSafeInteger(total) || total !== upvotes + downvotes ||
-    approvalRate !== (total === 0 ? 0 : Math.round((upvotes / total) * 100)) ||
-    (lastUpdated !== null && (typeof lastUpdated !== "string" || !Number.isFinite(Date.parse(lastUpdated))))
-  ) {
-    throw invalid();
-  }
+  if (!isRatingSummary(summary, target)) throw invalid();
 
   let userRating: unknown;
   if (operation === undefined) {
@@ -73,7 +62,7 @@ function readResponse(
     }
   }
   if (!isRating(userRating)) throw invalid();
-  return { summary: summary as unknown as RatingSummary, userRating };
+  return { summary, userRating };
 }
 
 export function useRating({ contentType, contentId, enabled = true }: UseRatingOptions): UseRatingReturn {

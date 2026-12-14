@@ -1,5 +1,7 @@
 import type { CommunityPrompt } from "./types";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
+import type { RatingSummary } from "../ratings/rating-store";
+import { sortByApproval } from "../discovery/trending";
 
 /** Adapt a published community template for the shared local preparation/export tools. */
 export function communityPromptToPrompt(prompt: CommunityPrompt): Prompt {
@@ -234,12 +236,13 @@ export function getCommunityPrompt(id: string): CommunityPrompt | null {
   return communityPromptMap.get(id) ?? null;
 }
 
-export function getRelatedCommunityPrompts(id: string, limit = 2): CommunityPrompt[] {
+export function getRelatedCommunityPrompts(
+  id: string, limit = 2, summaries: Readonly<Record<string, RatingSummary>> = {}
+): CommunityPrompt[] {
   const prompt = getCommunityPrompt(id);
   if (!prompt) return [];
 
-  return communityPrompts
-    .filter((candidate) => candidate.id !== id)
+  return sortByApproval(communityPrompts.filter((candidate) => candidate.id !== id), summaries)
     .sort((left, right) => {
       const leftCategoryMatch = Number(left.category === prompt.category);
       const rightCategoryMatch = Number(right.category === prompt.category);
@@ -247,7 +250,7 @@ export function getRelatedCommunityPrompts(id: string, limit = 2): CommunityProm
         return rightCategoryMatch - leftCategoryMatch;
       }
 
-      return right.stats.rating - left.stats.rating;
+      return 0;
     })
     .slice(0, limit);
 }

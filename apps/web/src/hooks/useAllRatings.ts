@@ -3,6 +3,7 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import type { RatingContentType, RatingSummary } from "@/lib/ratings/rating-store";
 import { subscribeToRatingUpdates } from "@/lib/ratings/rating-events";
+import { isRatingSummary } from "@/lib/ratings/rating-response";
 
 interface AllRatingsState {
   summaries: Record<string, RatingSummary>;
@@ -33,15 +34,10 @@ function readSummaries(value: unknown, contentType: RatingContentType): Record<s
   }
   const summaries: Record<string, RatingSummary> = {};
   for (const [id, raw] of Object.entries(value)) {
-    const summary = raw as Partial<RatingSummary> | null;
-    if (!summary || typeof summary !== "object" || summary.contentType !== contentType || summary.contentId !== id
-      || typeof summary.upvotes !== "number" || !Number.isSafeInteger(summary.upvotes) || summary.upvotes < 0
-      || typeof summary.downvotes !== "number" || !Number.isSafeInteger(summary.downvotes) || summary.downvotes < 0
-      || typeof summary.total !== "number" || !Number.isSafeInteger(summary.total) || summary.total !== summary.upvotes + summary.downvotes
-      || summary.approvalRate !== (summary.total === 0 ? 0 : Math.round(summary.upvotes / summary.total * 100))) {
+    if (!isRatingSummary(raw, { contentType, contentId: id })) {
       throw new Error("Ratings could not be loaded. Please try again.");
     }
-    if (summary.total > 0) summaries[id] = summary as RatingSummary;
+    if (raw.total > 0) summaries[id] = raw;
   }
   return summaries;
 }
@@ -88,6 +84,10 @@ export function useAllRatings({ contentType = "prompt", fresh = false }: UseAllR
         throw new Error("Failed to fetch ratings");
       }
       const data = await res.json();
+      if (!data || typeof data !== "object" || Array.isArray(data)
+        || typeof data.generated_at !== "string" || !Number.isFinite(Date.parse(data.generated_at))) {
+        throw new Error("Ratings could not be loaded. Please try again.");
+      }
       if (refreshNonce && data.refresh_nonce !== refreshNonce) {
         throw new Error("Ratings could not be refreshed. Please try again.");
       }
@@ -154,8 +154,15 @@ export function useAllRatings({ contentType = "prompt", fresh = false }: UseAllR
       });
     });
     void fetchRatings();
+    // Recover after offline browsing and observe votes from another tab when
+    // readers return. Curated consumers retain their existing refresh policy.
+    const refreshCommunity = () => { if (contentType === "community-prompt") void fetchRatings(); };
+    window.addEventListener("focus", refreshCommunity);
+    window.addEventListener("online", refreshCommunity);
 
     return () => {
+      window.removeEventListener("focus", refreshCommunity);
+      window.removeEventListener("online", refreshCommunity);
       unsubscribe();
       mountedRef.current = false;
       activeScope.current = null;

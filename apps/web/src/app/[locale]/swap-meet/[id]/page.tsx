@@ -33,7 +33,8 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { useRating } from "@/hooks/use-rating";
 import { useAllRatings } from "@/hooks/useAllRatings";
-import { RatingDisplay } from "@/components/ratings/RatingDisplay";
+import { CommunityRatingSummary } from "@/components/swap-meet/CommunityRatingSummary";
+import { ReviewList } from "@/components/reviews/ReviewList";
 import { ReportDialog } from "@/components/reporting/ReportDialog";
 import { CommunityBookmarkButton } from "@/components/swap-meet/CommunityBookmarkButton";
 import { useToast } from "@/components/ui/toast";
@@ -89,7 +90,7 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
   const { summaries: relatedRatings, loading: relatedRatingsLoading, error: relatedRatingsError, refresh: refreshRelatedRatings } = useAllRatings({
     contentType: "community-prompt", fresh: true,
   });
-  const relatedPrompts: CommunityPrompt[] = getRelatedCommunityPrompts(promptId);
+  const relatedPrompts: CommunityPrompt[] = getRelatedCommunityPrompts(promptId, 2, relatedRatings);
 
   useEffect(() => {
     if (!prompt) return;
@@ -222,12 +223,7 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
                 <ClientDate date={prompt.createdAt} format="date" fallback={formatDate(prompt.createdAt)} />
               </div>
               <div className="flex items-center gap-1">
-                {ratingSummary && ratingSummary.total > 0 ? (
-                  <RatingDisplay contentType="community-prompt" contentId={prompt.id} summary={ratingSummary} />
-                ) : (
-                  <span>{ratingPending ? "Loading votes…"
-                    : ratingError || !ratingSummary ? "Votes unavailable" : "No votes yet"}</span>
-                )}
+                <CommunityRatingSummary summary={ratingSummary} loading={ratingPending} error={ratingError} />
               </div>
             </div>
 
@@ -382,10 +378,9 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
               <h3 className="mb-4 text-lg font-semibold text-neutral-900 dark:text-white">
                 Was this prompt helpful?
               </h3>
-              {ratingSummary && ratingSummary.total > 0 && (
-                <RatingDisplay className="mb-4" contentType="community-prompt" contentId={prompt.id}
-                  summary={ratingSummary} variant="detailed" />
-              )}
+              <div className="mb-4">
+                <CommunityRatingSummary summary={ratingSummary} loading={ratingPending} error={ratingError} detailed />
+              </div>
               <div className="flex items-center gap-4">
                 <Button
                   variant={userRating === "up" ? "default" : "outline"}
@@ -426,6 +421,10 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
               )}
             </CardContent>
           </Card>
+
+          <section aria-label="Community prompt reviews" className="mb-8">
+            <ReviewList contentType="community-prompt" contentId={prompt.id} />
+          </section>
 
           {/* Related Prompts */}
           {relatedPrompts.length > 0 && (

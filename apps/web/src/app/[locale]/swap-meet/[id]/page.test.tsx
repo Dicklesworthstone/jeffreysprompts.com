@@ -14,11 +14,13 @@ vi.mock("@/lib/clipboard", () => ({ copyToClipboard: copy }));
 vi.mock("@/lib/analytics", () => ({ trackEvent: vi.fn() }));
 vi.mock("@/lib/history/client", () => ({ trackHistoryView: vi.fn() }));
 vi.mock("@/hooks/use-rating", () => ({
-  useRating: () => ({ userRating: null, rate: vi.fn(), remove: vi.fn(), loading: false, error: null }),
+  useRating: () => ({ summary: null, userRating: null, rate: vi.fn(), remove: vi.fn(), refresh: vi.fn(), loading: false, error: null }),
 }));
 vi.mock("@/hooks/useAllRatings", () => ({
   useAllRatings: () => ({ summaries: {}, loading: false, error: null, refresh: vi.fn() }),
 }));
+// Local preparation stays isolated here; feedback.test exercises real rating/review routes.
+vi.mock("@/components/reviews/ReviewList", () => ({ ReviewList: () => null }));
 vi.mock("@/components/reporting/ReportDialog", () => ({ ReportDialog: () => null }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }));
 

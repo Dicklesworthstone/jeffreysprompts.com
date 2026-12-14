@@ -11,6 +11,9 @@
  */
 
 import type { CommunityPrompt } from "@/lib/swap-meet/types";
+import type { RatingSummary } from "@/lib/ratings/rating-store";
+
+type RatingSummaries = Readonly<Record<string, RatingSummary>>;
 
 /**
  * Weights for different scoring components.
@@ -83,19 +86,13 @@ function calculateFreshnessScore(updatedAt: string | Date, now: Date = new Date(
  * Calculate the composite rating score.
  * Considers both the rating value and the number of ratings (confidence).
  */
-function calculateRatingScore(rating: number, ratingCount: number, maxRatingCount: number): number {
-  // Normalize rating (0-5 scale to 0-1)
-  const normalizedRating = rating / 5;
-
-  // Confidence factor based on number of ratings
-  // More ratings = more confident in the score
-  const confidenceFactor = Math.min(1, Math.sqrt(ratingCount / Math.max(1, maxRatingCount)));
-
-  // Bayesian average approach: blend towards mean with low confidence
-  const meanRating = 0.6; // Prior assumption: 3/5 average
-  const blendedRating = confidenceFactor * normalizedRating + (1 - confidenceFactor) * meanRating;
-
-  return blendedRating;
+function calculateRatingScore(summary: RatingSummary | undefined, maxRatingCount: number): number {
+  // No confirmed votes contributes a neutral signal. Published fixture stars
+  // cannot stand in for votes submitted through the binary rating system.
+  if (!summary?.total) return 0.5;
+  const approval = summary.upvotes / summary.total;
+  const confidence = Math.min(1, Math.sqrt(summary.total / Math.max(1, maxRatingCount)));
+  return confidence * approval + (1 - confidence) * 0.5;
 }
 
 /**
@@ -109,6 +106,7 @@ export function calculateTrendingScore(
     maxCopies: number;
     maxSaves: number;
     maxRatingCount: number;
+    ratingSummaries?: RatingSummaries;
     now?: Date;
   }
 ): TrendingScoreBreakdown {
@@ -119,8 +117,7 @@ export function calculateTrendingScore(
   const copyScore = normalize(prompt.stats.copies, context.maxCopies);
   const saveScore = normalize(prompt.stats.saves, context.maxSaves);
   const ratingScore = calculateRatingScore(
-    prompt.stats.rating,
-    prompt.stats.ratingCount,
+    context.ratingSummaries?.[prompt.id],
     context.maxRatingCount
   );
   const freshnessScore = calculateFreshnessScore(prompt.updatedAt, now);
@@ -151,7 +148,7 @@ export function calculateTrendingScore(
  * Calculate max values from a collection of prompts for normalization.
  * Filters out undefined/NaN values to prevent NaN propagation.
  */
-function calculateMaxValues(prompts: CommunityPrompt[]) {
+function calculateMaxValues(prompts: CommunityPrompt[], ratingSummaries?: RatingSummaries) {
   const safeMax = (values: number[]) => {
     const validValues = values.filter((v) => Number.isFinite(v));
     return validValues.length > 0 ? Math.max(1, ...validValues) : 1;
@@ -161,7 +158,8 @@ function calculateMaxValues(prompts: CommunityPrompt[]) {
     maxViews: safeMax(prompts.map((p) => p.stats?.views ?? 0)),
     maxCopies: safeMax(prompts.map((p) => p.stats?.copies ?? 0)),
     maxSaves: safeMax(prompts.map((p) => p.stats?.saves ?? 0)),
-    maxRatingCount: safeMax(prompts.map((p) => p.stats?.ratingCount ?? 0)),
+    maxRatingCount: safeMax(prompts.map((p) => ratingSummaries?.[p.id]?.total ?? 0)),
+    ratingSummaries,
   };
 }
 
@@ -176,10 +174,11 @@ export function getTrendingPrompts(
     category?: string;
     excludeIds?: string[];
     now?: Date;
+    ratingSummaries?: RatingSummaries;
   }
 ): CommunityPrompt[] {
   const now = options?.now ?? new Date();
-  const context = { ...calculateMaxValues(prompts), now };
+  const context = { ...calculateMaxValues(prompts, options?.ratingSummaries), now };
 
   // Calculate scores for all prompts
   const scored = prompts
@@ -209,10 +208,11 @@ export function getTrendingPromptsWithScores(
     limit?: number;
     category?: string;
     now?: Date;
+    ratingSummaries?: RatingSummaries;
   }
 ): Array<{ prompt: CommunityPrompt; score: TrendingScoreBreakdown }> {
   const now = options?.now ?? new Date();
-  const context = { ...calculateMaxValues(prompts), now };
+  const context = { ...calculateMaxValues(prompts, options?.ratingSummaries), now };
 
   const scored = prompts
     .filter((p) => !options?.category || p.category === options.category)
@@ -230,6 +230,19 @@ export function getTrendingPromptsWithScores(
  * Sort prompts by trending score (in-place compatible with existing sort patterns).
  * This function is designed to be used as a drop-in replacement for simple sorts.
  */
-export function sortByTrending(prompts: CommunityPrompt[], now?: Date): CommunityPrompt[] {
-  return getTrendingPrompts(prompts, { now });
+export function sortByTrending(prompts: CommunityPrompt[], now?: Date, ratingSummaries?: RatingSummaries): CommunityPrompt[] {
+  return getTrendingPrompts(prompts, { now, ratingSummaries });
+}
+
+/** Rated prompts first, then approval and vote count, newest first for ties. */
+export function sortByApproval(prompts: CommunityPrompt[], summaries: RatingSummaries): CommunityPrompt[] {
+  return [...prompts].sort((first, second) => {
+    const left = summaries[first.id];
+    const right = summaries[second.id];
+    return Number(!!right?.total) - Number(!!left?.total)
+      || (right?.approvalRate ?? 0) - (left?.approvalRate ?? 0)
+      || (right?.total ?? 0) - (left?.total ?? 0)
+      || second.createdAt.localeCompare(first.createdAt)
+      || first.id.localeCompare(second.id);
+  });
 }

@@ -33,7 +33,7 @@ import {
 } from "@/components/ui/select";
 import { CommunityPromptCard } from "@/components/swap-meet/CommunityPromptCard";
 import type { CommunityPrompt } from "@/lib/swap-meet/types";
-import { sortByTrending } from "@/lib/discovery/trending";
+import { sortByApproval, sortByTrending } from "@/lib/discovery/trending";
 import { localizeHref } from "@/i18n/config";
 import { useCommunityBookmarks } from "@/hooks/use-community-bookmarks";
 import { useAllRatings } from "@/hooks/useAllRatings";
@@ -71,9 +71,10 @@ export default function SwapMeetPage() {
   const [showFilters, setShowFilters] = useState(false);
 
   const savedIds = useCommunityBookmarks();
-  const { summaries: ratings, loading: ratingsLoading, error: ratingsError, refresh: refreshRatings } = useAllRatings({
+  const { summaries: ratings, loading: ratingsLoading, error: ratingsError, refresh: refreshRatings, lastUpdated: ratingsUpdatedAt } = useAllRatings({
     contentType: "community-prompt", fresh: true,
   });
+  const hasRatingSnapshot = ratingsUpdatedAt !== null;
   const [savedOnly, setSavedOnly] = useState(false);
   const [resultLimit, setResultLimit] = useState(PAGE_SIZE);
 
@@ -102,28 +103,13 @@ export default function SwapMeetPage() {
       case "trending":
         // The ranking's quality signal uses confirmed votes too. Its other
         // engagement inputs remain the published catalog's usage statistics.
-        results = sortByTrending(results.map((prompt) => ({
-          ...prompt,
-          stats: {
-            ...prompt.stats,
-            rating: (ratings[prompt.id]?.approvalRate ?? 0) / 20,
-            ratingCount: ratings[prompt.id]?.total ?? 0,
-          },
-        })));
+        results = sortByTrending(results, undefined, hasRatingSnapshot ? ratings : undefined);
         break;
       case "newest":
         results.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         break;
       case "top-rated":
-        results.sort((a, b) => {
-          const left = ratings[a.id];
-          const right = ratings[b.id];
-          return Number(Boolean(right?.total)) - Number(Boolean(left?.total))
-            || (right?.approvalRate ?? 0) - (left?.approvalRate ?? 0)
-            || (right?.total ?? 0) - (left?.total ?? 0)
-            || b.createdAt.localeCompare(a.createdAt)
-            || a.id.localeCompare(b.id);
-        });
+        if (hasRatingSnapshot) results = sortByApproval(results, ratings);
         break;
       case "most-copied":
         results.sort((a, b) => b.stats.copies - a.stats.copies);
@@ -131,7 +117,7 @@ export default function SwapMeetPage() {
     }
 
     return results;
-  }, [searchQuery, selectedCategory, sortBy, savedOnly, savedIds, ratings]);
+  }, [searchQuery, selectedCategory, sortBy, savedOnly, savedIds, ratings, hasRatingSnapshot]);
 
   const visiblePrompts = filteredPrompts.slice(0, resultLimit);
 
@@ -287,7 +273,8 @@ export default function SwapMeetPage() {
               </SelectTrigger>
               <SelectContent>
                 {sortOptions.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
+                  <SelectItem key={option.value} value={option.value}
+                    disabled={option.value === "top-rated" && !hasRatingSnapshot}>
                     <div className="flex items-center gap-2">
                       <option.icon className="h-4 w-4" />
                       {option.label}
@@ -342,7 +329,9 @@ export default function SwapMeetPage() {
           {ratingsLoading && <p role="status" className="mb-4 text-sm text-muted-foreground">Loading community votes…</p>}
           {ratingsError && (
             <div role="alert" className="mb-6 flex flex-wrap items-center gap-3 text-sm">
-              <p>Community votes could not be refreshed. Retry to load current totals.</p>
+              <p>Community votes could not be refreshed. {hasRatingSnapshot
+                ? "Showing the last confirmed ratings."
+                : "You can still browse, prepare, and copy prompts."}</p>
               <Button variant="outline" size="sm" onClick={() => void refreshRatings()} disabled={ratingsLoading}>Retry ratings</Button>
             </div>
           )}

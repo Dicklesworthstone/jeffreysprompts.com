@@ -52,7 +52,7 @@ describe("useAllRatings", () => {
   });
 
   it("calls correct API endpoint", async () => {
-    const fetchMock = mockFetchSuccess({ summaries: {}, generated_at: "" });
+    const fetchMock = mockFetchSuccess({ summaries: {}, generated_at: "2026-01-15T00:00:00Z" });
     setFetchMock(fetchMock);
 
     renderHook(() => useAllRatings());
@@ -298,5 +298,73 @@ describe("useAllRatings", () => {
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.error).toContain("could not be loaded");
     expect(result.current.getRating("idea-wizard")).toBeNull();
+  });
+
+  it("loads fresh community votes across remounts and keeps curated updates separate", async () => {
+    const community = { ...fixtures.ratingSummary, contentType: "community-prompt" as const, contentId: "comm-2" };
+    let summaries = { [community.contentId]: community };
+    const fetchMock = vi.fn(async (url: string) => {
+      const params = new URL(url, "http://localhost").searchParams;
+      expect(params.get("contentType")).toBe("community-prompt");
+      expect(params.get("_refresh")).toBeTruthy();
+      return Response.json({ summaries, generated_at: "2026-01-15T00:00:00Z", refresh_nonce: params.get("_refresh") });
+    });
+    setFetchMock(fetchMock);
+    const first = renderHook(() => useAllRatings({ contentType: "community-prompt", fresh: true }));
+    await waitFor(() => expect(first.result.current.loading).toBe(false));
+    expect(first.result.current.getRating("comm-2")).toEqual(community);
+    act(() => publishRatingUpdate({ summary: { ...community, contentType: "prompt", total: 0 }, userRating: null }));
+    expect(first.result.current.getRating("comm-2")).toEqual(community);
+    act(() => publishRatingUpdate({
+      summary: { ...community, upvotes: 0, downvotes: 0, total: 0, approvalRate: 0, lastUpdated: null }, userRating: null,
+    }));
+    expect(first.result.current.getRating("comm-2")).toBeNull();
+    first.unmount();
+
+    summaries = {};
+    const returned = renderHook(() => useAllRatings({ contentType: "community-prompt", fresh: true }));
+    await waitFor(() => expect(returned.result.current.loading).toBe(false));
+    expect(returned.result.current.getRating("comm-2")).toBeNull();
+    expect(returned.result.current.error).toBeNull();
+    const nonces = fetchMock.mock.calls.map(([url]) => new URL(url, "http://localhost").searchParams.get("_refresh"));
+    expect(new Set(nonces).size).toBe(2);
+
+    summaries = { [community.contentId]: community };
+    act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(returned.result.current.getRating("comm-2")).toEqual(community));
+  });
+
+  it.each([
+    { generated_at: "2026-01-15T00:00:00Z" },
+    { summaries: [], generated_at: "2026-01-15T00:00:00Z" },
+    { summaries: { "comm-2": { ...fixtures.ratingSummary, contentId: "comm-2" } }, generated_at: "2026-01-15T00:00:00Z" },
+    { summaries: { "comm-2": { ...fixtures.ratingSummary, contentType: "community-prompt", contentId: "comm-2", total: 0 } }, generated_at: "2026-01-15T00:00:00Z" },
+  ])("does not present malformed or mis-scoped community responses as an empty rating snapshot: %j", async (payload) => {
+    setFetchMock(vi.fn(async (url: string) => Response.json({
+      ...payload, refresh_nonce: new URL(url, "http://localhost").searchParams.get("_refresh"),
+    })));
+    const { result } = renderHook(() => useAllRatings({ contentType: "community-prompt", fresh: true }));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.lastUpdated).toBeNull();
+    expect(result.current.error).toContain("could not be loaded");
+  });
+
+  it("clears another content type's snapshot and rejects its late response when the scope changes", async () => {
+    const pending: Array<{ url: string; resolve: (response: Response) => void }> = [];
+    setFetchMock(vi.fn((url: string) => new Promise<Response>(resolve => pending.push({ url, resolve }))));
+    const view = renderHook(({ community }) => useAllRatings({ contentType: community ? "community-prompt" : "prompt", fresh: community }), {
+      initialProps: { community: false },
+    });
+    view.rerender({ community: true });
+    expect(view.result.current.loading).toBe(true);
+    expect(view.result.current.summaries).toEqual({});
+    await act(async () => pending[0].resolve(Response.json(allRatingsResponse)));
+    expect(view.result.current.summaries).toEqual({});
+    await act(async () => pending[1].resolve(Response.json({
+      summaries: {}, generated_at: "2026-01-15T00:00:00Z",
+      refresh_nonce: new URL(pending[1].url, "http://localhost").searchParams.get("_refresh"),
+    })));
+    expect(view.result.current.loading).toBe(false);
+    expect(view.result.current.error).toBeNull();
   });
 });

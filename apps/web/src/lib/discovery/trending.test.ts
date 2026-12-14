@@ -5,11 +5,13 @@
 
 import { describe, it, expect } from "vitest";
 import type { CommunityPrompt } from "@/lib/swap-meet/types";
+import type { RatingSummary } from "@/lib/ratings/rating-store";
 import {
   calculateTrendingScore,
   getTrendingPrompts,
   getTrendingPromptsWithScores,
   sortByTrending,
+  sortByApproval,
 } from "./trending";
 
 // ---------------------------------------------------------------------------
@@ -46,6 +48,12 @@ function makePrompt(overrides: Partial<CommunityPrompt> = {}): CommunityPrompt {
 }
 
 const now = new Date("2026-02-01T12:00:00Z");
+
+function votes(contentId: string, upvotes: number, downvotes = 0): RatingSummary {
+  const total = upvotes + downvotes;
+  return { contentType: "community-prompt", contentId, upvotes, downvotes, total,
+    approvalRate: total ? Math.round(100 * upvotes / total) : 0, lastUpdated: now.toISOString() };
+}
 
 // ---------------------------------------------------------------------------
 // calculateTrendingScore
@@ -136,13 +144,24 @@ describe("calculateTrendingScore", () => {
       updatedAt: now.toISOString(),
     });
 
-    const fewScore = calculateTrendingScore(fewRatings, context);
-    const manyScore = calculateTrendingScore(manyRatings, context);
+    const liveContext = { ...context, ratingSummaries: {
+      [fewRatings.id]: votes(fewRatings.id, 1), [manyRatings.id]: votes(manyRatings.id, 50),
+    } };
+    const fewScore = calculateTrendingScore(fewRatings, liveContext);
+    const manyScore = calculateTrendingScore(manyRatings, liveContext);
 
     // More ratings = more confidence = closer to actual rating
     expect(manyScore.components.ratingScore).toBeGreaterThan(
       fewScore.components.ratingScore
     );
+  });
+
+  it("uses neutral feedback until real votes are available, regardless of fixture stars", () => {
+    const prompt = makePrompt({ stats: { views: 0, copies: 0, saves: 0, rating: 5, ratingCount: 10000 } });
+    expect(calculateTrendingScore(prompt, context).components.ratingScore).toBe(0.5);
+    expect(calculateTrendingScore(prompt, {
+      ...context, ratingSummaries: { [prompt.id]: votes(prompt.id, 0, 50) },
+    }).components.ratingScore).toBe(0);
   });
 });
 
@@ -263,6 +282,14 @@ describe("getTrendingPromptsWithScores", () => {
 // ---------------------------------------------------------------------------
 
 describe("sortByTrending", () => {
+  it("ranks equal-engagement prompts using live binary approval instead of fixture stars", () => {
+    const highFixture = makePrompt({ id: "fixture-winner", updatedAt: now.toISOString() });
+    const approved = makePrompt({ id: "community-winner", updatedAt: now.toISOString(),
+      stats: { ...highFixture.stats, rating: 1, ratingCount: 1 } });
+    const summaries = { [approved.id]: votes(approved.id, 10), [highFixture.id]: votes(highFixture.id, 0, 10) };
+    expect(sortByTrending([highFixture, approved], now, summaries).map(prompt => prompt.id))
+      .toEqual([approved.id, highFixture.id]);
+  });
   it("sorts prompts by trending score (descending)", () => {
     const low = makePrompt({
       id: "low",
@@ -281,5 +308,19 @@ describe("sortByTrending", () => {
 
   it("returns empty array for empty input", () => {
     expect(sortByTrending([])).toEqual([]);
+  });
+});
+
+describe("sortByApproval", () => {
+  it("orders real approval rates, breaks ties by votes, and leaves unrated prompts after rated ones", () => {
+    const prompts = ["unrated", "disapproved", "few", "mixed", "many"].map(id => makePrompt({ id }));
+    const summaries = {
+      disapproved: votes("disapproved", 0, 3), few: votes("few", 1),
+      mixed: votes("mixed", 5, 5), many: votes("many", 20),
+    };
+    expect(sortByApproval(prompts, summaries).map(prompt => prompt.id))
+      .toEqual(["many", "few", "mixed", "disapproved", "unrated"]);
+    expect(sortByApproval(prompts, {}).map(prompt => prompt.id))
+      .toEqual(["disapproved", "few", "many", "mixed", "unrated"]);
   });
 });

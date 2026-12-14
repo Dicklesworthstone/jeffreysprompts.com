@@ -134,6 +134,13 @@ describe("CommunityPromptCard", () => {
     expect(screen.queryByText("4.5")).not.toBeInTheDocument();
   });
 
+  it("labels retained counts when refreshing fails instead of showing the fixture rating", () => {
+    render(<CommunityPromptCard prompt={mockPrompt as never} ratingSummary={liveSummary} ratingsError />);
+    expect(screen.getByRole("meter", { name: "75% approval rate from 4 votes" })).toBeInTheDocument();
+    expect(screen.getByText("Last confirmed rating; update unavailable.")).toBeInTheDocument();
+    expect(screen.queryByText("4.5")).not.toBeInTheDocument();
+  });
+
   it("shows Featured badge when featured", () => {
     render(<CommunityPromptCard prompt={mockPrompt as never} featured />);
     expect(screen.getByText("Featured")).toBeInTheDocument();
