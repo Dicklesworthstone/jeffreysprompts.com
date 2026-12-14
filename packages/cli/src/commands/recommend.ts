@@ -8,8 +8,8 @@ import {
 } from "@jeffreysprompts/core/search";
 import { shouldOutputJson } from "../lib/utils";
 import { loadRegistry } from "../lib/registry-loader";
-import { getLibraryAccount, hasOfflineLibrary, readOfflineLibrary, toOfflineLibraryPrompt } from "../lib/offline";
-import { isLoggedIn, loadCredentials } from "../lib/credentials";
+import { libraryAccountFingerprint, readOfflineLibrarySnapshot, toOfflineLibraryPrompt } from "../lib/offline";
+import { getAccessToken, getCredentialsPath, isExpired, loadCredentials } from "../lib/credentials";
 
 interface RecommendOptions {
   json?: boolean;
@@ -75,11 +75,6 @@ function buildPreferences(options: RecommendOptions): RecommendationPreferences 
   };
 }
 
-function toPromptFromOffline(env: NodeJS.ProcessEnv, account: string | null): Prompt[] {
-  const offline = readOfflineLibrary(env, account);
-  return offline.map(toOfflineLibraryPrompt);
-}
-
 function fallbackFeatured(prompts: Prompt[], limit: number): RecommendationResult[] {
   const featured = prompts.filter((p) => p.featured);
   const sorted = [...featured, ...prompts.filter((p) => !p.featured)]
@@ -91,34 +86,89 @@ function fallbackFeatured(prompts: Prompt[], limit: number): RecommendationResul
   }));
 }
 
-async function requireAuth(options: { json?: boolean }, env = process.env): Promise<void> {
-  const loggedIn = await isLoggedIn(env);
-  if (!loggedIn) {
-    if (shouldOutputJson(options)) {
-      writeJsonError("not_authenticated", "You must be logged in to get recommendations", {
-        hint: "Run 'jfp login' to sign in",
-      });
-    } else {
-      console.log(chalk.yellow("You must be logged in to get recommendations"));
-      console.log(chalk.dim("Run 'jfp login' to sign in to JeffreysPrompts Premium"));
-    }
-    process.exit(1);
+interface RecommendationSession {
+  accessToken: string;
+  userId: string;
+  account: string;
+  credentialsPath: string;
+  env: NodeJS.ProcessEnv;
+}
+
+function failSession(options: RecommendOptions, code: string, message: string, hint: string): never {
+  if (shouldOutputJson(options)) {
+    writeJsonError(code, message, { hint });
+  } else {
+    console.log(chalk.yellow(message));
+    console.log(chalk.dim(hint));
+  }
+  process.exit(1);
+}
+
+function sessionChanged(options: RecommendOptions): never {
+  return failSession(options, "session_changed", "The signed-in session changed while preparing recommendations.",
+    "Check 'jfp whoami' and retry for the current account.");
+}
+
+function requirePremiumTier(tier: string, options: RecommendOptions): void {
+  if (tier !== "premium") {
+    failSession(options, "premium_required", "Recommendations require a premium subscription",
+      "Visit https://pro.jeffreysprompts.com/pricing to upgrade");
   }
 }
 
-async function requirePremium(options: { json?: boolean }, env = process.env): Promise<void> {
-  const creds = await loadCredentials(env);
-  if (creds?.tier !== "premium") {
-    if (shouldOutputJson(options)) {
-      writeJsonError("premium_required", "Recommendations require a premium subscription", {
-        hint: "Visit https://pro.jeffreysprompts.com/pricing to upgrade",
-      });
-    } else {
-      console.log(chalk.yellow("Recommendations require a premium subscription"));
-      console.log(chalk.dim("Visit https://pro.jeffreysprompts.com/pricing to upgrade"));
-    }
-    process.exit(1);
+function isSelectedSession(session: RecommendationSession, env: NodeJS.ProcessEnv): boolean {
+  return !env.JFP_TOKEN && getCredentialsPath(env) === session.credentialsPath
+    && libraryAccountFingerprint(`user:${session.userId}`, env) === session.account;
+}
+
+async function requireSession(options: RecommendOptions, env: NodeJS.ProcessEnv): Promise<RecommendationSession> {
+  // An opaque environment token has no local entitlement. Never borrow the
+  // tier or saved interests of an unrelated credentials.json login.
+  if (env.JFP_TOKEN) {
+    failSession(options, "premium_required", "Recommendations require a stored Premium sign-in.",
+      "Unset JFP_TOKEN and run 'jfp login' to use your Premium account.");
   }
+  const selectedEnv = { ...env };
+  const initial = await loadCredentials(selectedEnv);
+  if (!initial) {
+    failSession(options, "not_authenticated", "You must be logged in to get recommendations",
+      "Run 'jfp login' to sign in");
+  }
+
+  // Reuse guarded token refresh, then pin the exact account and returned token.
+  // A separate login during refresh must not select a different user's history.
+  const token = await getAccessToken(selectedEnv);
+  const current = await loadCredentials(selectedEnv);
+  if (!current || current.user_id !== initial.user_id || (token && current.access_token !== token)) {
+    sessionChanged(options);
+  }
+  if (!token || isExpired(current)) {
+    failSession(options, "not_authenticated", "You must be logged in to get recommendations",
+      "Run 'jfp login' to sign in");
+  }
+  requirePremiumTier(current.tier, options);
+  const session = {
+    accessToken: token,
+    userId: current.user_id,
+    account: libraryAccountFingerprint(`user:${current.user_id}`, selectedEnv),
+    credentialsPath: getCredentialsPath(selectedEnv),
+    env: selectedEnv,
+  };
+  if (!isSelectedSession(session, env)) sessionChanged(options);
+  return session;
+}
+
+async function checkSession(session: RecommendationSession, options: RecommendOptions, env: NodeJS.ProcessEnv): Promise<void> {
+  const current = await loadCredentials(session.env);
+  if (!isSelectedSession(session, env) || !current
+    || current.user_id !== session.userId || current.access_token !== session.accessToken) {
+    sessionChanged(options);
+  }
+  if (isExpired(current)) {
+    failSession(options, "session_expired", "The stored session expired while preparing recommendations.",
+      "Run 'jfp login' and retry.");
+  }
+  requirePremiumTier(current.tier, options);
 }
 
 export async function recommendCommand(
@@ -126,8 +176,7 @@ export async function recommendCommand(
   options: RecommendOptions = {},
   env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
-  await requireAuth(options, env);
-  await requirePremium(options, env);
+  const session = await requireSession(options, env);
 
   const limit = parseLimit(options.limit);
   if (!Number.isFinite(limit) || limit <= 0) {
@@ -144,7 +193,9 @@ export async function recommendCommand(
     console.warn(chalk.yellow(`Warning: Limit capped to ${clampedLimit} for performance.`));
   }
 
-  const registry = await loadRegistry(env);
+  // Discovery candidates are public/local prompts. Account caches supply
+  // saved signals separately and must not leak private documents into results.
+  const registry = await loadRegistry(session.env, { includeAccountCache: false });
   const prompts = registry.prompts;
 
   let mode: RecommendOutput["mode"] = "featured";
@@ -174,12 +225,14 @@ export async function recommendCommand(
       warning = "Preference filters are ignored when a seed prompt is provided.";
     }
   } else {
-    const account = await getLibraryAccount(env);
-    const savedPrompts = toPromptFromOffline(env, account);
-    const savedSignals = savedPrompts.map((prompt) => ({
-      prompt,
+    const snapshot = readOfflineLibrarySnapshot(session.env, session.account);
+    const saved = snapshot?.account === session.account && snapshot.completeScopes.includes("saved")
+      ? snapshot.prompts.filter((prompt) => prompt.sources?.includes("saved"))
+      : null;
+    const savedSignals = (saved ?? []).map((prompt) => ({
+      prompt: toOfflineLibraryPrompt(prompt),
       kind: "save" as const,
-      occurredAt: prompt.created,
+      occurredAt: prompt.saved_at,
     }));
     if (savedSignals.length > 0 || hasPreferenceInput) {
       mode = "for_you";
@@ -192,11 +245,15 @@ export async function recommendCommand(
     } else {
       mode = "featured";
       results = fallbackFeatured(prompts, clampedLimit);
-      warning = hasOfflineLibrary(env, account)
+      warning = saved !== null
         ? "No saved prompts found. Showing featured prompts instead."
         : "Run 'jfp sync' to enable personalized recommendations.";
     }
   }
+
+  // A login/logout, token replacement, expiry, or downgrade during registry
+  // loading must not publish recommendations derived from the previous session.
+  await checkSession(session, options, env);
 
   if (shouldOutputJson(options)) {
     writeJson({
