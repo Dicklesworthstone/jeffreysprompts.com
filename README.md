@@ -460,6 +460,29 @@ with a cache warning; run `jfp sync` to reconcile offline use. Saving one prompt
 does not create a complete account snapshot. Public IDs select the installed
 catalog even when a scratchpad prompt shadows that ID.
 
+### Native collections
+
+Use the Rust CLI to list, inspect, create, and populate account collections.
+Collection names can contain spaces or other Unicode characters.
+
+```bash
+jfp collections
+jfp collections create "Release review" --description "Prompts for the next release"
+jfp collections add "Release review" idea-wizard
+jfp collections "Release review" --add "$PROMPT_ID"
+jfp collections "Release review" --json
+jfp collections export "Release review" --stdout
+jfp collections "Release review" --export
+```
+
+Exports contain reusable Markdown templates in collection order, with public
+or account attribution, variable guidance, and usage notes. The command
+resolves every member and checks all destination paths before publishing files;
+unavailable members and incomplete responses fail visibly. `--stdout` streams
+the combined document, while `--json` returns structured results. Collection
+management and export currently require an online account session. Skill
+exports are handled by `jsm`.
+
 ### Local Markdown prompts
 
 With the Bun CLI, save a Markdown file in `~/.config/jfp/local/` to use it with

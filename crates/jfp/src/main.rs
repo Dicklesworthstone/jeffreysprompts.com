@@ -364,6 +364,33 @@ enum Commands {
         id: String,
     },
 
+    /// Browse, create, and export account prompt collections
+    Collections {
+        /// Collection name/ID, or create <name>, add <name> <prompt-id>, export <name>
+        #[arg(num_args = 0..=3)]
+        arguments: Vec<String>,
+
+        /// Add a prompt to the named collection
+        #[arg(long)]
+        add: Option<String>,
+
+        /// Export every collection member as Markdown
+        #[arg(long)]
+        export: bool,
+
+        /// Export format (md; skill management is handled by jsm)
+        #[arg(long, default_value = "md")]
+        format: String,
+
+        /// Print exported content instead of writing files
+        #[arg(long)]
+        stdout: bool,
+
+        /// Description for a new collection
+        #[arg(long)]
+        description: Option<String>,
+    },
+
     /// Download a complete account library for offline discovery and use
     Sync {
         /// Show local account sync status without network access
@@ -601,6 +628,12 @@ fn main() -> ExitCode {
         Commands::Save { id, labels, clear_labels, rating } => commands::bookmarks::save(
             &id, commands::bookmarks::Options { labels, clear_labels, rating }, use_json),
         Commands::Unsave { id } => commands::bookmarks::unsave(&id, use_json),
+        Commands::Collections { arguments, add, export, format, stdout, description } => {
+            // Explicit document streams remain Markdown when redirected.
+            let json_output = cli.json || (use_json && !stdout);
+            commands::collections::run(
+                &arguments, commands::collections::Options { add, export, format, stdout, description }, json_output)
+        }
         Commands::Sync { status, force } => commands::sync::run(status, force, use_json),
         Commands::Login { timeout, .. } => commands::auth::login(timeout, use_json),
         Commands::Whoami => commands::auth::whoami(use_json),

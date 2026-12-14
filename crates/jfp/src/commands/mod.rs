@@ -3,6 +3,7 @@
 pub mod about;
 pub mod auth;
 pub mod bookmarks;
+pub mod collections;
 pub mod bundles;
 pub mod categories;
 pub mod completion;

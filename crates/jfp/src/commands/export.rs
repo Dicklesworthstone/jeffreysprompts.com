@@ -29,6 +29,8 @@ struct ExportOutput {
     format: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     output_dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    collection: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -481,6 +483,52 @@ fn publish(
     stdout: bool,
     use_json: bool,
 ) -> ExitCode {
+    publish_with_collection(documents, format, output_dir, stdout, use_json, None)
+}
+
+/// Collection bodies are resolved and rendered before reaching this function.
+/// Preflight every target, then check the pinned session immediately before
+/// the shared publisher can expose any private content.
+pub(super) fn publish_collection(
+    name: &str,
+    documents: Vec<(String, String)>,
+    stdout: bool,
+    use_json: bool,
+    check_session: impl FnOnce() -> super::auth::Result<()>,
+) -> ExitCode {
+    if !stdout {
+        let dir = match fs::canonicalize(".") {
+            Ok(dir) => dir,
+            Err(error) => return fail(use_json, serde_json::json!({
+                "error": true, "code": "export_error", "message": error.to_string(),
+            })),
+        };
+        let failed: Vec<_> = documents.iter().filter_map(|(id, _)| {
+            build_safe_export_filename(id, "md")
+                .and_then(|filename| validate_export_target_path(&dir.join(filename), &dir))
+                .err().map(|error| ExportFailure { id: id.clone(), error })
+        }).collect();
+        if !failed.is_empty() {
+            return fail(use_json, serde_json::json!({
+                "error": true, "code": "invalid_selection", "failed": failed,
+                "message": "Could not prepare every collection export target. No files were written.",
+            }));
+        }
+    }
+    if let Err(error) = check_session() {
+        return super::auth::finish(Err(error), use_json);
+    }
+    publish_with_collection(documents.into_iter(), "md", None, stdout, use_json, Some(name))
+}
+
+fn publish_with_collection(
+    documents: impl Iterator<Item = (String, String)>,
+    format: &str,
+    output_dir: Option<String>,
+    stdout: bool,
+    use_json: bool,
+    collection: Option<&str>,
+) -> ExitCode {
     let mut exported = Vec::new();
     let mut failed = Vec::new();
 
@@ -547,6 +595,7 @@ fn publish(
             failed,
             format: format.to_string(),
             output_dir,
+            collection: collection.map(str::to_owned),
         };
         match serde_json::to_string_pretty(&output) {
             Ok(json) => println!("{json}"),
@@ -709,6 +758,10 @@ fn append_prompt_source(output: &mut String, prompt: &Prompt, source: Option<&st
 /// Render a complete standalone prompt, also used for every bundle member.
 fn format_markdown(prompt: &Prompt) -> String {
     format_markdown_with_source(prompt, None)
+}
+
+pub(super) fn format_collection_markdown(prompt: &Prompt, private: bool) -> String {
+    format_markdown_with_source(prompt, private.then_some(ACCOUNT_SOURCE_URL))
 }
 
 fn format_markdown_with_source(prompt: &Prompt, source: Option<&str>) -> String {
