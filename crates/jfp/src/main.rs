@@ -261,6 +261,32 @@ enum Commands {
         semantic: bool,
     },
 
+    /// Discover related prompts or recommendations from your synced saves (Premium)
+    Recommend {
+        /// Installed prompt ID to use as the related recommendation seed
+        id: Option<String>,
+
+        /// Maximum recommendations (capped at 50)
+        #[arg(long, default_value = "5")]
+        limit: usize,
+
+        /// Boost these tags (repeatable or comma-separated)
+        #[arg(long, value_delimiter = ',')]
+        prefer_tags: Vec<String>,
+
+        /// Boost these categories (repeatable or comma-separated)
+        #[arg(long, value_delimiter = ',')]
+        prefer_categories: Vec<String>,
+
+        /// Hide these tags (repeatable or comma-separated)
+        #[arg(long, value_delimiter = ',')]
+        exclude_tags: Vec<String>,
+
+        /// Hide these categories (repeatable or comma-separated)
+        #[arg(long, value_delimiter = ',')]
+        exclude_categories: Vec<String>,
+    },
+
     /// List available categories
     Categories,
 
@@ -709,6 +735,11 @@ fn main() -> ExitCode {
         }
         Commands::Suggest { task, limit, semantic, category, tag } => {
             commands::suggest::run(&task, limit, semantic, category.as_deref(), &tag, use_json)
+        }
+        Commands::Recommend { id, limit, prefer_tags, prefer_categories, exclude_tags, exclude_categories } => {
+            commands::recommend::run(id.as_deref(), commands::recommend::Options {
+                limit, prefer_tags, prefer_categories, exclude_tags, exclude_categories,
+            }, use_json)
         }
         Commands::Workflows => commands::workflows::list(use_json),
         Commands::Workflow { id, inputs, fill } => commands::workflows::show(&id, inputs.as_deref(), fill, use_json),

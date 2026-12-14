@@ -173,6 +173,23 @@ impl Access {
         }
     }
 
+    /// Local premium features need the entitlement of this exact stored
+    /// session. An opaque environment token cannot borrow another login's tier.
+    pub(super) fn check_premium(&self) -> Result<()> {
+        self.check()?;
+        let required = Failure(
+            "premium_required",
+            "This command requires a stored Premium sign-in. Run jfp login after subscribing at https://pro.jeffreysprompts.com/pricing.",
+        );
+        if self.user_id.is_none() { return Err(required); }
+        let (_, current) = stored(&credential_path()?).map_err(|_| CHANGED)?;
+        if Self::from_creds(&current) != *self { return Err(CHANGED); }
+        if current.validated_expiry().ok_or(INVALID_FILE)? <= Utc::now() { return Err(EXPIRED); }
+        if matches!(current.tier, crate::types::credentials::UserTier::Premium) {
+            Ok(())
+        } else { Err(required) }
+    }
+
     pub(super) fn refresh(
         &self,
         client: &Client,

@@ -534,6 +534,33 @@ the combined document, while `--json` returns structured results. Collection
 management and export currently require an online account session. Skill
 exports are handled by `jsm`.
 
+### Native recommendations
+
+The Rust CLI can recommend related prompts or discover prompts based on your
+synced bookmarks and explicit tag/category preferences. Each result explains
+the tags, category, author, or featured status that contributed to its ranking.
+
+```bash
+jfp sync
+jfp recommend --json
+jfp recommend idea-wizard --limit 10
+jfp recommend --prefer-tags review,testing --exclude-categories communication
+jfp recommend --prefer-categories documentation --exclude-tags beginner
+```
+
+Recommendations use the installed catalog and the active account's complete
+native snapshot. Only saved prompts contribute personal interests; owned or
+pack prompts alone do not. Saved prompts are excluded from discovery results,
+and recent saves have more influence. Without saved interests or preferences,
+the command shows featured prompts and explains when a sync is needed.
+Preference exclusions apply to the personalized feed; supplying a seed selects
+related mode and reports that preference filters are ignored. Results are capped
+at 50 and use prompt IDs to break equal scores consistently.
+
+An active stored Premium sign-in is required. Ranking and cached-library reads
+run locally; an expiring sign-in can refresh through the account service. An
+opaque `JFP_TOKEN` does not establish a Premium tier for this local feature.
+
 ### Local Markdown prompts
 
 With the Bun CLI, save a Markdown file in `~/.config/jfp/local/` to use it with

@@ -21,6 +21,7 @@ pub mod packs;
 pub mod prompt_detail;
 pub mod open;
 pub mod random;
+pub mod recommend;
 pub mod recovery;
 pub mod refresh;
 pub mod render;
