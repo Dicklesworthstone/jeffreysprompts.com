@@ -1,11 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { roadmapRepository } from "@/lib/roadmap/roadmap-repository";
-import { withRoadmapStorage, getRoadmapVoteFingerprint } from "@/lib/roadmap/route-helpers";
+import { withRoadmapStorage } from "@/lib/roadmap/route-helpers";
 import { getOrCreateUserId, withUserId } from "@/lib/user-id";
 import { checkCommunityWriteAccess } from "@/lib/moderation/moderation-http";
 import {
   checkMultipleLimits,
   createRateLimiter,
+  getAnonymousVoteFingerprint,
   getTrustedClientIp,
   type RateLimitResult,
 } from "@/lib/rate-limit";
@@ -58,7 +59,7 @@ export const POST = withRoadmapStorage(withUserId(async function POST(
   if (ipLimitResponse) return ipLimitResponse;
 
   const { userId, cookie } = getOrCreateUserId(request);
-  const clientFingerprint = getRoadmapVoteFingerprint(request);
+  const clientFingerprint = getAnonymousVoteFingerprint(request);
   const voteRateLimit = await checkMultipleLimits([
     { limiter: roadmapVoteRateLimiter, key: `user:${userId}` },
     { limiter: roadmapVoteRateLimiter, key: `client:${clientFingerprint}` },
@@ -115,7 +116,7 @@ export const DELETE = withRoadmapStorage(withUserId(async function DELETE(
   if (ipLimitResponse) return ipLimitResponse;
 
   const { userId, cookie } = getOrCreateUserId(request);
-  const clientFingerprint = getRoadmapVoteFingerprint(request);
+  const clientFingerprint = getAnonymousVoteFingerprint(request);
   const voteRateLimit = await checkMultipleLimits([
     { limiter: roadmapVoteRateLimiter, key: `user:${userId}` },
     { limiter: roadmapVoteRateLimiter, key: `client:${clientFingerprint}` },

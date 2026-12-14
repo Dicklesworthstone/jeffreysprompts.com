@@ -1,5 +1,5 @@
 import { roadmapRepository, RoadmapUnavailableError } from "@/lib/roadmap/roadmap-repository";
-import { withRoadmapStorage, getRoadmapVoteFingerprint } from "@/lib/roadmap/route-helpers";
+import { withRoadmapStorage } from "@/lib/roadmap/route-helpers";
 import { NextResponse, type NextRequest } from "next/server";
 import {
   getFeatures,
@@ -9,7 +9,7 @@ import {
 } from "@/lib/roadmap/roadmap-store";
 import { getOrCreateUserId, UserIdConfigurationError, withUserId } from "@/lib/user-id";
 import { checkCommunityWriteAccess } from "@/lib/moderation/moderation-http";
-import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
+import { createRateLimiter, getTrustedClientIp, getAnonymousVoteFingerprint } from "@/lib/rate-limit";
 
 const roadmapRateLimiter = createRateLimiter({
   name: "roadmap",
@@ -201,7 +201,7 @@ export const POST = withRoadmapStorage(withUserId(async function POST(request: N
     if (moderationResponse) return moderationResponse;
 
     const feature = await roadmapRepository.submit({
-      clientFingerprint: getRoadmapVoteFingerprint(request),
+      clientFingerprint: getAnonymousVoteFingerprint(request),
       title: title.trim(),
       description: description.trim(),
       useCase: normalizedUseCase,

@@ -34,7 +34,8 @@ vi.mock("@/lib/user-id", async (importOriginal) => ({
   }),
 }));
 
-vi.mock("@/lib/rate-limit", () => ({
+vi.mock("@/lib/rate-limit", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/rate-limit")>()),
   createRateLimiter: () => ({
     check: vi.fn().mockResolvedValue({ allowed: true, remaining: 10, retryAfterSeconds: 0 }),
   }),

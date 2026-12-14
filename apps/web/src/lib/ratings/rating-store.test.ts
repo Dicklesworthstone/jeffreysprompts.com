@@ -10,6 +10,7 @@ import {
   getRatingSummary,
   getUserRating,
   RatingStoreUnavailableError,
+  RatingVoteConflictError,
   submitRating,
   removeRating,
 } from "./rating-store";
@@ -18,8 +19,61 @@ function clearMemoryStore() {
   (globalThis as unknown as Record<string, unknown>)["__jfp_rating_store__"] = undefined;
 }
 
+async function exerciseVoteAdmission(first: ReturnType<typeof createRatingStore>, second: ReturnType<typeof createRatingStore>) {
+  const item = { contentType: "prompt" as const, contentId: "cookie-rotation" };
+  const owner = { ...item, userId: "original-reader", clientFingerprint: "first-browser-network" };
+  const initial = await first.submitRating({ ...owner, value: "up" });
+  expect(initial.rating).not.toHaveProperty("clientFingerprint");
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await expect(second.submitRating({ ...owner, userId: `new-cookie-${attempt}`, value: "down" }))
+      .rejects.toBeInstanceOf(RatingVoteConflictError);
+  }
+  expect(await second.getUserRating({ ...item, userId: "new-cookie-0" })).toBeNull();
+  // Matching network evidence can neither retrieve nor withdraw the old vote.
+  expect((await second.removeRating({ ...item, userId: "new-cookie-0" })).summary).toEqual(initial.summary);
+
+  const other = { ...item, userId: "other-reader", clientFingerprint: "second-browser-network" };
+  await second.submitRating({ ...other, value: "up" });
+  // Signed owners retain control when they move networks, including into a
+  // network already represented by another visitor. Their first claim stays.
+  const changed = await first.submitRating({ ...owner, clientFingerprint: other.clientFingerprint, value: "down" });
+  expect(changed.summary).toMatchObject({ upvotes: 1, downvotes: 1, total: 2 });
+  expect(changed.rating.createdAt).toBe(initial.rating.createdAt);
+  await expect(second.submitRating({ ...owner, userId: "reset-after-network-change", value: "up" }))
+    .rejects.toBeInstanceOf(RatingVoteConflictError);
+
+  // Removing the signed owner's vote releases only that admission claim.
+  expect((await first.removeRating(owner)).summary).toMatchObject({ upvotes: 1, downvotes: 0, total: 1 });
+  await second.submitRating({ ...owner, userId: "new-owner", value: "down" });
+  await expect(first.submitRating({ ...other, userId: "reset-other", value: "down" }))
+    .rejects.toBeInstanceOf(RatingVoteConflictError);
+  await first.removeRating(other);
+  expect((await second.removeRating({ ...owner, userId: "new-owner" })).summary)
+    .toMatchObject({ total: 0, lastUpdated: null });
+
+  // A claim is scoped to one content item; ratings elsewhere remain available.
+  await second.submitRating({ ...owner, value: "up" });
+  expect((await first.submitRating({ ...owner, contentType: "bundle", value: "up" })).summary.total).toBe(1);
+  expect((await first.submitRating({ ...owner, contentId: "another-prompt", value: "up" })).summary.total).toBe(1);
+}
+
 describe("rating store", () => {
   beforeEach(clearMemoryStore);
+  it("prevents cookie rotation from multiplying votes without treating a fingerprint as ownership", async () => {
+    await exerciseVoteAdmission(createRatingStore({}), createRatingStore({}));
+  });
+
+  it("preserves signed ownership for legacy votes with no admission fingerprint", async () => {
+    const item = { contentType: "prompt" as const, contentId: "legacy-ratings" };
+    const first = createRatingStore({});
+    await first.submitRating({ ...item, userId: "legacy-reader", value: "up" });
+    await first.submitRating({ ...item, userId: "new-reader", value: "up", clientFingerprint: "shared-network" });
+    expect((await first.submitRating({ ...item, userId: "legacy-reader", value: "down", clientFingerprint: "shared-network" })).summary)
+      .toMatchObject({ total: 2, upvotes: 1, downvotes: 1 });
+    await first.removeRating({ ...item, userId: "legacy-reader" });
+    await expect(first.submitRating({ ...item, userId: "reset-reader", value: "up", clientFingerprint: "shared-network" }))
+      .rejects.toBeInstanceOf(RatingVoteConflictError);
+  });
   it("returns empty summary when no ratings exist", async () => {
     const summary = await getRatingSummary({
       contentType: "prompt",
@@ -380,6 +434,58 @@ describe.skipIf(!redisServerPath || !redisCliPath)("rating persistence with real
     expect(await first.getUserRating(submission)).toBe("down");
     expect(await first.getRatingSummary(target)).toEqual(changed.summary);
     expect(await createRatingStore({}).getRatingSummary(target)).toMatchObject({ total: 0 });
+  });
+
+  it("persists admission claims while preserving signed vote ownership across workers", async () => {
+    await exerciseVoteAdmission(createRatingStore(redisConfig), createRatingStore(redisConfig));
+  });
+
+  it("admits only one concurrent vote for a browser and network after cookie resets", async () => {
+    const first = createRatingStore(redisConfig);
+    const second = createRatingStore(redisConfig);
+    const results = await Promise.allSettled(Array.from({ length: 20 }, (_, index) =>
+      (index % 2 ? first : second).submitRating({
+        ...target, userId: `rotated-${index}`, value: "up", clientFingerprint: "same-client",
+      })
+    ));
+    expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    const rejected = results.filter(result => result.status === "rejected");
+    expect(rejected).toHaveLength(19);
+    for (const result of rejected) expect(result.reason).toBeInstanceOf(RatingVoteConflictError);
+    clearMemoryStore();
+    expect(await createRatingStore(redisConfig).getRatingSummary(target)).toMatchObject({ upvotes: 1, downvotes: 0, total: 1 });
+    await expect(second.submitRating({ ...submission, clientFingerprint: "same-client" }))
+      .rejects.toBeInstanceOf(RatingVoteConflictError);
+  });
+
+  it("adds admission protection to legacy votes without replacing data or locking out their owners", async () => {
+    const client = createRatingStore(redisConfig);
+    const initial = await client.submitRating(submission);
+    await client.submitRating({ ...submission, userId: "other-legacy", value: "down" });
+    const guarded = await client.submitRating({ ...submission, clientFingerprint: "shared-network" });
+    expect(guarded.rating.createdAt).toBe(initial.rating.createdAt);
+    expect(guarded.summary).toMatchObject({ upvotes: 1, downvotes: 1, total: 2 });
+    await expect(client.submitRating({ ...submission, userId: "new-cookie", clientFingerprint: "shared-network" }))
+      .rejects.toBeInstanceOf(RatingVoteConflictError);
+    const changed = await client.submitRating({ ...submission, userId: "other-legacy", clientFingerprint: "shared-network" });
+    expect(changed.summary).toMatchObject({ upvotes: 2, downvotes: 0, total: 2 });
+    await client.removeRating({ ...submission, userId: "other-legacy" });
+    await expect(client.submitRating({ ...submission, userId: "new-cookie", clientFingerprint: "shared-network" }))
+      .rejects.toBeInstanceOf(RatingVoteConflictError);
+  });
+
+  it("rejects corrupt admission indexes before changing a persisted vote", async () => {
+    const client = createRatingStore(redisConfig);
+    const saved = await client.submitRating({ ...submission, clientFingerprint: "guarded-network" });
+    const keys = await redis(["KEYS", "jfp:rating-clients:*"]) as string[];
+    await redis(["HSET", keys[0], "client:guarded-network", "vote:" + "0".repeat(64)]);
+    const corrupt = await redis(["HGETALL", keys[0]]);
+    await expect(client.submitRating({ ...submission, value: "down", clientFingerprint: "guarded-network" }))
+      .rejects.toBeInstanceOf(RatingStoreUnavailableError);
+    await expect(client.removeRating(submission)).rejects.toBeInstanceOf(RatingStoreUnavailableError);
+    expect(await client.getRatingSummary(target)).toEqual(saved.summary);
+    expect(await client.getUserRating(submission)).toBe("up");
+    expect(await redis(["HGETALL", keys[0]])).toEqual(corrupt);
   });
 
   it("counts concurrent distinct voters exactly once and serializes repeated votes and changes", async () => {

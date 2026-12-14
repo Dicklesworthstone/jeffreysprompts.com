@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { NextRequest } from "next/server";
 
 export {
@@ -30,4 +31,14 @@ export function getTrustedClientIp(request: NextRequest): string {
       : null) ??
     "unknown"
   );
+}
+
+/**
+ * Match the roadmap's anonymous vote admission policy across community votes.
+ * This digest can suppress duplicate votes, never authorize reading, changing,
+ * or removing another signed visitor's vote. It is not a durable user identity.
+ */
+export function getAnonymousVoteFingerprint(request: NextRequest): string {
+  const userAgent = request.headers.get("user-agent")?.slice(0, 256) ?? "unknown";
+  return createHash("sha256").update(`${getTrustedClientIp(request)}\n${userAgent}`).digest("hex");
 }

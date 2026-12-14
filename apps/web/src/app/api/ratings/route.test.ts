@@ -51,6 +51,67 @@ describe("ratings API route", () => {
 
   afterEach(() => vi.restoreAllMocks());
 
+  it("rejects rotated-cookie duplicates while keeping signed ownership and unrelated clients independent", async () => {
+    const target = { contentType: "prompt", contentId: "protected-anonymous-vote" };
+    const vote = (options: { cookie?: string; ip?: string; attempt?: number; value?: string } = {}) => POST(makeRequest(
+      "http://localhost/api/ratings", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json", "user-agent": "RatingAdmissionTest/1",
+          "x-vercel-forwarded-for": options.ip ?? "198.51.100.48",
+          "x-forwarded-for": "203.0.113." + (options.attempt ?? 0),
+          ...(options.cookie ? { cookie: `${USER_ID_COOKIE_NAME}=${options.cookie}` } : {}),
+        },
+        body: JSON.stringify({ ...target, value: options.value ?? "up", clientFingerprint: `untrusted-${options.attempt}` }),
+      }
+    ));
+    const first = await vote();
+    expect(first.status).toBe(200);
+    const ownerCookie = first.cookies.get(USER_ID_COOKIE_NAME)!.value;
+    const original = await first.json();
+    expect(original.rating).not.toHaveProperty("clientFingerprint");
+
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const duplicate = await vote({ attempt, value: "down" });
+      expect(duplicate.status).toBe(409);
+      expect(duplicate.headers.get("Cache-Control")).toContain("no-store");
+      expect(duplicate.headers.get("Set-Cookie")).toBeNull();
+      expect(await duplicate.json()).toMatchObject({ code: "already_voted" });
+    }
+    const withoutCookie = await GET(makeRequest("http://localhost/api/ratings?contentType=prompt&contentId=protected-anonymous-vote"));
+    expect(await withoutCookie.json()).toMatchObject({ userRating: null, summary: { total: 1, upvotes: 1 } });
+
+    const otherClient = await vote({ ip: "198.51.100.49" });
+    expect(otherClient.status).toBe(200);
+    expect((await otherClient.json()).summary.total).toBe(2);
+    const changed = await vote({ cookie: ownerCookie, ip: "198.51.100.49", value: "down" });
+    expect(changed.status).toBe(200);
+    expect((await changed.json()).summary).toMatchObject({ upvotes: 1, downvotes: 1, total: 2 });
+    expect((await vote({ attempt: 4 })).status).toBe(409);
+
+    const removed = await DELETE(deletion(target, undefined, ownerCookie));
+    expect(removed.status).toBe(200);
+    expect((await removed.json()).summary.total).toBe(1);
+    const fresh = await vote({ attempt: 5 });
+    expect(fresh.status).toBe(200);
+    expect((await fresh.json()).summary.total).toBe(2);
+  });
+
+  it("still exhausts the IP request budget when duplicate votes are rejected", async () => {
+    for (let attempt = 0; attempt < 31; attempt++) {
+      const response = await POST(makeRequest("http://localhost/api/ratings", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json", "x-vercel-forwarded-for": "198.51.100.50",
+          "user-agent": "RatingAdmissionQuota/1",
+        },
+        body: JSON.stringify({ contentType: "prompt", contentId: "duplicate-quota", value: "up" }),
+      }));
+      expect(response.status).toBe(attempt === 0 ? 200 : attempt < 30 ? 409 : 429);
+      if (attempt === 30) expect(Number(response.headers.get("Retry-After"))).toBeGreaterThan(0);
+    }
+  });
+
   it("returns validation errors for missing contentType/contentId", async () => {
     const request = makeRequest("http://localhost/api/ratings?contentId=missing-type");
     const response = await GET(request);

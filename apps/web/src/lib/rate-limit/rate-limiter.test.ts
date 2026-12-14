@@ -1,5 +1,25 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
 import { createRateLimiter, checkMultipleLimits } from "./rate-limiter";
+import { NextRequest } from "next/server";
+import { getAnonymousVoteFingerprint } from "./index";
+
+describe("anonymous vote admission fingerprint", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("shares the trusted-network and bounded-browser policy independently of cookies and spoofable headers", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const request = (headers: Record<string, string> = {}) => new NextRequest("https://jeffreysprompts.com/api/ratings", {
+      headers: { "x-vercel-forwarded-for": "198.51.100.8", "user-agent": "Browser/1", ...headers },
+    });
+    const original = getAnonymousVoteFingerprint(request());
+    expect(original).toMatch(/^[a-f0-9]{64}$/);
+    expect(getAnonymousVoteFingerprint(request({ "x-forwarded-for": "203.0.113.9", cookie: "jfp_uid=rotated" }))).toBe(original);
+    expect(getAnonymousVoteFingerprint(request({ "x-vercel-forwarded-for": "198.51.100.9" }))).not.toBe(original);
+    expect(getAnonymousVoteFingerprint(request({ "user-agent": "Browser/2" }))).not.toBe(original);
+    expect(getAnonymousVoteFingerprint(request({ "user-agent": "x".repeat(256) + "first" })))
+      .toBe(getAnonymousVoteFingerprint(request({ "user-agent": "x".repeat(256) + "second" })));
+  });
+});
 
 describe("rate-limiter", () => {
   beforeEach(() => {

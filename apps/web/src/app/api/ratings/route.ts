@@ -5,10 +5,11 @@ import {
   getUserRating,
   isRatingContentType,
   RatingStoreUnavailableError,
+  RatingVoteConflictError,
   removeRating,
   submitRating,
 } from "@/lib/ratings/rating-store";
-import { createRateLimiter, getTrustedClientIp } from "@/lib/rate-limit";
+import { createRateLimiter, getTrustedClientIp, getAnonymousVoteFingerprint } from "@/lib/rate-limit";
 import { getOrCreateUserId, getUserIdFromRequest, withUserId } from "@/lib/user-id";
 import { checkCommunityWriteAccess } from "@/lib/moderation/moderation-http";
 
@@ -147,8 +148,14 @@ export const POST = withUserId(async function POST(request: NextRequest) {
 
   let result;
   try {
-    result = await submitRating({ contentType, contentId, userId, value });
+    result = await submitRating({
+      contentType, contentId, userId, value,
+      clientFingerprint: getAnonymousVoteFingerprint(request),
+    });
   } catch (error) {
+    if (error instanceof RatingVoteConflictError) {
+      return mutationResponse({ error: error.message, code: "already_voted" }, { status: 409 });
+    }
     if (error instanceof RatingStoreUnavailableError) return unavailableResponse();
     throw error;
   }

@@ -37,6 +37,8 @@ interface RatingStore {
   ratings: Map<string, ContentRating>;
   order: string[];
   contentUpdatedAt: Map<string, string>;
+  clientVoteOwners: Map<string, string>;
+  voteFingerprints: Map<string, string>;
 }
 
 const STORE_KEY = "__jfp_rating_store__";
@@ -52,12 +54,16 @@ function getStore(): RatingStore {
       ratings: new Map(),
       order: [],
       contentUpdatedAt: new Map(),
+      clientVoteOwners: new Map(),
+      voteFingerprints: new Map(),
     };
   }
 
   const store = globalStore[STORE_KEY];
   // Preserve already-loaded ratings across a development module reload.
   store.contentUpdatedAt ??= new Map();
+  store.clientVoteOwners ??= new Map();
+  store.voteFingerprints ??= new Map();
   return store;
 }
 
@@ -77,6 +83,12 @@ function touchRating(store: RatingStore, ratingId: string) {
   store.order = [ratingId, ...store.order.filter((id) => id !== ratingId)];
 }
 
+function releaseMemoryFingerprint(store: RatingStore, ratingId: string): void {
+  const clientKey = store.voteFingerprints.get(ratingId);
+  if (clientKey) store.clientVoteOwners.delete(clientKey);
+  store.voteFingerprints.delete(ratingId);
+}
+
 function evictOldestRatingsIfNeeded(store: RatingStore): void {
   if (store.ratings.size <= MAX_RATINGS_IN_MEMORY) return;
 
@@ -89,6 +101,7 @@ function evictOldestRatingsIfNeeded(store: RatingStore): void {
       const rating = store.ratings.get(oldestId);
       if (rating) affectedContent.add(makeContentKey(rating));
       store.ratings.delete(oldestId);
+      releaseMemoryFingerprint(store, oldestId);
     }
   }
   // Timestamp metadata must stay bounded with the ratings it describes.
@@ -141,18 +154,16 @@ function getMemoryRatingSummary(input: {
   };
 }
 
-function submitMemoryRating(input: {
-  contentType: RatingContentType;
-  contentId: string;
-  userId: string;
-  value: RatingValue;
-}): { rating: ContentRating; summary: RatingSummary } {
+function submitMemoryRating(input: RatingSubmission): { rating: ContentRating; summary: RatingSummary } {
   const store = getStore();
-  evictOldestRatingsIfNeeded(store);
-
-  const now = new Date().toISOString();
   const key = makeRatingKey(input);
   const existing = store.ratings.get(key);
+  const clientKey = input.clientFingerprint
+    ? JSON.stringify([input.contentType, input.contentId, input.clientFingerprint]) : null;
+  const clientOwner = clientKey ? store.clientVoteOwners.get(clientKey) : undefined;
+  if (!existing && clientOwner) throw new RatingVoteConflictError();
+
+  const now = new Date().toISOString();
 
   const rating: ContentRating = existing
     ? { ...existing, value: input.value, updatedAt: now }
@@ -167,8 +178,15 @@ function submitMemoryRating(input: {
       };
 
   store.ratings.set(key, rating);
+  // Retain the first admission fingerprint across network changes. It never
+  // becomes an alternate ownership credential or blocks an existing owner.
+  if (clientKey && !clientOwner && !store.voteFingerprints.has(key)) {
+    store.clientVoteOwners.set(clientKey, key);
+    store.voteFingerprints.set(key, clientKey);
+  }
   store.contentUpdatedAt.set(makeContentKey(input), now);
   touchRating(store, key);
+  evictOldestRatingsIfNeeded(store);
 
   return {
     rating,
@@ -180,6 +198,7 @@ function removeMemoryRating(input: UserRatingTarget): { rating: null; summary: R
   const store = getStore();
   const key = makeRatingKey(input);
   if (store.ratings.delete(key)) {
+    releaseMemoryFingerprint(store, key);
     store.order = store.order.filter((id) => id !== key);
     store.contentUpdatedAt.set(makeContentKey(input), new Date().toISOString());
   }
@@ -190,7 +209,14 @@ function removeMemoryRating(input: UserRatingTarget): { rating: null; summary: R
 
 type RatingTarget = Pick<ContentRating, "contentType" | "contentId">;
 type UserRatingTarget = RatingTarget & Pick<ContentRating, "userId">;
-type RatingSubmission = UserRatingTarget & Pick<ContentRating, "value">;
+type RatingSubmission = UserRatingTarget & Pick<ContentRating, "value"> & { clientFingerprint?: string };
+
+export class RatingVoteConflictError extends Error {
+  constructor() {
+    super("A rating is already recorded for this browser and network. Use the original session to change or remove it.");
+    this.name = "RatingVoteConflictError";
+  }
+}
 
 export class RatingStoreUnavailableError extends Error {
   constructor() {
@@ -215,6 +241,12 @@ function hash(value: string): string {
 
 function contentKey(input: RatingTarget): string {
   return `jfp:ratings:v1:${hash(makeContentKey(input))}`;
+}
+
+function clientOwnersKey(input: RatingTarget): string {
+  // Hash-tag the full legacy key so the companion index shares its Redis
+  // Cluster slot without moving or recreating any existing ratings.
+  return `jfp:rating-clients:{${contentKey(input)}}`;
 }
 
 function voteField(userId: string): string {
@@ -264,7 +296,8 @@ function decodeSummary(value: unknown, input: RatingTarget): RatingSummary {
 
 // The vote and its counters live in one Redis hash. A single script serializes
 // setting, changing and removing votes across instances without read/modify/write
-// races. Ownership comes only from the signed user ID, never a client fingerprint.
+// races. The companion index suppresses duplicate admissions after cookie resets.
+// Ownership comes only from the signed user ID, never a client fingerprint.
 // Validate everything before writes: Redis script errors do not roll back writes.
 const MUTATE_RATING_SCRIPT = `
 local function validTimestamp(value)
@@ -286,7 +319,9 @@ local function counter(value)
   return number
 end
 local keyType = redis.call('TYPE', KEYS[1]).ok
-if keyType ~= 'none' and keyType ~= 'hash' then
+local clientsType = redis.call('TYPE', KEYS[2]).ok
+if (keyType ~= 'none' and keyType ~= 'hash') or
+    (clientsType ~= 'none' and clientsType ~= 'hash') then
   return redis.error_reply('Invalid rating storage type')
 end
 local stats = redis.call('HMGET', KEYS[1], 'upvotes', 'downvotes', 'lastUpdated')
@@ -299,6 +334,10 @@ end
 if keyType == 'hash' and redis.call('HLEN', KEYS[1]) ~= up + down + 3 then
   return redis.error_reply('Rating counts do not match stored votes')
 end
+local clientsLength = redis.call('HLEN', KEYS[2])
+if clientsLength % 2 ~= 0 or clientsLength > 2 * (up + down) then
+  return redis.error_reply('Invalid rating client ownership index')
+end
 local operation = ARGV[3]
 if operation ~= 'submit' and operation ~= 'remove' then
   return redis.error_reply('Invalid rating operation')
@@ -309,6 +348,19 @@ if not validTimestamp(rating.updatedAt) or
   return redis.error_reply('Invalid rating timestamp')
 end
 local previous = redis.call('HGET', KEYS[1], ARGV[1])
+local originalFingerprint = redis.call('HGET', KEYS[2], ARGV[1])
+if originalFingerprint and (not previous or originalFingerprint == '' or
+    redis.call('HGET', KEYS[2], 'client:' .. originalFingerprint) ~= ARGV[1]) then
+  return redis.error_reply('Invalid rating client owner')
+end
+local fingerprint = ARGV[4]
+local clientOwner = fingerprint ~= '' and redis.call('HGET', KEYS[2], 'client:' .. fingerprint) or false
+if clientOwner and (#clientOwner ~= 69 or not string.match(clientOwner, '^vote:%x+$') or
+    redis.call('HGET', KEYS[2], clientOwner) ~= fingerprint or
+    not redis.call('HGET', KEYS[1], clientOwner)) then
+  return redis.error_reply('Invalid rating client owner')
+end
+if operation == 'submit' and not previous and clientOwner then return 'already_voted' end
 if previous then
   local old = cjson.decode(previous)
   if old.id ~= rating.id or old.userId ~= rating.userId or
@@ -329,10 +381,11 @@ if operation == 'remove' then
   if up + down == 0 then
     -- The hash-length invariant guarantees that only this caller's vote and
     -- its three summary fields remain. Restore the canonical unrated state.
-    redis.call('DEL', KEYS[1])
+    redis.call('DEL', KEYS[1], KEYS[2])
     return {false, false, false, false}
   end
   redis.call('HDEL', KEYS[1], ARGV[1])
+  if originalFingerprint then redis.call('HDEL', KEYS[2], ARGV[1], 'client:' .. originalFingerprint) end
   redis.call('HSET', KEYS[1], 'upvotes', string.format('%.0f', up),
     'downvotes', string.format('%.0f', down), 'lastUpdated', rating.updatedAt)
   return {false, string.format('%.0f', up), string.format('%.0f', down), rating.updatedAt}
@@ -342,6 +395,9 @@ elseif rating.value == 'down' then down = down + 1
 else return redis.error_reply('Invalid rating value') end
 if up + down > 9007199254740991 then return redis.error_reply('Rating counter overflow') end
 local encoded = cjson.encode(rating)
+if not originalFingerprint and fingerprint ~= '' and not clientOwner then
+  redis.call('HSET', KEYS[2], ARGV[1], fingerprint, 'client:' .. fingerprint, ARGV[1])
+end
 redis.call('HSET', KEYS[1], ARGV[1], encoded,
   'upvotes', string.format('%.0f', up), 'downvotes', string.format('%.0f', down),
   'lastUpdated', rating.updatedAt)
@@ -423,10 +479,15 @@ export function createRatingStore(config: { url?: string; token?: string } = {
     async submitRating(input: RatingSubmission): Promise<{ rating: ContentRating; summary: RatingSummary }> {
       if (useMemory) return submitMemoryRating(input);
       const now = new Date().toISOString();
-      const rating: ContentRating = { ...input, id: makeRatingKey(input), createdAt: now, updatedAt: now };
+      const rating: ContentRating = {
+        id: makeRatingKey(input), contentType: input.contentType, contentId: input.contentId,
+        userId: input.userId, value: input.value, createdAt: now, updatedAt: now,
+      };
       const result = await command([
-        "EVAL", MUTATE_RATING_SCRIPT, 1, contentKey(input), voteField(input.userId), JSON.stringify(rating), "submit",
+        "EVAL", MUTATE_RATING_SCRIPT, 2, contentKey(input), clientOwnersKey(input),
+        voteField(input.userId), JSON.stringify(rating), "submit", input.clientFingerprint ?? "",
       ]);
+      if (result === "already_voted") throw new RatingVoteConflictError();
       if (!Array.isArray(result) || result.length !== 4) throw new RatingStoreUnavailableError();
       const saved = decodeRating(result[0], input);
       if (!saved) throw new RatingStoreUnavailableError();
@@ -437,8 +498,8 @@ export function createRatingStore(config: { url?: string; token?: string } = {
     async removeRating(input: UserRatingTarget): Promise<{ rating: null; summary: RatingSummary }> {
       if (useMemory) return removeMemoryRating(input);
       const result = await command([
-        "EVAL", MUTATE_RATING_SCRIPT, 1, contentKey(input), voteField(input.userId),
-        JSON.stringify({ ...input, id: makeRatingKey(input), updatedAt: new Date().toISOString() }), "remove",
+        "EVAL", MUTATE_RATING_SCRIPT, 2, contentKey(input), clientOwnersKey(input), voteField(input.userId),
+        JSON.stringify({ ...input, id: makeRatingKey(input), updatedAt: new Date().toISOString() }), "remove", "",
       ]);
       if (!Array.isArray(result) || result.length !== 4 || result[0] !== null) {
         throw new RatingStoreUnavailableError();
