@@ -58,7 +58,7 @@ function publicPath(pathname) {
 function isPublicPage(url) {
   if (url.origin !== self.location.origin) return false;
   const path = publicPath(url.pathname);
-  return url.pathname === OFFLINE_CATALOG_URL || path === "/contribute" || isCatalogPath(path);
+  return url.pathname === OFFLINE_CATALOG_URL || /^\/contribute\/?$/.test(path) || isCatalogPath(path);
 }
 
 function isCatalogPath(path) {
@@ -295,10 +295,16 @@ async function publicNavigation(request, url) {
     serverFailure = response;
   } catch { /* Try the saved page and catalog below. */ }
 
+  const path = publicPath(url.pathname);
+  // My prompts is local data. Its standalone reader must not depend on a
+  // previously cached Next page having every lazy editor chunk available.
+  if (/^\/contribute\/?$/.test(path)) {
+    const reader = await matchPublicResponse(OFFLINE_CATALOG_URL);
+    if (reader) return reader;
+  }
   const cached = await matchPublicResponse(request);
   if (cached) return cached;
   if (url.pathname === OFFLINE_CATALOG_URL) return serverFailure || offlineResponse();
-  const path = publicPath(url.pathname);
   if (isCatalogPath(path)) {
     const reader = await matchPublicResponse(OFFLINE_CATALOG_URL);
     if (reader) return reader;

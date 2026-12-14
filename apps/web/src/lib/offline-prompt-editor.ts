@@ -10,6 +10,7 @@ import { validatePromptDraftSize } from "./export-limits";
 import { validateWorkflowDraftSize, type ExportDocument } from "./export-request";
 import { promptTextFileIssue, readPromptTextFile } from "./prompt-text-file";
 import { readSavedWorkflowRecords, SAVED_WORKFLOW_PREFIX } from "./workflow-library-record";
+import { readSavedPersonalPromptRecords, PERSONAL_PROMPT_PREFIX, serializePersonalPrompt } from "./personal-prompt-record";
 import { communityPrompts, communityPromptToPrompt, getCommunityPromptSourceUrl } from "./swap-meet/data";
 import {
   COMMUNITY_BOOKMARK_PREFIX, COMMUNITY_BOOKMARK_CHANGE_EVENT,
@@ -211,6 +212,15 @@ export function offlineWorkflowJson(workflow: Workflow): ExportDocument {
   };
 }
 
+/** Export the authored definition, never the temporary prepared inputs. */
+export function offlinePersonalPromptJson(prompt: Prompt): ExportDocument {
+  return {
+    content: serializePersonalPrompt(prompt),
+    filename: filenameId(prompt.id) + ".prompt.json",
+    contentType: "application/json; charset=utf-8",
+  };
+}
+
 export function mountOfflineWorkflowEditor(
   fields: HTMLElement,
   selection: OfflineSelection,
@@ -277,6 +287,7 @@ if (typeof window !== "undefined") {
   Object.assign(window, {
     mountOfflinePromptEditor, mountOfflineWorkflowEditor, offlineWorkflowJson,
     readSavedWorkflowRecords, SAVED_WORKFLOW_PREFIX,
+    readSavedPersonalPromptRecords, PERSONAL_PROMPT_PREFIX, offlinePersonalPromptJson,
     offlineCommunityPrompts, readCommunityBookmarks, writeCommunityBookmark,
     COMMUNITY_BOOKMARK_PREFIX, COMMUNITY_BOOKMARK_CHANGE_EVENT,
   });

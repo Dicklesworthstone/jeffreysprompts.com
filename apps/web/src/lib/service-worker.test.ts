@@ -360,7 +360,7 @@ describe("public service worker", () => {
     worker.offline();
     expect(await (await worker.fetch("/offline-prompt-editor.js").response!).text()).toBe("built editor");
     for (const path of ["/offline.html", "/?q=idea", "/fr/prompts/idea-wizard", "/bundles", "/fr/bundles/getting-started", "/ja/workflows/", "/workflows/new-feature",
-      "/swap-meet", "/fr/swap-meet/comm-2", "/zh/swap-meet/"]) {
+      "/swap-meet", "/fr/swap-meet/comm-2", "/zh/swap-meet/", "/contribute", "/fr/contribute/"]) {
       expect(await (await worker.fetch(path, true).response!).text()).toBe("standalone reader");
     }
     worker.online("/prompts/idea-wizard", new Response("server failed", { status: 503 }));
@@ -378,6 +378,35 @@ describe("public service worker", () => {
     const event = worker.fetch("/registry.json");
     expect(await (await event.response!).json()).toEqual(fixture.registry);
     await event.done;
+  });
+
+  it("opens My prompts in the standalone reader ahead of a cached editor shell during an outage", async () => {
+    const worker = startWorker();
+    const html = (body: string, status = 200) => new Response(body, { status, headers: { "Content-Type": "text/html" } });
+    worker.online("/offline.html", html("personal prompt reader"));
+    await worker.dispatch("install").done;
+    worker.online("/fr/contribute", html("connected editor shell"));
+    const connected = worker.fetch("/fr/contribute", true);
+    expect(await (await connected.response!).text()).toBe("connected editor shell");
+    await connected.done;
+    worker.offline();
+    for (const path of ["/contribute", "/fr/contribute", "/ja/contribute/"]) {
+      const event = worker.fetch(path, true);
+      expect(await (await event.response!).text()).toBe("personal prompt reader");
+      await event.done;
+    }
+    worker.online("/fr/contribute", html("temporary failure", 503));
+    const failed = worker.fetch("/fr/contribute", true);
+    expect(await (await failed.response!).text()).toBe("personal prompt reader");
+    await failed.done;
+    for (const status of [401, 403, 404]) {
+      worker.online("/fr/contribute", html("unavailable", status));
+      const event = worker.fetch("/fr/contribute", true);
+      expect((await event.response!).status).toBe(status);
+      await event.done;
+    }
+    expect(worker.fetch("/contribute/private", true).response).toBeUndefined();
+    expect(worker.fetch("/api/personal-prompts").response).toBeUndefined();
   });
 
   it("retains the newly installed basket reader when upgrading an existing offline catalog", async () => {
