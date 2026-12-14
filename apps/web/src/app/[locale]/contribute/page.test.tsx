@@ -1,13 +1,16 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { PromptSchema } from "@jeffreysprompts/core/prompts";
+import { PromptSchema, type Prompt } from "@jeffreysprompts/core/prompts";
 import { ToastProvider } from "@/components/ui/toast";
-import { CONTRIBUTION_DRAFT_KEY, createContributionDraft } from "@/lib/contribution-draft";
+import { CONTRIBUTION_DRAFT_KEY, contributionDraftFromPrompt, createContributionDraft } from "@/lib/contribution-draft";
+import { getSavedPersonalPrompt, savePersonalPrompt } from "@/lib/personal-prompt-library";
+import { MAX_PERSONAL_PROMPT_BYTES, PERSONAL_PROMPT_PREFIX, readSavedPersonalPromptRecords } from "@/lib/personal-prompt-record";
 import * as clipboard from "@/lib/clipboard";
 import * as communityData from "@/lib/swap-meet/data";
 import ContributePage from "./page";
 
 const navigation = vi.hoisted(() => ({ query: "" }));
+const previousLocks = Object.getOwnPropertyDescriptor(window.navigator, "locks");
 vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(navigation.query),
   usePathname: () => "/contribute",
@@ -16,6 +19,7 @@ vi.mock("next/navigation", () => ({
 beforeEach(() => {
   localStorage.clear();
   navigation.query = "";
+  Object.defineProperty(window.navigator, "locks", { configurable: true, value: undefined });
 });
 
 afterEach(() => {
@@ -23,6 +27,8 @@ afterEach(() => {
   localStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  if (previousLocks) Object.defineProperty(window.navigator, "locks", previousLocks);
+  else Reflect.deleteProperty(window.navigator, "locks");
 });
 
 function fill(label: RegExp, value: string) {
@@ -39,6 +45,245 @@ function fillPrompt(content: string) {
 function definition() {
   return PromptSchema.parse(JSON.parse(screen.getByLabelText("Prompt definition").textContent!));
 }
+
+const personalTemplate: Prompt = {
+  id: "idea-wizard", title: "  Imported toolkit  ", description: "  Keep this exact description.  ",
+  category: "testing", tags: ["personal", "review", "personal"], author: "  Personal author  ",
+  twitter: "@personal_author", version: "3.4.5", created: "2025-02-03", updatedAt: "2025-04-05",
+  featured: false, difficulty: "advanced", estimatedTokens: 123.5,
+  content: "Review {{PROJECT}} in {{MODE}} mode.\nKeep C:\\work and repeated {{PROJECT}}.\n",
+  variables: [
+    { name: "MODE", label: "Mode", type: "select", options: ["brief", " full "], default: " full ", description: " Keep this\ntext. " },
+    { name: "PROJECT", label: "Project", type: "file", required: false, default: "" },
+  ],
+  whenToUse: ["First line\nsecond line", "  "], tips: [""], examples: ["Keep this example\n"],
+  changelog: [{ version: "3.4.5", date: "2025-04-05", type: "fix", summary: "Preserve metadata." }],
+};
+
+function personalEntries() {
+  return readSavedPersonalPromptRecords(localStorage).entries;
+}
+
+function selectImport(file: File) {
+  fireEvent.change(screen.getByLabelText("Import prompt JSON"), { target: { files: [file] } });
+}
+
+it("imports, saves, reopens, edits, copies and downloads a personal template with full fidelity", async () => {
+  vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+  const fetch = vi.spyOn(globalThis, "fetch");
+  render(<ToastProvider><ContributePage /></ToastProvider>);
+  selectImport(new File([JSON.stringify(personalTemplate)], "toolkit.json"));
+  await waitFor(() => expect(screen.getByLabelText("Title")).toHaveValue(personalTemplate.title));
+  expect(definition()).toEqual(personalTemplate);
+  expect(screen.queryByRole("link", { name: "Open GitHub issue" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Download prompt JSON" })).toBeEnabled();
+  fill(/^Preview Project$/, "PRIVATE_PREPARED_FILE");
+  fill(/^Preview additional context$/, "PRIVATE_CONTEXT");
+  await waitFor(() => expect(screen.getByLabelText("Prepared Markdown preview")).toHaveTextContent("PRIVATE_PREPARED_FILE"));
+  fireEvent.click(screen.getByRole("button", { name: "Save personal prompt" }));
+  await screen.findByRole("button", { name: "Save changes" });
+  const original = personalEntries()[0];
+  expect(original.prompt).toEqual(personalTemplate);
+  act(() => window.dispatchEvent(new Event("pagehide")));
+  expect(localStorage.getItem(CONTRIBUTION_DRAFT_KEY)).not.toContain("PRIVATE_");
+  expect(localStorage.getItem(PERSONAL_PROMPT_PREFIX + original.id)).not.toContain("PRIVATE_");
+  expect(fetch).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Clear draft" }));
+  fireEvent.click(screen.getByRole("button", { name: /Open Imported toolkit/ }));
+  expect(definition()).toEqual(personalTemplate);
+  expect(screen.getByLabelText("Preview Project")).toHaveValue("");
+  expect(screen.getByLabelText("Preview additional context")).toHaveValue("");
+  fill(/^Title$/, "Edited personal toolkit");
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(getSavedPersonalPrompt(original.id).prompt.title).toBe("Edited personal toolkit"));
+  const edited = { ...personalTemplate, title: "Edited personal toolkit" };
+  expect(getSavedPersonalPrompt(original.id).prompt).toEqual(edited);
+  expect(getSavedPersonalPrompt(original.id).revision).not.toBe(original.revision);
+  fireEvent.click(screen.getByRole("button", { name: "Save a copy" }));
+  await waitFor(() => expect(personalEntries()).toHaveLength(2));
+  expect(personalEntries().map((entry) => entry.prompt)).toEqual([edited, edited]);
+  const rows = within(screen.getByRole("list", { name: "Saved personal prompts" })).getAllByRole("listitem");
+  fireEvent.click(within(rows[0]).getByRole("button", { name: /^Duplicate / }));
+  await waitFor(() => expect(personalEntries()).toHaveLength(3));
+  expect(definition()).toEqual(edited);
+  const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:personal-template");
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  fireEvent.click(screen.getAllByRole("button", { name: /^Download JSON for / })[0]);
+  expect(JSON.parse(await (create.mock.calls[0][0] as Blob).text())).toEqual(edited);
+});
+
+it("confirms replacement and removal, preserves stale edits, and offers an independent recovery copy", async () => {
+  const saved = await savePersonalPrompt(personalTemplate);
+  const confirm = vi.fn().mockReturnValue(false);
+  vi.stubGlobal("confirm", confirm);
+  render(<ToastProvider><ContributePage /></ToastProvider>);
+  fillPrompt("Review {{PROJECT}} carefully before shipping this release.");
+  fill(/^Preview Project$/, "PRIVATE_CURRENT_VALUE");
+  fireEvent.click(screen.getByRole("button", { name: /Open Imported toolkit/ }));
+  expect(screen.getByLabelText("Title")).toHaveValue("My reusable prompt");
+  expect(screen.getByLabelText("Preview Project")).toHaveValue("PRIVATE_CURRENT_VALUE");
+  selectImport(new File([JSON.stringify(personalTemplate)], "cancelled.json"));
+  await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+  expect(screen.getByLabelText("Title")).toHaveValue("My reusable prompt");
+  confirm.mockReturnValue(true);
+  fireEvent.click(screen.getByRole("button", { name: /Open Imported toolkit/ }));
+  expect(screen.getByLabelText("Preview Project")).toHaveValue("");
+  fill(/^Title$/, "My unsaved changes");
+  let latest = saved;
+  await act(async () => {
+    latest = await savePersonalPrompt({ ...personalTemplate, title: "Edited in another tab" }, {
+      id: saved.id, revision: saved.revision,
+    });
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await screen.findByText(/This personal prompt changed in another tab/);
+  expect(screen.getByLabelText("Title")).toHaveValue("My unsaved changes");
+  expect(getSavedPersonalPrompt(saved.id)).toEqual(latest);
+  fireEvent.click(screen.getByRole("button", { name: "Save a copy" }));
+  await waitFor(() => expect(personalEntries()).toHaveLength(2));
+  confirm.mockReturnValue(false);
+  fireEvent.click(screen.getByRole("button", { name: "Remove Edited in another tab" }));
+  expect(personalEntries()).toHaveLength(2);
+  confirm.mockReturnValue(true);
+  fireEvent.click(screen.getByRole("button", { name: "Remove Edited in another tab" }));
+  await waitFor(() => expect(personalEntries()).toHaveLength(1));
+  expect(screen.getByLabelText("Title")).toHaveValue("My unsaved changes");
+});
+
+it("keeps the newest selected import and cancels a pending file when the draft is cleared", async () => {
+  vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+  render(<ToastProvider><ContributePage /></ToastProvider>);
+  const older = new File(["pending"], "older.json");
+  let finishOlder!: (value: ArrayBuffer) => void;
+  vi.spyOn(older, "arrayBuffer").mockReturnValue(new Promise((resolve) => { finishOlder = resolve; }));
+  selectImport(older);
+  const newer = { ...personalTemplate, title: "Newest selected template" };
+  selectImport(new File([JSON.stringify(newer)], "newer.json"));
+  await waitFor(() => expect(screen.getByLabelText("Title")).toHaveValue(newer.title));
+  await act(async () => finishOlder(new TextEncoder().encode(JSON.stringify(personalTemplate)).buffer));
+  expect(screen.getByLabelText("Title")).toHaveValue(newer.title);
+
+  const pending = new File(["pending"], "cleared.json");
+  let finishPending!: (value: ArrayBuffer) => void;
+  vi.spyOn(pending, "arrayBuffer").mockReturnValue(new Promise((resolve) => { finishPending = resolve; }));
+  selectImport(pending);
+  fireEvent.click(screen.getByRole("button", { name: "Clear draft" }));
+  await act(async () => finishPending(new TextEncoder().encode(JSON.stringify(personalTemplate)).buffer));
+  expect(screen.getByLabelText("Title")).toHaveValue("");
+  expect(screen.queryByText("Reading prompt JSON…")).toBeNull();
+  expect(personalEntries()).toEqual([]);
+});
+
+it.each([
+  ["prepared values", JSON.stringify({ ...personalTemplate, values: { PROJECT: "PRIVATE_VALUE" } }), "Invalid personal prompt"],
+  ["unknown metadata", JSON.stringify({ ...personalTemplate, extension: "Do not discard" }), "Invalid personal prompt"],
+  ["malformed JSON", '{"title":', "JSON could not be read"],
+  ["invalid UTF-8", new Uint8Array([0xc3, 0x28]), "not valid UTF-8"],
+])("rejects %s without replacing the current editor", async (_name, contents, message) => {
+  render(<ToastProvider><ContributePage /></ToastProvider>);
+  fillPrompt("Keep this current reusable prompt while reviewing an import.");
+  selectImport(new File([contents], "invalid.json"));
+  expect(await screen.findByText(new RegExp(message as string))).toBeInTheDocument();
+  expect(screen.getByLabelText("Title")).toHaveValue("My reusable prompt");
+  expect(personalEntries()).toEqual([]);
+});
+
+it("checks import size both before and after reading the selected file", async () => {
+  render(<ToastProvider><ContributePage /></ToastProvider>);
+  fillPrompt("Keep this current prompt when an imported file is too large.");
+  const oversized = new File([new Uint8Array(MAX_PERSONAL_PROMPT_BYTES + 1)], "large.json");
+  const read = vi.spyOn(oversized, "arrayBuffer");
+  selectImport(oversized);
+  expect(await screen.findByText(/JSON must be 256 KiB or smaller/)).toBeInTheDocument();
+  expect(read).not.toHaveBeenCalled();
+  const dishonestSize = new File(["small"], "changed.json");
+  vi.spyOn(dishonestSize, "arrayBuffer").mockResolvedValue(new ArrayBuffer(MAX_PERSONAL_PROMPT_BYTES + 1));
+  selectImport(dishonestSize);
+  expect(await screen.findByText(/JSON must be 256 KiB or smaller/)).toBeInTheDocument();
+  expect(screen.getByLabelText("Title")).toHaveValue("My reusable prompt");
+  expect(personalEntries()).toEqual([]);
+});
+
+it("preserves typing during a delayed save and never attaches its revision to a replacement draft", async () => {
+  vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+  render(<ToastProvider><ContributePage /></ToastProvider>);
+  fillPrompt("Review this original reusable prompt before releasing the project.");
+  let release!: () => void;
+  let waiting = new Promise<void>((resolve) => { release = resolve; });
+  Object.defineProperty(window.navigator, "locks", {
+    configurable: true, value: { request: (_name: string, operation: () => unknown) => waiting.then(operation) },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save personal prompt" }));
+  fill(/^Title$/, "Typed while saving");
+  await act(async () => release());
+  await screen.findByRole("button", { name: "Save changes" });
+  expect(screen.getByLabelText("Title")).toHaveValue("Typed while saving");
+  const original = personalEntries()[0];
+  expect(original.prompt.title).toBe("My reusable prompt");
+  Object.defineProperty(window.navigator, "locks", { configurable: true, value: undefined });
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(getSavedPersonalPrompt(original.id).prompt.title).toBe("Typed while saving"));
+
+  waiting = new Promise<void>((resolve) => { release = resolve; });
+  Object.defineProperty(window.navigator, "locks", {
+    configurable: true, value: { request: (_name: string, operation: () => unknown) => waiting.then(operation) },
+  });
+  fill(/^Title$/, "Earlier draft still saving");
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  selectImport(new File([JSON.stringify(personalTemplate)], "replacement.json"));
+  await waitFor(() => expect(screen.getByLabelText("Title")).toHaveValue(personalTemplate.title));
+  await act(async () => release());
+  expect(await screen.findByRole("button", { name: "Save personal prompt" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+  expect(definition()).toEqual(personalTemplate);
+  Object.defineProperty(window.navigator, "locks", { configurable: true, value: undefined });
+  fireEvent.click(screen.getByRole("button", { name: "Save personal prompt" }));
+  await waitFor(() => expect(personalEntries()).toHaveLength(2));
+  expect(getSavedPersonalPrompt(original.id).prompt.title).toBe("Earlier draft still saving");
+});
+
+it("keeps the open draft and prepared values in this tab when another tab opens a different template", async () => {
+  const first = await savePersonalPrompt(personalTemplate);
+  const other = await savePersonalPrompt({ ...personalTemplate, title: "Other tab's template" });
+  localStorage.setItem(CONTRIBUTION_DRAFT_KEY, JSON.stringify(contributionDraftFromPrompt(first.prompt, {
+    id: first.id, revision: first.revision,
+  })));
+  render(<ToastProvider><ContributePage /></ToastProvider>);
+  fill(/^Preview Project$/, "PRIVATE_TAB_VALUE");
+  const incoming = JSON.stringify(contributionDraftFromPrompt(other.prompt, { id: other.id, revision: other.revision }));
+  act(() => {
+    localStorage.setItem(CONTRIBUTION_DRAFT_KEY, incoming);
+    window.dispatchEvent(new StorageEvent("storage", { key: CONTRIBUTION_DRAFT_KEY, newValue: incoming }));
+  });
+  expect(screen.getByLabelText("Title")).toHaveValue(first.prompt.title);
+  expect(screen.getByLabelText("Preview Project")).toHaveValue("PRIVATE_TAB_VALUE");
+  fill(/^Title$/, "Still editing the first template");
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(getSavedPersonalPrompt(first.id).prompt.title).toBe("Still editing the first template"));
+  expect(getSavedPersonalPrompt(other.id)).toEqual(other);
+});
+
+it("shows corrupt-record and quota errors while keeping the editor and saved data recoverable", async () => {
+  const saved = await savePersonalPrompt(personalTemplate);
+  const corruptKey = PERSONAL_PROMPT_PREFIX + crypto.randomUUID();
+  localStorage.setItem(corruptKey, "{damaged");
+  render(<ToastProvider><ContributePage /></ToastProvider>);
+  expect(await screen.findByText(/1 saved record could not be read/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /Open Imported toolkit/ }));
+  fill(/^Title$/, "Unsaved storage failure");
+  const write = localStorage.setItem.bind(localStorage);
+  vi.spyOn(window.localStorage, "setItem").mockImplementation((key, value) => {
+    if (key.startsWith(PERSONAL_PROMPT_PREFIX)) throw new DOMException("Full", "QuotaExceededError");
+    write(key, value);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  expect(await screen.findByText(/Could not save this personal prompt/)).toHaveTextContent("Download editable JSON");
+  expect(screen.getByLabelText("Title")).toHaveValue("Unsaved storage failure");
+  expect(screen.getByRole("button", { name: "Download prompt JSON" })).toBeEnabled();
+  expect(getSavedPersonalPrompt(saved.id)).toEqual(saved);
+  expect(localStorage.getItem(corruptKey)).toBe("{damaged");
+});
 
 it("opens submission actions only for schema-valid, unique prompt IDs", async () => {
   render(<ToastProvider><ContributePage /></ToastProvider>);
@@ -286,6 +531,8 @@ it("resumes each community fork separately and credits its source at submission"
   navigation.query = "fork=comm-1";
   view.rerender(editor());
   expect(screen.getByLabelText(/^Title$/)).toHaveValue("Ultimate Code Review Assistant");
+  expect(screen.queryByLabelText("Import prompt JSON")).toBeNull();
+  expect(screen.getByRole("link", { name: "Open My prompts in the main editor" })).toHaveAttribute("href", "/contribute#my-prompts");
   expect((screen.getByLabelText(/^Prompt content/) as HTMLTextAreaElement).value).toContain("Review this code");
   expect(new URL(screen.getByRole("link", { name: "Open GitHub issue" }).getAttribute("href")!)
     .searchParams.get("body")).toContain("https://jeffreysprompts.com/swap-meet/comm-1");
@@ -309,7 +556,7 @@ it("resumes each community fork separately and credits its source at submission"
   expect(screen.getByLabelText(/^Title$/)).toHaveValue("Unrelated draft");
 });
 
-it("keeps declared variables, defaults and usage guidance when forking a community template", () => {
+it("keeps declared variables, defaults and usage guidance when forking a community template", async () => {
   const source = {
     ...communityData.getCommunityPrompt("comm-2")!,
     id: "typed-community-source", title: "Typed community template",
@@ -331,4 +578,5 @@ it("keeps declared variables, defaults and usage guidance when forking a communi
   expect(definition().variables).toEqual(source.variables);
   expect(definition().whenToUse).toEqual(source.whenToUse);
   expect(definition().tips).toEqual(source.tips);
+  expect(await screen.findByText("Required inputs: Source code.")).toBeInTheDocument();
 });

@@ -1,13 +1,13 @@
 "use client";
 
-import { Suspense, useMemo, useState } from "react";
+import { Suspense, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { getCommunityPrompt } from "@/lib/swap-meet/data";
 import type { CommunityPrompt } from "@/lib/swap-meet/types";
 import { PromptCategorySchema, PromptSchema } from "@jeffreysprompts/core/prompts";
 import { useRegistry } from "@/contexts/registry-context";
-import type { PromptCategory } from "@jeffreysprompts/core/prompts/types";
+import type { Prompt, PromptCategory } from "@jeffreysprompts/core/prompts/types";
 import { Github, ExternalLink, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,10 +18,14 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ContributionPreparationPreview, ContributionVariableEditor } from "@/components/contribution-inputs";
+import { PersonalPromptLibrary, downloadPersonalPromptJson } from "@/components/personal-prompt-library";
+import { parsePersonalPromptDefinition, type SavedPersonalPrompt, type SavedPersonalPromptReference } from "@/lib/personal-prompt-record";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
 import {
   CONTRIBUTION_DRAFT_KEY,
-  buildContributionVariables,
+  buildContributionPrompt,
+  contributionDraftFromPrompt,
+  contributionSlug,
   createContributionDraft,
   getContributionVariables,
   restoreContributionDraft,
@@ -43,29 +47,6 @@ const fieldHints: Record<string, string> = {
   twitter: "Enter a handle starting with @, or leave it empty.",
   content: "Write at least 20 characters of prompt content.",
 };
-
-function slugify(value: string): string {
-  return value
-    .toLowerCase()
-    .trim()
-    .replace(/['"`]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-function parseCommaList(value: string): string[] {
-  return value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-function parseLineList(value: string): string[] {
-  return value
-    .split("\n")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
 
 export default function ContributePage() {
   return (
@@ -111,12 +92,14 @@ function ContributionEditor({ source }: { source?: CommunityPrompt }) {
       })),
     };
   }, [source]);
-  // Resume each fork independently, including when the author opens multiple tabs.
+  // Each editor keeps its open draft and prepared inputs local to its own tab.
+  // The personal library separately synchronizes records with revision guards.
   const draftKey = source ? `${CONTRIBUTION_DRAFT_KEY}:fork:${source.id}` : CONTRIBUTION_DRAFT_KEY;
-  const [storedDraft, setStoredDraft, clearStoredDraft] = useLocalStorage<ContributionDraft>(draftKey, initialDraft);
+  const [storedDraft, setStoredDraft, clearStoredDraft] = useLocalStorage<ContributionDraft>(draftKey, initialDraft, { syncTabs: false });
   const form = useMemo(() => restoreContributionDraft(storedDraft, initialDraft), [storedDraft, initialDraft]);
   const { title, id, idTouched, description, category, tagsInput, author, twitter, content, whenToUseInput, tipsInput } = form;
   const [previewGeneration, setPreviewGeneration] = useState(0);
+  const editorGeneration = useRef(0);
 
   function updateDraft(changes: Partial<ContributionDraft>) {
     setStoredDraft((current) => ({ ...restoreContributionDraft(current, initialDraft), ...changes }));
@@ -132,35 +115,47 @@ function ContributionEditor({ source }: { source?: CommunityPrompt }) {
   function clearDraft() {
     const message = source ? "Discard your edits and restore the original community prompt?" : "Clear this saved prompt draft and its preview values?";
     if (!window.confirm(message)) return;
+    editorGeneration.current++;
     clearStoredDraft();
-    setPreviewGeneration((current) => current + 1);
+    setPreviewGeneration(editorGeneration.current);
   }
 
-  const suggestedId = useMemo(() => slugify(title), [title]);
+  function openPersonalPrompt(prompt: Prompt, reference?: SavedPersonalPromptReference, generation?: number): boolean {
+    if (source || (generation !== undefined && generation !== editorGeneration.current)) return false;
+    let opened = false;
+    // The functional setter reads the latest draft, including typing while a
+    // selected file was being read. Cancellation keeps that entire draft.
+    setStoredDraft((current) => {
+      const latest = restoreContributionDraft(current, initialDraft);
+      const empty = createContributionDraft(latest.created);
+      const nonempty = Object.entries(latest).some(([key, value]) =>
+        JSON.stringify(value) !== JSON.stringify(empty[key as keyof ContributionDraft]));
+      if (nonempty && !window.confirm("Replace the current prompt draft and its prepared values? Saved personal prompts and downloaded copies will be kept.")) return current;
+      editorGeneration.current++;
+      opened = true;
+      return contributionDraftFromPrompt(prompt, reference);
+    });
+    if (opened) setPreviewGeneration(editorGeneration.current);
+    return opened;
+  }
+
+  function attachSavedPrompt(saved: SavedPersonalPrompt, generation: number) {
+    if (generation !== editorGeneration.current) return;
+    setStoredDraft((current) => {
+      if (generation !== editorGeneration.current) return current;
+      return {
+        ...restoreContributionDraft(current, initialDraft),
+        personalReference: { id: saved.id, revision: saved.revision },
+      };
+    });
+  }
+
+  const suggestedId = useMemo(() => contributionSlug(title), [title]);
   const displayId = idTouched ? id : suggestedId;
 
-  const tags = useMemo(() => parseCommaList(tagsInput), [tagsInput]);
-  const whenToUse = useMemo(() => parseLineList(whenToUseInput), [whenToUseInput]);
-  const tips = useMemo(() => parseLineList(tipsInput), [tipsInput]);
   const variableDrafts = useMemo(() => getContributionVariables(content, form.variables), [content, form.variables]);
-  const variables = useMemo(() => buildContributionVariables(variableDrafts), [variableDrafts]);
-  const variableIssues = useMemo(() => validateContributionVariables(variables), [variables]);
-
-  const draft = useMemo(() => ({
-    id: displayId,
-    title: title.trim(),
-    description: description.trim(),
-    category,
-    tags: [...new Set(tags)],
-    author: author.trim(),
-    ...(twitter.trim() && { twitter: twitter.trim() }),
-    version: "1.0.0",
-    created: form.created,
-    content,
-    ...(variables.length ? { variables } : {}),
-    whenToUse,
-    tips,
-  }), [displayId, title, description, category, tags, author, twitter, form.created, content, variables, whenToUse, tips]);
+  const draft = useMemo(() => buildContributionPrompt(form), [form]);
+  const variableIssues = useMemo(() => validateContributionVariables(draft.variables ?? []), [draft.variables]);
   const validation = useMemo(() => PromptSchema.safeParse(draft), [draft]);
   const errors = new Map<string, string>();
   if (!validation.success) {
@@ -171,7 +166,13 @@ function ContributionEditor({ source }: { source?: CommunityPrompt }) {
   }
   if (variableIssues.length) errors.set("variables", "Complete the variable definitions before exporting or submitting.");
   if (!content.trim()) errors.set("content", fieldHints.content);
-  if (promptsMap.has(draft.id)) errors.set("id", "This ID is already in the catalog. Choose a unique ID.");
+  let reusablePrompt: Prompt | null = null;
+  if (!errors.size) {
+    try { reusablePrompt = parsePersonalPromptDefinition(draft); }
+    catch (cause) { errors.set("definition", cause instanceof Error ? cause.message : "This prompt definition is invalid."); }
+  }
+  const submissionErrors = new Map(errors);
+  if (promptsMap.has(draft.id)) submissionErrors.set("id", "This ID is already in the catalog. Choose a unique ID for a public submission.");
 
   // JSON objects are valid TypeScript entries too. Serialize once so the
   // preview, clipboard, GitHub handoff and local CLI file agree on the exact prompt text.
@@ -190,18 +191,7 @@ function ContributionEditor({ source }: { source?: CommunityPrompt }) {
   const prUrl = REPOSITORY + "/compare?expand=1&" + params;
 
   function downloadPrompt() {
-    if (errors.size) return;
-    const url = URL.createObjectURL(new Blob([tsEntry + "\n"], { type: "application/json" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = draft.id + ".json";
-    document.body.appendChild(link);
-    try {
-      link.click();
-    } finally {
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
+    if (reusablePrompt) downloadPersonalPromptJson(reusablePrompt);
   }
 
   return (
@@ -214,12 +204,11 @@ function ContributionEditor({ source }: { source?: CommunityPrompt }) {
               Contribute a prompt
             </div>
             <h1 className="text-4xl font-bold text-neutral-900 dark:text-white">
-              {source ? "Edit your copy" : "Share your favorite prompt"}
+              {source ? "Edit your copy" : "Create and keep your own prompts"}
             </h1>
             <p className="text-lg text-neutral-600 dark:text-neutral-400 max-w-2xl">
-              Use this page to format a prompt submission for JeffreysPrompts.com. No database, no
-              account, just a clean GitHub issue or pull request with a ready-to-paste TypeScript
-              entry.
+              Write reusable templates, save personal copies in this browser, and import or download
+              editable JSON. Prepare a prompt for use, or share it through a GitHub contribution.
             </p>
             {source && <p className="text-sm">Adapted from {source.title} by {source.author.displayName}.</p>}
             <div className="flex flex-wrap items-center gap-3 text-sm text-neutral-500 dark:text-neutral-400">
@@ -375,6 +364,9 @@ function ContributionEditor({ source }: { source?: CommunityPrompt }) {
           </Card>
 
           <div className="space-y-6">
+            <PersonalPromptLibrary prompt={reusablePrompt} reference={form.personalReference}
+              generation={previewGeneration} allowReplace={!source}
+              onOpen={openPersonalPrompt} onSaved={attachSavedPrompt} />
             <Card>
               <CardHeader>
                 <div className="flex items-center justify-between gap-4">
@@ -393,25 +385,25 @@ function ContributionEditor({ source }: { source?: CommunityPrompt }) {
               <CardContent className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2 text-sm">
                   <Badge variant="secondary">{category}</Badge>
-                  {draft.tags.map((tag) => (
-                    <Badge key={tag} variant="outline" className="text-xs">
+                  {draft.tags.map((tag, index) => (
+                    <Badge key={tag + ":" + index} variant="outline" className="text-xs">
                       {tag}
                     </Badge>
                   ))}
                 </div>
-                <pre aria-label="Prompt definition" className="whitespace-pre-wrap rounded-lg bg-muted/60 p-4 text-xs font-mono text-neutral-700 dark:text-neutral-200">
+                <pre id="prompt-definition" aria-label="Prompt definition" className="whitespace-pre-wrap rounded-lg bg-muted/60 p-4 text-xs font-mono text-neutral-700 dark:text-neutral-200">
                   {tsEntry}
                 </pre>
               </CardContent>
             </Card>
 
-            <ContributionPreparationPreview key={previewGeneration} prompt={validation.success && !variableIssues.length ? validation.data : null} />
+            <ContributionPreparationPreview key={previewGeneration} prompt={reusablePrompt} />
 
             <Card>
               <CardHeader>
                 <div className="flex items-center justify-between gap-4">
                   <CardTitle>Submit your prompt</CardTitle>
-                  {errors.size === 0 && (
+                  {submissionErrors.size === 0 && (
                     <CopyButton
                       text={issueBody}
                       variant="inline"
@@ -423,22 +415,26 @@ function ContributionEditor({ source }: { source?: CommunityPrompt }) {
                 </div>
               </CardHeader>
               <CardContent className="space-y-4">
-                {errors.size > 0 ? (
+                {errors.size === 0 && (
                   <>
-                    <p className="text-sm font-medium">Complete these fields to export or submit your prompt.</p>
+                    <Button variant="outline" onClick={downloadPrompt}>Download prompt JSON</Button>
+                    <p className="text-sm text-muted-foreground">
+                      Save the file in your CLI’s local prompt directory. Find it with <code>jfp config get localPrompts.dir</code>,
+                      then run <code>jfp show {draft.id}</code>.
+                    </p>
+                  </>
+                )}
+                {submissionErrors.size > 0 ? (
+                  <>
+                    <p className="text-sm font-medium">Complete these fields for a public submission.</p>
                     <ul className="list-disc space-y-1 pl-5 text-sm">
-                      {Array.from(errors, ([field, message]) => (
+                      {Array.from(submissionErrors, ([field, message]) => (
                         <li key={field}><a className="underline" href={`#prompt-${field}`}>{message}</a></li>
                       ))}
                     </ul>
                   </>
                 ) : (
                   <div className="flex flex-col gap-3">
-                    <Button variant="outline" onClick={downloadPrompt}>Download prompt JSON</Button>
-                    <p className="text-sm text-muted-foreground">
-                      Save the file in your CLI’s local prompt directory. Find it with <code>jfp config get localPrompts.dir</code>,
-                      then run <code>jfp show {draft.id}</code>.
-                    </p>
                     {needsPaste && (
                       <p className="text-sm font-medium">
                         This entry is too long to prefill a GitHub link. Copy the issue body above and paste it into your GitHub draft, or link to the downloaded JSON in your fork.

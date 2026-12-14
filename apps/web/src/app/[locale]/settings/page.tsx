@@ -80,6 +80,18 @@ export default async function SettingsPage({ params }: SettingsPageProps) {
       </div>
 
       <div className="container-wide py-10">
+        <div className="mb-8">
+          <h3 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-4">Your library</h3>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <SettingCard
+              href={localizeHref(locale, "/contribute#my-prompts")}
+              icon={<User className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />}
+              iconBg="bg-emerald-100 dark:bg-emerald-900/30"
+              title="My Prompts"
+              description="Save, import, edit, and prepare your own reusable prompt templates on this device."
+            />
+          </div>
+        </div>
         {/* Sharing Section */}
         <div className="mb-8">
           <h3 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-4">

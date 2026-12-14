@@ -171,6 +171,7 @@ Claude Code skills are managed in **Jeffrey's Skills.md** (`jsm`). Use JFP for p
 | **SpotlightSearch** | `Cmd+K` command palette with fuzzy search |
 | **One-Click Copy** | Copy any prompt with animated feedback |
 | **Basket System** | Collect multiple prompts for bulk export |
+| **My Prompts** | Save and reopen personal templates on this device, import editable JSON, and prepare Markdown or SKILL.md |
 | **Bundles & Workflows** | Explore grouped prompt packs and multi-step prompt workflows |
 | **Ratings & Reviews** | Community scoring, summaries, and leaderboard views |
 | **Sharing & History** | Share prompts/bundles/workflows and track recently viewed content |
@@ -1086,9 +1087,16 @@ This project welcomes contributions, but please note:
 Use `/contribute` to author a prompt with typed placeholders. Each `{{VARIABLE}}` can have
 a label, description, required flag, default, and text, multiline, select, file, or path input.
 The form validates definitions and preserves them in downloaded JSON and GitHub submissions.
-Its preparation preview runs the same local compiler used by exports. The reusable draft
-is saved in your browser; preview values and context remain separate and are never included
-in the saved draft or submission.
+Use **My prompts** on that page (also linked from Settings) to keep multiple reusable
+templates, reopen one for editing, or save an independent copy. **Import prompt JSON**
+opens an editable definition from the CLI or a previous download, preserving its version,
+metadata, and variable defaults. These templates are stored on this device; download JSON
+to back them up or move them to another browser. Saving a personal template does not
+publish it to the catalog.
+
+Its preparation preview runs the same local compiler used by exports and can copy or
+download prepared Markdown and SKILL.md. Preview values and context remain separate
+from reusable templates and are never included in saved definitions or submissions.
 
 **Bug fixes, performance improvements, and documentation enhancements** are always welcome via pull request.
 
