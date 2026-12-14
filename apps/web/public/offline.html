@@ -10,7 +10,7 @@
     body { max-width: 48rem; margin: auto; padding: 1.5rem; }
     h1 { line-height: 1.2; }
     input, textarea, button { font: inherit; padding: .6rem .85rem; }
-    input, textarea:not([hidden]) { display: block; width: 100%; box-sizing: border-box; }
+    input:not([hidden]), textarea:not([hidden]) { display: block; width: 100%; box-sizing: border-box; }
     nav:not([hidden]) { display: flex; flex-wrap: wrap; gap: 1rem; margin-bottom: 1rem; }
     #guidance { white-space: pre-wrap; }
     #editor-fields label { display: block; margin-block: .75rem; }
@@ -28,9 +28,12 @@
     <nav id="sections" hidden aria-label="Saved catalog">
       <a href="#browse">Prompts</a>
       <a href="#bundles">Bundles</a>
-      <a href="#workflows">Workflows</a>
+      <a href="#workflows">Curated workflows</a>
+      <a href="#saved-workflows">My workflows</a>
       <a href="#basket">My basket</a>
     </nav>
+    <p id="library-status" role="status" hidden></p>
+    <p id="library-help" hidden>Saved workflow definitions are read-only here. Download editable JSON to back them up or reopen them in the Workflow Builder when connected.</p>
     <section id="browse" hidden aria-labelledby="search-label">
       <label id="search-label" for="search">Search saved prompts</label>
       <input id="search" type="search" autocomplete="off">
@@ -41,7 +44,9 @@
       <p id="description"></p>
       <button type="button" id="prepare" aria-expanded="false" aria-controls="editor" hidden>Prepare prompt</button>
       <fieldset id="editor" hidden>
-        <legend>Prompt inputs</legend>
+        <legend>Preparation inputs</legend>
+        <p>Inputs and loaded text stay in this page. Changing the selection or a saved definition clears them.</p>
+        <button type="button" id="reset-inputs">Clear inputs</button>
         <div id="editor-fields"></div>
         <p id="input-issue" role="status"></p>
       </fieldset>
@@ -53,6 +58,10 @@
       <button id="copy" type="button">Copy prompt</button>
       <button id="basket-action" type="button" hidden>Add to basket</button>
       <button id="download-basket" type="button" hidden>Download basket as text</button>
+      <button id="download-md" type="button" hidden>Download prepared Markdown</button>
+      <button id="download-skill" type="button" hidden>Download prepared SKILL.md</button>
+      <button id="download-json" type="button" hidden>Download editable workflow JSON</button>
+      <p id="download-issue" role="status"></p>
       <textarea id="manual-copy" aria-label="Text to copy" readonly hidden></textarea>
       <span id="copied" role="status"></span>
     </section>
@@ -62,23 +71,51 @@
   <script>
     (() => {
       const get = (id) => document.getElementById(id);
-      const catalog = { prompt: [], bundle: [], workflow: [] };
+      const catalog = { prompt: [], bundle: [], workflow: [], saved: [] };
       const promptsById = new Map();
       const basketKey = "jfp-basket"; // Shared with BasketProvider in the web app.
       let kind;
       let copyText = null;
       let activeRecord;
+      let activeIdentity;
+      let catalogGeneration = 0;
       let preparing = false;
       let refreshEditor;
+      let preparedDocuments = null;
 
-      function updatePreview(content, issue) {
+      function clearEditor() {
+        refreshEditor?.dispose?.();
+        refreshEditor = undefined;
+        preparedDocuments = null;
+        get("editor-fields").replaceChildren();
+        get("input-issue").textContent = "";
+      }
+
+      function updatePreview(content, issue, documents) {
         get("content").textContent = content;
         get("input-issue").textContent = issue;
+        preparedDocuments = issue ? null : documents;
         copyText = issue ? null : content;
         get("copy").disabled = copyText === null;
+        get("download-md").disabled = !preparedDocuments;
+        get("download-skill").disabled = !preparedDocuments;
+        get("download-issue").textContent = "";
         get("copied").textContent = "";
         get("manual-copy").hidden = true;
         get("manual-copy").value = "";
+      }
+
+      function readLibrary() {
+        if (!window.readSavedWorkflowRecords) return;
+        let result;
+        try { result = window.readSavedWorkflowRecords(window.localStorage); }
+        catch { result = { entries: [], storageUnavailable: true, unreadableCount: 0 }; }
+        catalog.saved = result.entries;
+        const issues = [];
+        if (result.storageUnavailable) issues.push("Your workflow library could not be fully read on this device.");
+        if (result.unreadableCount) issues.push(result.unreadableCount + " saved workflow record(s) could not be read. Their stored data has been left unchanged.");
+        get("library-status").textContent = issues.join(" ");
+        get("library-status").hidden = !issues.length;
       }
 
       function readBasket() {
@@ -92,7 +129,6 @@
       }
 
       function setInBasket(id, add) {
-        // Read again for each edit in case another tab has changed the selection.
         const ids = readBasket();
         if (!ids) {
           get("status").textContent = "Your basket could not be read on this device.";
@@ -114,13 +150,15 @@
         const terms = get("search").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
         const results = document.createDocumentFragment();
         let count = 0;
-        for (const record of catalog[kind]) {
-          const text = [record.id, record.title, record.description, record.category, ...(Array.isArray(record.tags) ? record.tags : []), record.content].join(" ").toLowerCase();
+        for (const entry of catalog[kind] || []) {
+          const record = kind === "saved" ? entry.workflow : entry;
+          const text = [record.id, record.title, record.description, record.category, ...(Array.isArray(record.tags) ? record.tags : []), record.content,
+            ...(Array.isArray(record.steps) ? record.steps.flatMap((step) => [step.promptId, step.note]) : [])].join(" ").toLowerCase();
           if (!terms.every((term) => text.includes(term))) continue;
           count++;
           const item = document.createElement("li");
           const link = document.createElement("a");
-          link.href = "#" + kind + "=" + encodeURIComponent(record.id);
+          link.href = "#" + kind + "=" + encodeURIComponent(entry.id);
           link.textContent = record.title || record.id;
           item.append(link);
           if (record.description) {
@@ -131,21 +169,22 @@
           results.append(item);
         }
         get("results").replaceChildren(results);
-        get("search-label").textContent = "Search saved " + kind + "s";
-        get("status").textContent = count + " saved " + kind + (count === 1 ? "" : "s");
+        const label = kind === "saved" ? "workflow" : kind;
+        get("search-label").textContent = kind === "saved" ? "Search My workflows" : "Search saved " + label + "s";
+        get("status").textContent = count + " saved " + label + (count === 1 ? "" : "s");
       }
 
       function readRoute() {
-        const sections = { "#browse": "prompt", "#bundles": "bundle", "#workflows": "workflow", "#basket": "basket" };
+        const sections = { "#browse": "prompt", "#bundles": "bundle", "#workflows": "workflow", "#saved-workflows": "saved", "#basket": "basket" };
         if (Object.hasOwn(sections, location.hash)) return { kind: sections[location.hash], id: null };
-        const selected = location.hash.match(/^#(prompt|bundle|workflow)=(.*)$/);
+        const selected = location.hash.match(/^#(prompt|bundle|workflow|saved)=(.*)$/);
         if (selected) return { kind: selected[1], id: decodeURIComponent(selected[2]) };
         const path = location.pathname.match(/\/(prompt|bundle|workflow)s(?:\/([^/]+))?\/?$/);
         return { kind: path?.[1] || "prompt", id: path?.[2] ? decodeURIComponent(path[2]) : null };
       }
 
       function renderCollection(record) {
-        const steps = kind === "workflow"
+        const steps = kind === "workflow" || kind === "saved"
           ? (Array.isArray(record.steps) ? record.steps : [])
           : (Array.isArray(record.promptIds) ? record.promptIds.map((promptId) => ({ promptId })) : []);
         const guidance = [record.workflow, ...(Array.isArray(record.whenToUse) ? record.whenToUse : [])]
@@ -176,6 +215,7 @@
           } else {
             complete = false;
             item.textContent = "Unavailable saved prompt: " + (step?.promptId || "unknown");
+            if (step?.note) item.append("\n" + step.note);
           }
           if (kind === "basket") {
             const remove = document.createElement("button");
@@ -193,7 +233,7 @@
             ? "Your basket could not be read on this device."
             : "Your basket is empty. Open a prompt to add it.";
         } else if (!complete) {
-          get("status").textContent = "The saved " + kind + " is incomplete. Reconnect to refresh the catalog.";
+          get("status").textContent = "The saved " + (kind === "saved" ? "workflow" : kind) + " is incomplete. Reconnect to refresh the catalog.";
         }
         return complete ? parts.join("\n\n") : null;
       }
@@ -204,94 +244,134 @@
         if (kind && kind !== route.kind) get("search").value = "";
         kind = route.kind;
         const basket = kind === "basket" || kind === "prompt" ? readBasket() : null;
-        const record = kind === "basket"
-          ? { title: "My basket", promptIds: basket }
-          : catalog[kind].find((entry) => entry.id === route.id);
-        if (record !== activeRecord) {
+        const entry = catalog[kind]?.find((entry) => entry.id === route.id);
+        const record = kind === "basket" ? { title: "My basket", promptIds: basket }
+          : kind === "saved" ? entry?.workflow : entry;
+        // Compare definitions, not object identity: unrelated storage events retain
+        // the current session, but changed membership/notes invalidate every input.
+        const identity = JSON.stringify([kind, route.id, record, catalogGeneration]);
+        if (identity !== activeIdentity) {
           preparing = false;
-          refreshEditor = undefined;
-          get("editor-fields").replaceChildren();
-          get("input-issue").textContent = "";
+          clearEditor();
         }
+        activeIdentity = identity;
         activeRecord = record;
         copyText = null;
+        preparedDocuments = null;
         get("copied").textContent = "";
+        get("download-issue").textContent = "";
         get("manual-copy").hidden = true;
         get("manual-copy").value = "";
         get("browse").hidden = Boolean(record);
         get("detail").hidden = !record;
+        get("library-help").hidden = kind !== "saved";
         if (!record) {
           renderList();
-          if (route.id !== null) get("status").textContent = "This " + kind + " is unavailable in the saved catalog.";
+          if (route.id !== null) get("status").textContent = "This " + (kind === "saved" ? "workflow" : kind) + " is unavailable in the saved catalog.";
           return;
         }
-        get("status").textContent = "Saved " + kind;
+        const label = kind === "saved" ? "workflow" : kind;
+        get("status").textContent = "Saved " + label;
         get("prompt-title").textContent = record.title || record.id;
         get("description").textContent = record.description || "";
-        if (kind === "basket" && basket?.some((id) => promptsById.get(id)?.variables?.length)) {
+        if (kind === "basket" && !preparing && basket?.some((id) => promptsById.get(id)?.variables?.length)) {
           get("description").textContent = "Copy and download include the original templates with their placeholders.";
         }
-        get("prompt-body").hidden = kind !== "prompt";
-        get("members").hidden = kind === "prompt";
+        get("prompt-body").hidden = kind !== "prompt" && !preparing;
+        get("members").hidden = kind === "prompt" || preparing;
         get("guidance").hidden = true;
         get("basket-action").hidden = kind !== "prompt";
-        get("download-basket").hidden = kind !== "basket";
-        get("prepare").hidden = kind !== "prompt" || !window.mountOfflinePromptEditor;
-        get("prepare").textContent = preparing ? "Show original" : "Prepare prompt";
+        get("download-basket").hidden = kind !== "basket" || preparing;
+        get("download-md").hidden = !preparing;
+        get("download-skill").hidden = !preparing;
+        get("download-md").disabled = true;
+        get("download-skill").disabled = true;
+        get("download-json").hidden = !(kind === "workflow" || kind === "saved") || !window.offlineWorkflowJson;
+        const canPrepare = kind === "prompt" ? window.mountOfflinePromptEditor : window.mountOfflineWorkflowEditor;
+        get("prepare").hidden = !canPrepare;
+        get("prepare").textContent = preparing ? "Show original" : "Prepare " + label;
         get("prepare").setAttribute("aria-expanded", String(preparing));
         get("editor").hidden = !preparing;
         if (kind === "prompt") {
-          if (preparing) {
-            refreshEditor ??= window.mountOfflinePromptEditor(get("editor-fields"), record, updatePreview);
-            refreshEditor();
-          } else {
-            copyText = record.content;
-            get("content").textContent = copyText;
-          }
+          copyText = record.content;
+          get("content").textContent = copyText;
           const action = get("basket-action");
           action.disabled = basket === null;
           const saved = basket?.includes(record.id);
           action.textContent = basket === null ? "Basket unavailable" : saved ? "Remove from basket" : "Add to basket";
           action.onclick = () => setInBasket(record.id, !saved);
-        } else {
-          copyText = renderCollection(record);
+        } else copyText = renderCollection(record);
+        if (preparing && canPrepare) {
+          const preview = (content, issue, documents) => {
+            if (activeIdentity === identity && preparing) updatePreview(content, issue, documents);
+          };
+          refreshEditor ??= kind === "prompt"
+            ? window.mountOfflinePromptEditor(get("editor-fields"), record, preview)
+            : window.mountOfflineWorkflowEditor(get("editor-fields"), { kind: label, record }, promptsById, preview);
+          refreshEditor();
         }
         get("download-basket").disabled = copyText === null;
         get("copy").disabled = copyText === null;
-        get("copy").textContent = preparing ? "Copy prepared prompt"
+        get("copy").textContent = preparing ? "Copy prepared " + label
           : kind === "prompt" && (record.variables?.length || record.content.includes("{{"))
-            ? "Copy original template" : "Copy " + kind;
+            ? "Copy original template" : "Copy " + label;
         if (focusTitle) get("prompt-title").focus();
       }
 
       get("prepare").addEventListener("click", () => {
-        if (!activeRecord || kind !== "prompt" || !window.mountOfflinePromptEditor) return;
+        if (!activeRecord) return;
         preparing = !preparing;
         render(false);
-        if (preparing) get("editor-fields").querySelector("input, select, textarea")?.focus();
+        if (preparing) get("editor-fields").querySelector("input:not([type=file]), select, textarea")?.focus();
+      });
+      get("reset-inputs").addEventListener("click", () => {
+        clearEditor();
+        render(false);
       });
 
+      function download(document) {
+        const link = window.document.createElement("a");
+        const url = URL.createObjectURL(new Blob([document.content], { type: document.contentType }));
+        try {
+          link.href = url;
+          link.download = document.filename;
+          window.document.body.append(link);
+          link.click();
+        } finally {
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+      }
+      function tryDownload(createDocument) {
+        try {
+          download(createDocument());
+          get("download-issue").textContent = "";
+        } catch (error) {
+          get("download-issue").textContent = error instanceof Error ? error.message : "Could not download this file. Your inputs remain in this page.";
+        }
+      }
       get("download-basket").addEventListener("click", () => {
-        if (kind !== "basket" || copyText === null) return;
-        const link = document.createElement("a");
-        const url = URL.createObjectURL(new Blob([copyText], { type: "text/plain;charset=utf-8" }));
-        link.href = url;
-        link.download = "prompt-basket.txt";
-        document.body.append(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (kind !== "basket" || preparing || copyText === null) return;
+        tryDownload(() => ({ content: copyText, filename: "prompt-basket.txt", contentType: "text/plain;charset=utf-8" }));
+      });
+      for (const format of ["md", "skill"]) get("download-" + format).addEventListener("click", () => {
+        if (preparing && copyText !== null && preparedDocuments) tryDownload(preparedDocuments[format]);
+      });
+      get("download-json").addEventListener("click", () => {
+        if (activeRecord && (kind === "workflow" || kind === "saved") && window.offlineWorkflowJson) {
+          tryDownload(() => window.offlineWorkflowJson(activeRecord));
+        }
       });
 
       get("copy").addEventListener("click", async () => {
-        const record = activeRecord;
+        const identity = activeIdentity;
         const text = copyText;
-        if (!record || text === null) return;
+        if (!activeRecord || text === null) return;
         try {
           await navigator.clipboard.writeText(text);
-          if (activeRecord === record && copyText === text) get("copied").textContent = "Copied";
+          if (activeIdentity === identity && copyText === text) get("copied").textContent = "Copied";
         } catch {
-          if (activeRecord !== record || copyText !== text) return;
+          if (activeIdentity !== identity || copyText !== text) return;
           const manual = get("manual-copy");
           manual.value = text;
           manual.hidden = false;
@@ -303,6 +383,17 @@
 
       get("search").value = new URLSearchParams(location.search).get("q") || "";
       get("search").addEventListener("input", renderList);
+      readLibrary();
+      get("sections").hidden = false;
+      window.addEventListener("hashchange", () => render());
+      window.addEventListener("storage", (event) => {
+        if (event.key === null || event.key?.startsWith(window.SAVED_WORKFLOW_PREFIX || "jfp:saved-workflow:v1:")) {
+          readLibrary();
+          render(false);
+        } else if ((kind === "basket" || kind === "prompt") && event.key === basketKey) render(false);
+      });
+      window.addEventListener("focus", () => { readLibrary(); render(false); });
+      render(false);
       fetch("/registry.json")
         .then((response) => {
           if (!response.ok) throw new Error("registry unavailable");
@@ -314,15 +405,11 @@
           for (const prompt of catalog.prompt) promptsById.set(prompt.id, prompt);
           catalog.bundle = Array.isArray(registry.bundles) ? registry.bundles : [];
           catalog.workflow = Array.isArray(registry.workflows) ? registry.workflows : [];
-          get("sections").hidden = false;
-          window.addEventListener("hashchange", render);
-          window.addEventListener("storage", (event) => {
-            if ((kind === "basket" || kind === "prompt") && (event.key === null || event.key === basketKey)) render(false);
-          });
+          catalogGeneration++;
           render();
         })
         .catch(() => {
-          get("status").textContent = "No saved catalog is available. Reconnect and open Jeffrey’s Prompts to save it on this device.";
+          get("status").textContent = "No saved catalog is available. My workflows can still be read and downloaded as editable JSON. Reconnect and open Jeffrey’s Prompts to save the catalog on this device.";
         });
     })();
   </script>

@@ -1,6 +1,6 @@
 // Public prompt browsing stays available offline. Account, moderation, share,
 // and other personalized responses must always go through the network.
-const STATIC_CACHE = "jfp-static-v3";
+const STATIC_CACHE = "jfp-static-v4";
 const REGISTRY_CACHE_PREFIX = "jfp-registry-";
 const REGISTRY_URL = "/registry.json";
 const REGISTRY_MANIFEST_URL = "/registry.manifest.json";
@@ -319,7 +319,10 @@ self.addEventListener("activate", (event) => {
           for (const request of await oldCache.keys()) {
             const url = new URL(request.url);
             const response = await oldCache.match(request);
-            if (canCache(response) && (isStaticAsset(url)
+            // The unhashed editor API changes with the reader. Migrating an old
+            // bundle after a failed install would pin it forever in this cache.
+            // Leave it absent so the next request can recover the current asset.
+            if (url.pathname !== OFFLINE_EDITOR_URL && canCache(response) && (isStaticAsset(url)
               || (isPublicPage(url) && response.headers.get("Content-Type")?.includes("text/html")))) {
               if (!await matchPublicResponse(request)) await cachePublicResponse(request, response);
             }

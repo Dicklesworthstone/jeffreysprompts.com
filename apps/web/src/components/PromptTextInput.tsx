@@ -5,6 +5,7 @@ import { FileUp, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { MAX_PROMPT_TEXT_BYTES } from "@/lib/export-request";
+import { promptTextFileIssue, readPromptTextFile } from "@/lib/prompt-text-file";
 
 interface PromptTextInputProps {
   id: string;
@@ -56,28 +57,15 @@ export function PromptTextInput({
       return;
     }
     const file = files[0];
-    if (file.size > MAX_PROMPT_TEXT_BYTES) {
-      setFileError("This file exceeds 200 KB. Choose a smaller file or paste a shorter excerpt.");
-      return;
-    }
-    if (!file.size) {
-      setFileError("This file is empty. Choose a text file with content.");
-      return;
-    }
-    if (/^(?:image\/|audio\/|video\/|application\/(?:pdf|zip|gzip|x-7z-compressed|x-rar-compressed)(?:$|;))/i.test(file.type)) {
-      setFileError("Choose a UTF-8 text or code file, such as Markdown, JSON, or source code.");
+    const issue = promptTextFileIssue(file);
+    if (issue) {
+      setFileError(issue);
       return;
     }
 
     changeReadState(true);
     try {
-      const buffer = await file.arrayBuffer();
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
-      // Binary files may contain valid UTF-8 bytes. NUL/control bytes are not
-      // useful prompt text; reject them instead of silently changing the file.
-      if (new Uint8Array(buffer).some((byte) => byte < 32 && byte !== 9 && byte !== 10 && byte !== 13)) {
-        throw new Error("binary_file");
-      }
+      const text = await readPromptTextFile(file);
       if (request.current !== currentRequest || latestValue.current !== previousValue) return;
       onChange(text);
     } catch {

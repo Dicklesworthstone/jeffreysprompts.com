@@ -2,25 +2,15 @@
 
 import { useSyncExternalStore } from "react";
 import { z } from "zod";
-import { MAX_WORKFLOW_FILE_BYTES } from "@jeffreysprompts/core/prompts";
 import { shareWorkflowSchema } from "./share-links/share-content";
+import {
+  SAVED_WORKFLOW_PREFIX, savedWorkflowReferenceSchema as referenceSchema,
+  parseSavedWorkflowRecord, readSavedWorkflowRecords,
+  type SavedWorkflow, type SavedWorkflowReference,
+} from "./workflow-library-record";
 
-export const SAVED_WORKFLOW_PREFIX = "jfp:saved-workflow:v1:";
+export { SAVED_WORKFLOW_PREFIX, type SavedWorkflow, type SavedWorkflowReference } from "./workflow-library-record";
 const CHANGE_EVENT = "jfp:saved-workflows-changed";
-const MAX_RECORD_BYTES = MAX_WORKFLOW_FILE_BYTES + 1024;
-
-const referenceSchema = z.object({ id: z.string().uuid(), revision: z.string().uuid() }).strict();
-const savedWorkflowSchema = referenceSchema.extend({
-  schemaVersion: z.literal(1),
-  createdAt: z.string().datetime(),
-  updatedAt: z.string().datetime(),
-  // This strict schema accepts only reusable steps and notes, never resolved
-  // prompt bodies, uploaded files, context, or filled variables.
-  workflow: shareWorkflowSchema,
-}).strict();
-
-export type SavedWorkflowReference = z.infer<typeof referenceSchema>;
-export type SavedWorkflow = z.infer<typeof savedWorkflowSchema>;
 
 interface WorkflowLibrarySnapshot {
   entries: SavedWorkflow[];
@@ -38,10 +28,7 @@ export class WorkflowLibraryError extends Error {
 
 function parseRecord(key: string, raw: string): SavedWorkflow {
   try {
-    if (new TextEncoder().encode(raw).byteLength > MAX_RECORD_BYTES) throw new Error("Record too large");
-    const entry = savedWorkflowSchema.parse(JSON.parse(raw));
-    if (key !== SAVED_WORKFLOW_PREFIX + entry.id) throw new Error("Record ID mismatch");
-    return entry;
+    return parseSavedWorkflowRecord(key, raw);
   } catch {
     throw new WorkflowLibraryError("invalid", "This saved workflow could not be read. Its stored data has been left unchanged. Save a copy to keep your current edits.");
   }
@@ -142,24 +129,11 @@ let snapshot = emptySnapshot;
 const listeners = new Set<() => void>();
 
 function readLibrary(): WorkflowLibrarySnapshot {
-  const entries: SavedWorkflow[] = [];
-  let unreadableCount = 0;
   try {
-    const storage = window.localStorage;
-    // Snapshot keys first: another tab can add or remove an entry while reading.
-    const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index))
-      .filter((key): key is string => !!key?.startsWith(SAVED_WORKFLOW_PREFIX));
-    for (const key of keys) {
-      const raw = storage.getItem(key);
-      if (raw === null) continue;
-      try { entries.push(parseRecord(key, raw)); }
-      catch { unreadableCount++; }
-    }
-    entries.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)
-      || left.workflow.title.localeCompare(right.workflow.title) || left.id.localeCompare(right.id));
-    return { entries, unreadableCount, storageError: null, ready: true };
+    const { storageUnavailable, ...data } = readSavedWorkflowRecords(window.localStorage);
+    return { ...data, storageError: storageUnavailable ? storageFailure("read your workflow library").message : null, ready: true };
   } catch {
-    return { entries, unreadableCount, storageError: storageFailure("read your workflow library").message, ready: true };
+    return { entries: [], unreadableCount: 0, storageError: storageFailure("read your workflow library").message, ready: true };
   }
 }
 

@@ -571,6 +571,24 @@ The Bun CLI's `search` and `suggest` commands combine `--category` with any requ
 Search keeps these filters for local prompts, current-account library scopes, and offline
 fallback; semantic suggestions rerank only matching candidates.
 
+### Use saved workflows offline
+
+After an online visit has cached the catalog, the standalone offline reader can
+open **My workflows** from the same browser. Select a saved workflow, curated
+workflow, bundle, or basket and choose its preparation action to fill inputs for
+the complete chain. Repeated prompts have independent step inputs; handoff notes
+and usage guidance remain in the exported document.
+
+Prepared chains support copy, Markdown, and SKILL.md downloads. Required inputs,
+select choices, and text-file limits are checked before producing the complete
+result. Missing catalog prompts are shown explicitly and prevent a partial chain
+from being presented as complete. Original-template actions remain available.
+
+**Download editable JSON** recovers a saved definition even when its prompt
+catalog is unavailable. These files contain reusable step references and guidance.
+Filled variables, uploaded text, and extra context stay in memory and reset when
+the selection or saved definition changes, including changes from another tab.
+
 ### Prepare Prompts, Collections, and Bundles
 
 Choose **Prepare Prompts** in the basket to fill required inputs, select options,

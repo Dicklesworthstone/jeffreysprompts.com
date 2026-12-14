@@ -30,7 +30,9 @@ async function openOfflineBasket(stored: string | null, hash = "#basket") {
   new Function("window", "document", "location", "navigator", "fetch", script[1])(
     window, document, window.location, { clipboard: { writeText } }, fetch
   );
-  await vi.waitFor(() => expect(document.querySelector<HTMLElement>("#sections")!.hidden).toBe(false));
+  // The reader exposes local workflows before the asynchronous catalog resolves.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await vi.waitFor(() => expect(document.querySelector<HTMLElement>("#detail")!.hidden).toBe(false));
   const go = (next: string) => {
     window.location.hash = next;
     window.dispatchEvent(new window.Event("hashchange"));
@@ -211,7 +213,7 @@ it("prepares a cached prompt with shared template rules and discards private inp
     const template = "Review {{item}} with {{mode}}: {{constructor}}.";
     expect(button("copy").textContent).toBe("Copy original template");
     button("prepare").click();
-    const fields = document.querySelectorAll<HTMLInputElement>("#editor-fields textarea, #editor-fields input, #editor-fields select");
+    const fields = document.querySelectorAll<HTMLInputElement>("#editor-fields textarea, #editor-fields input:not([type=file]), #editor-fields select");
     const input = (index: number, value: string) => {
       fields[index].value = value;
       fields[index].dispatchEvent(new window.Event("input", { bubbles: true }));

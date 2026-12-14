@@ -149,7 +149,7 @@ describe("public service worker", () => {
 
   it.each(["private, max-age=60", "no-store"]) ("does not retain public-route responses with Cache-Control: %s", async (control) => {
     const worker = startWorker();
-    const cache = await worker.storage.open("jfp-static-v3");
+    const cache = await worker.storage.open("jfp-static-v4");
     await cache.put("/prompts/idea-wizard", new Response("old public version"));
     worker.online("/prompts/idea-wizard", new Response("personal response", {
       headers: { "Cache-Control": control, "Content-Type": "text/html" },
@@ -165,14 +165,14 @@ describe("public service worker", () => {
     for (const vary of ["Cookie", "Accept-Encoding, Authorization", "*"]) {
       worker.online("/", new Response("personalized", { headers: { Vary: vary } }));
       await worker.fetch("/", true).response;
-      const cache = await worker.storage.open("jfp-static-v3");
+      const cache = await worker.storage.open("jfp-static-v4");
       expect(await cache.match("/")).toBeUndefined();
     }
   });
 
   it("does not retain a public-route response redirected to a private page", async () => {
     const worker = startWorker();
-    const cache = await worker.storage.open("jfp-static-v3");
+    const cache = await worker.storage.open("jfp-static-v4");
     await cache.put("/prompts/idea-wizard", new Response("previous public content"));
     const redirected = new Response("sign-in page", { headers: { "Content-Type": "text/html" } });
     Object.defineProperty(redirected, "url", { value: keyFor("/settings") });
@@ -402,6 +402,23 @@ describe("public service worker", () => {
     expect(await (await worker.fetch(path).response!).text()).toBe("editor");
   });
 
+  it("recovers the current editor after an upgrade misses its script instead of pinning the old API", async () => {
+    const worker = startWorker();
+    const legacy = await worker.storage.open("jfp-static-v3");
+    const path = "/offline-prompt-editor.js";
+    await legacy.put(path, new Response("old prompt-only editor", { headers: { "Content-Type": "application/javascript" } }));
+    worker.online("/offline.html", new Response("workflow reader", { headers: { "Content-Type": "text/html" } }));
+    await worker.dispatch("install").done;
+    await worker.dispatch("activate").done;
+    const current = await worker.storage.open("jfp-static-v4");
+    expect(await current.match(path)).toBeUndefined();
+    expect(await worker.storage.keys()).not.toContain("jfp-static-v3");
+    worker.online(path, new Response("workflow editor", { headers: { "Content-Type": "application/javascript" } }));
+    expect(await (await worker.fetch(path).response!).text()).toBe("workflow editor");
+    worker.offline();
+    expect(await (await worker.fetch(path).response!).text()).toBe("workflow editor");
+  });
+
   it("preloads the HTML shell's build assets before the first controlled navigation", async () => {
     const worker = startWorker();
     const fixture = registryFixture("1.0.0");
@@ -434,7 +451,7 @@ describe("public service worker", () => {
     await legacy.put("/api/share/mine", jsonResponse({ secret: "link list" }));
     await worker.dispatch("activate").done;
     expect(await worker.storage.keys()).not.toContain("jfp-static-v1");
-    const migrated = await worker.storage.open("jfp-static-v3");
+    const migrated = await worker.storage.open("jfp-static-v4");
     expect((await migrated.keys()).map((request) => request.url)).toEqual([
       keyFor("/"), keyFor("/_next/static/chunks/app.js"),
     ]);
