@@ -469,10 +469,18 @@ enum Commands {
     },
 
     /// Show the identity of the current local session
-    Whoami,
+    Whoami {
+        /// Verify the active token and fetch its account from the premium service
+        #[arg(long)]
+        verify: bool,
+    },
 
     /// Sign out locally and remove the stored session for both CLIs
-    Logout,
+    Logout {
+        /// Also revoke the signed-out session's refresh token on the server
+        #[arg(long)]
+        revoke: bool,
+    },
 
     /// Refresh local registry cache
     Refresh,
@@ -618,7 +626,9 @@ fn main() -> ExitCode {
         Some(Commands::Config { .. } | Commands::Serve { .. } | Commands::Completion { .. }) => None,
         // Account commands use the premium endpoint and stored session, so a
         // malformed public registry setting must not prevent signing out.
-        Some(Commands::Login { .. } | Commands::Whoami | Commands::Logout) => config::load().ok(),
+        Some(Commands::Login { .. } | Commands::Whoami { .. } | Commands::Logout { .. }) => {
+            config::load().ok()
+        }
         _ => match config::load() {
             Ok(settings) => Some(settings),
             Err(error) => {
@@ -695,8 +705,8 @@ fn main() -> ExitCode {
             &arguments, commands::packs::Options { installed, tool }, use_json),
         Commands::Sync { status, force } => commands::sync::run(status, force, use_json),
         Commands::Login { timeout, .. } => commands::auth::login(timeout, use_json),
-        Commands::Whoami => commands::auth::whoami(use_json),
-        Commands::Logout => commands::auth::logout(use_json),
+        Commands::Whoami { verify } => commands::auth::whoami(verify, use_json),
+        Commands::Logout { revoke } => commands::auth::logout(revoke, use_json),
         Commands::Copy { id, fill, variables, prompt_source } => {
             commands::copy::run(&id, prompt_source, fill, variables, use_json)
         }

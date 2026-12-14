@@ -41,7 +41,7 @@ impl Credentials {
 
 // Match the email accepted by the Bun credential schema. Publishing a token
 // that its schema rejects would report a successful but unusable shared login.
-fn valid_email(address: &str) -> bool {
+pub(crate) fn valid_email(address: &str) -> bool {
     let Some((local, domain)) = address.split_once('@') else {
         return false;
     };

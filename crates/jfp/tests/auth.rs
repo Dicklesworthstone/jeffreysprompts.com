@@ -1,4 +1,4 @@
-//! Exercise native account commands as subprocesses against a real device endpoint.
+//! Exercise native account commands as subprocesses against real local HTTP endpoints.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -19,6 +19,8 @@ fn cli(root: &Path) -> Command {
         .env_remove("JFP_TOKEN")
         .env_remove("JFP_REGISTRY_URL")
         .env_remove("JFP_CACHE_TTL")
+        .env_remove("JFP_PREMIUM_API_URL")
+        .env_remove("JFP_PREMIUM_URL")
         .env("NO_PROXY", "127.0.0.1,localhost");
     cmd
 }
@@ -35,7 +37,13 @@ fn path(root: &Path) -> PathBuf {
 fn events(out: &Output) -> Vec<Value> {
     let stdout = String::from_utf8(out.stdout.clone()).unwrap();
     let stderr = String::from_utf8(out.stderr.clone()).unwrap();
-    for secret in ["private-access", "private-refresh", "private-device"] {
+    for secret in [
+        "private-access",
+        "private-refresh",
+        "private-device",
+        "rotated-access",
+        "rotated-refresh",
+    ] {
         assert!(!stdout.contains(secret) && !stderr.contains(secret));
     }
     stdout
@@ -53,6 +61,16 @@ fn server(
     count: usize,
     handle: impl Fn(usize, &str, &str, Value) -> (u16, Value) + Send + 'static,
 ) -> (String, thread::JoinHandle<()>) {
+    http_server(count, move |i, base, method, path, _, body| {
+        assert_eq!(method, "POST");
+        handle(i, base, path, body)
+    })
+}
+
+fn http_server(
+    count: usize,
+    handle: impl Fn(usize, &str, &str, &str, Option<&str>, Value) -> (u16, Value) + Send + 'static,
+) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -68,7 +86,7 @@ fn server(
                     {
                         thread::sleep(Duration::from_millis(5));
                     }
-                    Err(e) => panic!("Missing device request {i}: {e}"),
+                    Err(e) => panic!("Missing account request {i}: {e}"),
                 }
             };
             socket
@@ -77,8 +95,8 @@ fn server(
             let mut reader = BufReader::new(&socket);
             let mut request = String::new();
             reader.read_line(&mut request).unwrap();
-            assert!(request.starts_with("POST "));
-            let mut size = None;
+            let mut size = 0;
+            let mut authorization = None;
             loop {
                 let mut row = String::new();
                 reader.read_line(&mut row).unwrap();
@@ -87,22 +105,38 @@ fn server(
                 }
                 if let Some((key, val)) = row.split_once(':') {
                     if key.eq_ignore_ascii_case("content-length") {
-                        size = Some(val.trim().parse::<usize>().unwrap());
+                        size = val.trim().parse::<usize>().unwrap();
+                    }
+                    if key.eq_ignore_ascii_case("authorization") {
+                        authorization = Some(val.trim().to_owned());
                     }
                 }
             }
-            let mut body = vec![0; size.unwrap()];
+            assert!(size <= 65536);
+            let mut body = vec![0; size];
             reader.read_exact(&mut body).unwrap();
+            let mut first = request.split_whitespace();
             let (status, data) = handle(
                 i,
                 &endpoint,
-                request.split_whitespace().nth(1).unwrap(),
-                serde_json::from_slice(&body).unwrap(),
+                first.next().unwrap(),
+                first.next().unwrap(),
+                authorization.as_deref(),
+                if size == 0 {
+                    Value::Null
+                } else {
+                    serde_json::from_slice(&body).unwrap()
+                },
             );
+            let location = data
+                .get("location")
+                .and_then(Value::as_str)
+                .map(|url| format!("Location: {url}\r\n"))
+                .unwrap_or_default();
             let body = data.to_string();
             let _ = write!(
                 socket,
-                "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                "HTTP/1.1 {status} Status\r\n{location}Content-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             );
         }
@@ -256,4 +290,473 @@ fn session_written_by_another_cli_during_poll_survives() {
     assert_eq!(events(&out).last().unwrap()["code"], "session_changed");
     let out = cli(dir.path()).arg("whoami").output().unwrap();
     assert_eq!(events(&out)[0]["email"], "other@example.org");
+}
+
+fn write_account(root: &Path, value: &Value) {
+    let disk = path(root);
+    fs::create_dir_all(disk.parent().unwrap()).unwrap();
+    fs::write(disk, value.to_string()).unwrap();
+}
+
+fn profile(user_id: &str) -> Value {
+    json!({"ok":true, "data":{"userId":user_id, "email":"verified@example.org", "tier":"free"}})
+}
+
+#[test]
+fn verification_reads_the_live_environment_identity_without_changing_stored_credentials() {
+    let dir = tempdir().unwrap();
+    let original = account("stored@example.org");
+    write_account(dir.path(), &original);
+    let (base, worker) = http_server(1, |_, _, method, route, auth, body| {
+        assert_eq!(method, "GET");
+        assert_eq!(route, "/custom-api/cli/user");
+        assert_eq!(auth, Some("Bearer private-access"));
+        assert_eq!(body, Value::Null);
+        (200, profile("environment-account"))
+    });
+    let out = cli(dir.path())
+        .env("JFP_TOKEN", "private-access")
+        .env("JFP_PREMIUM_API_URL", format!("{base}/custom-api/"))
+        .args(["whoami", "--verify"])
+        .output()
+        .unwrap();
+    worker.join().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        events(&out),
+        vec![json!({
+            "authenticated":true, "verified":true, "source":"environment",
+            "user_id":"environment-account", "email":"verified@example.org", "tier":"free",
+        })]
+    );
+    assert_eq!(
+        fs::read_to_string(path(dir.path())).unwrap(),
+        original.to_string()
+    );
+}
+
+#[test]
+fn verification_distinguishes_rejection_from_outages_and_invalid_profiles_without_following_redirects()
+ {
+    let dir = tempdir().unwrap();
+    let sink = TcpListener::bind("127.0.0.1:0").unwrap();
+    sink.set_nonblocking(true).unwrap();
+    let redirect = format!("http://{}/other", sink.local_addr().unwrap());
+    for (status, body, code, authenticated) in [
+        (
+            401,
+            json!({"error":"private-access"}),
+            "session_rejected",
+            json!(false),
+        ),
+        (
+            503,
+            json!({"error":"private-access"}),
+            "verification_unavailable",
+            Value::Null,
+        ),
+        (
+            302,
+            json!({"location":redirect}),
+            "verification_unavailable",
+            Value::Null,
+        ),
+        (
+            200,
+            json!({"ok":true,"data":{"email":"missing@example.org"}}),
+            "invalid_response",
+            Value::Null,
+        ),
+        (
+            200,
+            json!({"userId":"env","email":"invalid","tier":"free"}),
+            "invalid_response",
+            Value::Null,
+        ),
+        (
+            200,
+            json!({"userId":"env","email":"valid@example.org","tier":"invalid"}),
+            "invalid_response",
+            Value::Null,
+        ),
+        (
+            200,
+            json!({"ok":false,"data":profile("env")["data"]}),
+            "invalid_response",
+            Value::Null,
+        ),
+        (
+            200,
+            json!({"oversized":"x".repeat(65537)}),
+            "invalid_response",
+            Value::Null,
+        ),
+    ] {
+        let (base, worker) = http_server(1, move |_, _, method, route, auth, _| {
+            assert_eq!(
+                (method, route, auth),
+                ("GET", "/api/cli/user", Some("Bearer private-access"))
+            );
+            (status, body.clone())
+        });
+        let out = cli(dir.path())
+            .env("JFP_TOKEN", "private-access")
+            .env("JFP_PREMIUM_URL", base)
+            .args(["whoami", "--verify"])
+            .output()
+            .unwrap();
+        worker.join().unwrap();
+        assert!(!out.status.success(), "HTTP {status}");
+        let data = &events(&out)[0];
+        assert_eq!(data["code"], code, "{data}");
+        assert_eq!(data["authenticated"], authenticated);
+        assert_eq!(data["verified"], false);
+        assert!(data.get("email").is_none());
+    }
+    assert!(sink.accept().is_err(), "verification followed a redirect");
+    assert!(!path(dir.path()).exists());
+}
+
+#[test]
+fn verification_refreshes_expired_or_rejected_sessions_once_and_uses_the_rotated_token() {
+    for expired in [false, true] {
+        let dir = tempdir().unwrap();
+        let mut original = account("stored@example.org");
+        if expired {
+            original["expires_at"] = json!("2000-01-01T00:00:00Z");
+        }
+        write_account(dir.path(), &original);
+        let (base, worker) = http_server(
+            if expired { 2 } else { 3 },
+            move |i, _, method, route, auth, body| {
+                let refresh_at = if expired { 0 } else { 1 };
+                if i < refresh_at {
+                    assert_eq!(
+                        (method, route, auth),
+                        ("GET", "/api/cli/user", Some("Bearer private-access"))
+                    );
+                    return (401, json!({"error":"rejected"}));
+                }
+                if i == refresh_at {
+                    assert_eq!(
+                        (method, route, auth),
+                        ("POST", "/api/cli/token/refresh", None)
+                    );
+                    assert_eq!(
+                        body,
+                        json!({"client_id":"jfp-cli","refresh_token":"private-refresh"})
+                    );
+                    let mut rotated = account("stored@example.org");
+                    rotated["access_token"] = json!("rotated-access");
+                    rotated["refresh_token"] = json!("rotated-refresh");
+                    return (200, rotated);
+                }
+                assert_eq!(
+                    (method, route, auth),
+                    ("GET", "/api/cli/user", Some("Bearer rotated-access"))
+                );
+                (200, profile("account-1"))
+            },
+        );
+        let out = cli(dir.path())
+            .env("JFP_PREMIUM_URL", base)
+            .args(["whoami", "--verify"])
+            .output()
+            .unwrap();
+        worker.join().unwrap();
+        assert!(out.status.success(), "{:?}", events(&out));
+        assert_eq!(events(&out)[0]["email"], "verified@example.org");
+        assert_eq!(events(&out)[0]["source"], "credentials_file");
+        assert_eq!(events(&out)[0]["verified"], true);
+        let stored: Value = serde_json::from_slice(&fs::read(path(dir.path())).unwrap()).unwrap();
+        assert_eq!(stored["access_token"], "rotated-access");
+        assert_eq!(stored["refresh_token"], "rotated-refresh");
+        assert_eq!(stored["user_id"], "account-1");
+    }
+}
+
+#[test]
+fn verification_survives_an_early_refresh_outage_only_while_access_remains_valid() {
+    for expired in [false, true] {
+        let dir = tempdir().unwrap();
+        let mut original = account("stored@example.org");
+        original["expires_at"] = json!(if expired {
+            "2000-01-01T00:00:00Z".to_owned()
+        } else {
+            (chrono::Utc::now() + chrono::Duration::minutes(2)).to_rfc3339()
+        });
+        write_account(dir.path(), &original);
+        let (base, worker) = http_server(
+            if expired { 1 } else { 2 },
+            |i, _, method, route, auth, _| {
+                if i == 0 {
+                    assert_eq!(
+                        (method, route, auth),
+                        ("POST", "/api/cli/token/refresh", None)
+                    );
+                    return (503, json!({"error":"temporarily unavailable"}));
+                }
+                assert_eq!(
+                    (method, route, auth),
+                    ("GET", "/api/cli/user", Some("Bearer private-access"))
+                );
+                // Both the current API envelope and older direct profiles work.
+                (200, profile("account-1")["data"].clone())
+            },
+        );
+        let out = cli(dir.path())
+            .env("JFP_PREMIUM_URL", base)
+            .args(["whoami", "--verify"])
+            .output()
+            .unwrap();
+        worker.join().unwrap();
+        assert_eq!(out.status.success(), !expired);
+        let data = &events(&out)[0];
+        assert_eq!(data["verified"], !expired);
+        if expired {
+            assert_eq!(data["code"], "verification_unavailable");
+            assert_eq!(data["authenticated"], Value::Null);
+        }
+        assert_eq!(
+            fs::read_to_string(path(dir.path())).unwrap(),
+            original.to_string()
+        );
+    }
+}
+
+#[test]
+fn verification_does_not_loop_when_the_refreshed_token_is_also_rejected() {
+    let dir = tempdir().unwrap();
+    write_account(dir.path(), &account("stored@example.org"));
+    let (base, worker) = http_server(3, |i, _, method, route, auth, _| {
+        if i == 1 {
+            assert_eq!(
+                (method, route, auth),
+                ("POST", "/api/cli/token/refresh", None)
+            );
+            let mut rotated = account("stored@example.org");
+            rotated["access_token"] = json!("rotated-access");
+            return (200, rotated);
+        }
+        assert_eq!((method, route), ("GET", "/api/cli/user"));
+        assert_eq!(
+            auth,
+            Some(if i == 0 {
+                "Bearer private-access"
+            } else {
+                "Bearer rotated-access"
+            })
+        );
+        (401, json!({"error":"rejected"}))
+    });
+    let out = cli(dir.path())
+        .env("JFP_PREMIUM_URL", base)
+        .args(["whoami", "--verify"])
+        .output()
+        .unwrap();
+    worker.join().unwrap();
+    assert!(!out.status.success());
+    assert_eq!(events(&out)[0]["code"], "session_rejected");
+    assert_eq!(events(&out)[0]["authenticated"], false);
+    assert_eq!(events(&out)[0]["verified"], false);
+}
+
+#[test]
+fn verification_never_publishes_or_overwrites_a_session_replaced_during_http() {
+    for during_refresh in [false, true] {
+        let dir = tempdir().unwrap();
+        let mut original = account("old@example.org");
+        if during_refresh {
+            original["expires_at"] = json!("2000-01-01T00:00:00Z");
+        }
+        write_account(dir.path(), &original);
+        let disk = path(dir.path());
+        let mut replacement = account("replacement@example.org");
+        replacement["user_id"] = json!("account-2");
+        replacement["access_token"] = json!("replacement-access");
+        let expected = replacement.to_string();
+        let (base, worker) = http_server(1, move |_, _, method, route, _, _| {
+            assert_eq!(
+                (method, route),
+                if during_refresh {
+                    ("POST", "/api/cli/token/refresh")
+                } else {
+                    ("GET", "/api/cli/user")
+                }
+            );
+            fs::write(&disk, replacement.to_string()).unwrap();
+            (
+                200,
+                if during_refresh {
+                    account("old@example.org")
+                } else {
+                    profile("account-1")
+                },
+            )
+        });
+        let out = cli(dir.path())
+            .env("JFP_PREMIUM_URL", base)
+            .args(["whoami", "--verify"])
+            .output()
+            .unwrap();
+        worker.join().unwrap();
+        assert!(!out.status.success());
+        assert_eq!(events(&out)[0]["code"], "session_changed");
+        assert_eq!(events(&out)[0]["verified"], false);
+        assert!(events(&out)[0].get("email").is_none());
+        assert_eq!(fs::read_to_string(path(dir.path())).unwrap(), expected);
+    }
+}
+
+#[test]
+fn verification_rejects_a_profile_for_another_stored_account() {
+    let dir = tempdir().unwrap();
+    let original = account("stored@example.org");
+    write_account(dir.path(), &original);
+    let (base, worker) = http_server(1, |_, _, _, _, _, _| (200, profile("other-account")));
+    let out = cli(dir.path())
+        .env("JFP_PREMIUM_URL", base)
+        .args(["whoami", "--verify"])
+        .output()
+        .unwrap();
+    worker.join().unwrap();
+    assert!(!out.status.success());
+    assert_eq!(events(&out)[0]["code"], "invalid_response");
+    assert_eq!(
+        fs::read_to_string(path(dir.path())).unwrap(),
+        original.to_string()
+    );
+}
+
+#[test]
+fn revocation_uses_the_removed_expired_session_and_preserves_a_new_login() {
+    let dir = tempdir().unwrap();
+    let mut original = account("old@example.org");
+    original["expires_at"] = json!("2000-01-01T00:00:00Z");
+    write_account(dir.path(), &original);
+    let disk = path(dir.path());
+    let mut replacement = account("replacement@example.org");
+    replacement["user_id"] = json!("account-2");
+    let expected = replacement.to_string();
+    let (base, worker) = http_server(1, move |_, _, method, route, auth, body| {
+        assert_eq!(
+            (method, route, auth),
+            ("POST", "/custom/cli/token/revoke", None)
+        );
+        assert_eq!(
+            body,
+            json!({"token":"private-refresh","token_type_hint":"refresh_token"})
+        );
+        assert!(!disk.exists(), "revocation started before local logout");
+        fs::write(&disk, replacement.to_string()).unwrap();
+        (200, json!({"success":true}))
+    });
+    let out = cli(dir.path())
+        .env("JFP_PREMIUM_API_URL", format!("{base}/custom"))
+        .args(["logout", "--revoke"])
+        .output()
+        .unwrap();
+    worker.join().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        events(&out),
+        vec![json!({"logged_out":true,"email":"old@example.org","revoked":true})]
+    );
+    assert_eq!(fs::read_to_string(path(dir.path())).unwrap(), expected);
+}
+
+#[test]
+fn failed_revocation_still_signs_out_and_never_claims_a_server_acknowledgment() {
+    for (status, receipt) in [
+        (503, json!({"error":"private-refresh"})),
+        (200, json!({"ok":true})),
+        (200, json!({"success":false})),
+    ] {
+        let dir = tempdir().unwrap();
+        write_account(dir.path(), &account("old@example.org"));
+        let (base, worker) = http_server(1, move |_, _, method, route, auth, _| {
+            assert_eq!(
+                (method, route, auth),
+                ("POST", "/api/cli/token/revoke", None)
+            );
+            (status, receipt.clone())
+        });
+        let out = cli(dir.path())
+            .env("JFP_PREMIUM_URL", base)
+            .args(["logout", "--revoke"])
+            .output()
+            .unwrap();
+        worker.join().unwrap();
+        assert!(!out.status.success());
+        let data = &events(&out)[0];
+        assert_eq!(data["logged_out"], true);
+        assert_eq!(data["revoked"], false);
+        assert!(data["revoke_error"].is_string());
+        assert!(!path(dir.path()).exists());
+    }
+}
+
+#[test]
+fn revocation_never_substitutes_environment_or_missing_refresh_tokens() {
+    let dir = tempdir().unwrap();
+    let mut original = account("stored@example.org");
+    write_account(dir.path(), &original);
+    let out = cli(dir.path())
+        .env("JFP_TOKEN", "private-access")
+        .args(["logout", "--revoke"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(events(&out)[0]["code"], "env_token");
+    assert_eq!(
+        fs::read_to_string(path(dir.path())).unwrap(),
+        original.to_string()
+    );
+
+    original.as_object_mut().unwrap().remove("refresh_token");
+    write_account(dir.path(), &original);
+    let out = cli(dir.path())
+        .args(["logout", "--revoke"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let data = &events(&out)[0];
+    assert_eq!(data["logged_out"], true);
+    assert_eq!(data["revoked"], false);
+    assert!(
+        data["revoke_error"]
+            .as_str()
+            .unwrap()
+            .contains("2099-12-31")
+    );
+    assert!(!path(dir.path()).exists());
+    let out = cli(dir.path())
+        .args(["logout", "--revoke"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(events(&out)[0], json!({"logged_out":true, "revoked":false}));
+}
+
+#[test]
+fn logout_recovers_invalid_credentials_even_with_a_broken_config_or_revocation_endpoint() {
+    let dir = tempdir().unwrap();
+    write_account(dir.path(), &account("stored@example.org"));
+    fs::write(path(dir.path()), "broken json").unwrap();
+    fs::write(path(dir.path()).with_file_name("config.toml"), "[invalid").unwrap();
+    let out = cli(dir.path()).arg("logout").output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(events(&out)[0]["logged_out"], true);
+    assert!(!path(dir.path()).exists());
+
+    write_account(dir.path(), &account("stored@example.org"));
+    let out = cli(dir.path())
+        .env("JFP_PREMIUM_API_URL", "invalid-url")
+        .args(["logout", "--revoke"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(events(&out)[0]["logged_out"], true);
+    assert_eq!(events(&out)[0]["revoked"], false);
+    assert!(!path(dir.path()).exists());
 }

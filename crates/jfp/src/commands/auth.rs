@@ -12,7 +12,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::types::credentials::Credentials;
+use crate::types::credentials::{Credentials, UserTier, valid_email};
 
 pub(super) struct Failure(pub(super) &'static str, pub(super) &'static str);
 pub(super) type Result<T> = std::result::Result<T, Failure>;
@@ -397,7 +397,155 @@ fn print_environment(use_json: bool) {
     );
 }
 
-pub fn whoami(use_json: bool) -> ExitCode {
+const VERIFICATION_UNAVAILABLE: Failure = Failure(
+    "verification_unavailable",
+    "Could not verify this session with the account service. Check your connection and retry.",
+);
+const VERIFICATION_INVALID: Failure = Failure(
+    "invalid_response",
+    "The account service returned an invalid or different account profile.",
+);
+const VERIFICATION_REJECTED: Failure = Failure(
+    "session_rejected",
+    "The server rejected this session. Run jfp login again or replace JFP_TOKEN.",
+);
+
+#[derive(Deserialize)]
+struct UserProfile {
+    #[serde(rename = "userId")]
+    user_id: String,
+    email: String,
+    tier: UserTier,
+}
+
+fn account_client() -> Result<Client> {
+    Client::builder()
+        .redirect(Policy::none())
+        .timeout(Duration::from_secs(30))
+        .user_agent(concat!(
+            "jeffreysprompts.com/jfp-native/",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .build()
+        .map_err(|_| VERIFICATION_UNAVAILABLE)
+}
+
+fn verify_identity() -> Result<(UserProfile, Access)> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let base = super::library::base_url()?;
+    let client = account_client()?;
+    // Use the same proactive refresh and account guards as all library reads.
+    let mut access = Access::start(&client, &base, deadline).map_err(|error| {
+        if error.0 == "refresh_unavailable" {
+            VERIFICATION_UNAVAILABLE
+        } else {
+            error
+        }
+    })?;
+    let mut retried = false;
+    let response = loop {
+        access.check()?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(VERIFICATION_UNAVAILABLE);
+        }
+        let response = client
+            .get(format!("{base}/cli/user"))
+            .bearer_auth(&access.token)
+            .timeout(remaining)
+            .send();
+        // Logout or another login wins even if the in-flight request failed.
+        access.check()?;
+        let response = response.map_err(|_| VERIFICATION_UNAVAILABLE)?;
+        if response.status().as_u16() != 401 {
+            break response;
+        }
+        if retried {
+            return Err(VERIFICATION_REJECTED);
+        }
+        retried = true;
+        access = access
+            .refresh(&client, &base, deadline, true)
+            .map_err(|error| match error.0 {
+                "not_authenticated" | "session_expired" => VERIFICATION_REJECTED,
+                "refresh_unavailable" => VERIFICATION_UNAVAILABLE,
+                _ => error,
+            })?;
+    };
+    if !response.status().is_success() {
+        return Err(VERIFICATION_UNAVAILABLE);
+    }
+    let payload: Result<Value> = read_response(response);
+    access.check()?;
+    let mut payload = payload.map_err(|_| VERIFICATION_INVALID)?;
+    if let Some(ok) = payload.get("ok") {
+        if ok.as_bool() != Some(true) {
+            return Err(VERIFICATION_INVALID);
+        }
+        payload = payload
+            .get_mut("data")
+            .map(Value::take)
+            .ok_or(VERIFICATION_INVALID)?;
+    }
+    let profile: UserProfile = serde_json::from_value(payload).map_err(|_| VERIFICATION_INVALID)?;
+    if profile.user_id.trim().is_empty()
+        || !valid_email(&profile.email)
+        || access
+            .user_id
+            .as_ref()
+            .is_some_and(|id| id != &profile.user_id)
+    {
+        return Err(VERIFICATION_INVALID);
+    }
+    access.check()?;
+    Ok((profile, access))
+}
+
+fn verified_whoami(use_json: bool) -> ExitCode {
+    match verify_identity() {
+        Ok((profile, access)) => {
+            let status = json!({
+                "authenticated":true, "verified":true,
+                "source":if access.user_id.is_some() { "credentials_file" } else { "environment" },
+                "email":profile.email, "tier":profile.tier, "user_id":profile.user_id,
+            });
+            show(
+                use_json,
+                status.clone(),
+                &format!(
+                    "Verified account: {} ({})",
+                    profile.email,
+                    status["tier"].as_str().unwrap_or_default()
+                ),
+            );
+            ExitCode::SUCCESS
+        }
+        Err(Failure(code, message)) => {
+            // An outage or malformed response cannot establish whether the
+            // account is authenticated. Only definite local/remote rejection can.
+            let authenticated = matches!(
+                code,
+                "not_authenticated" | "session_expired" | "session_rejected"
+            )
+            .then_some(false);
+            if use_json {
+                println!(
+                    "{}",
+                    json!({"error":true, "code":code, "message":message,
+                    "authenticated":authenticated, "verified":false})
+                );
+            } else {
+                eprintln!("{message}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub fn whoami(verify: bool, use_json: bool) -> ExitCode {
+    if verify {
+        return verified_whoami(use_json);
+    }
     if env_token() {
         print_environment(use_json);
         return ExitCode::SUCCESS;
@@ -419,31 +567,124 @@ pub fn whoami(use_json: bool) -> ExitCode {
     }
 }
 
-pub fn logout(use_json: bool) -> ExitCode {
-    finish(
-        (|| {
-            if env_token() {
-                return Err(Failure(
-                    "env_token",
-                    "Unset JFP_TOKEN to sign out of the environment session.",
-                ));
+enum RemovedSession {
+    Absent,
+    Valid(Credentials),
+    Invalid,
+}
+
+fn clear_session() -> Result<RemovedSession> {
+    if env_token() {
+        return Err(Failure(
+            "env_token",
+            "Unset JFP_TOKEN to sign out of the environment session.",
+        ));
+    }
+    let path = credential_path()?;
+    let directory = path.parent().ok_or(STORAGE)?;
+    if !directory.exists() {
+        return Ok(RemovedSession::Absent);
+    }
+    let _lock = lock_session(directory)?;
+    let _write = session_guard(&path, "write", Duration::from_secs(5))?;
+    // Capture exactly the session removed under the shared write lock. Invalid
+    // or unreadable credentials must never make local logout impossible.
+    let previous = read_session(&path);
+    match fs::remove_file(&path) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RemovedSession::Absent),
+        Err(_) => return Err(STORAGE),
+    }
+    if let Ok(Some(bytes)) = previous {
+        if let Ok(creds) = serde_json::from_slice::<Credentials>(&bytes) {
+            if creds.validated_expiry().is_some() {
+                return Ok(RemovedSession::Valid(creds));
             }
-            let path = credential_path()?;
-            let directory = path.parent().ok_or(STORAGE)?;
-            if directory.exists() {
-                let _lock = lock_session(directory)?;
-                let _write = session_guard(&path, "write", Duration::from_secs(5))?;
-                match fs::remove_file(&path) {
-                    Ok(()) => (),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                    Err(_) => return Err(STORAGE),
+        }
+    }
+    Ok(RemovedSession::Invalid)
+}
+
+fn revoke_refresh_token(token: &str) -> std::result::Result<(), String> {
+    let base = super::library::base_url().map_err(|error| error.1.to_owned())?;
+    let client =
+        account_client().map_err(|_| "Could not initialize the revocation client.".to_owned())?;
+    // Revocation accepts the signed-out refresh token directly, including after
+    // access expires. Never refresh or use credentials from a subsequent login.
+    let response = client
+        .post(format!("{base}/cli/token/revoke"))
+        .json(&json!({"token":token, "token_type_hint":"refresh_token"}))
+        .send()
+        .map_err(|_| "Could not reach the revocation service.".to_owned())?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Revocation service returned HTTP {}.",
+            response.status().as_u16()
+        ));
+    }
+    let receipt: Value = read_response(response)
+        .map_err(|_| "The revocation service did not acknowledge the request.".to_owned())?;
+    if receipt.get("success").and_then(Value::as_bool) != Some(true) {
+        return Err("The revocation service did not acknowledge the request.".to_owned());
+    }
+    Ok(())
+}
+
+pub fn logout(revoke: bool, use_json: bool) -> ExitCode {
+    let removed = match clear_session() {
+        Ok(removed) => removed,
+        Err(error) => return finish(Err(error), use_json),
+    };
+    let mut output = json!({"logged_out":true});
+    let mut message = "Signed out locally.".to_owned();
+    if let RemovedSession::Valid(creds) = &removed {
+        output["email"] = json!(creds.email);
+    }
+    let result = if revoke {
+        output["revoked"] = json!(false);
+        match &removed {
+            RemovedSession::Valid(creds) => {
+                if let Some(token) = creds
+                    .refresh_token
+                    .as_deref()
+                    .filter(|token| !token.trim().is_empty())
+                {
+                    // clear_session released both locks before this network
+                    // operation. A new login can finish and will remain intact.
+                    revoke_refresh_token(token).map(|()| {
+                        output["revoked"] = json!(true);
+                        message.push_str(" Refresh-token revocation acknowledged. Existing access tokens expire normally.");
+                    })
+                } else {
+                    Err(format!(
+                        "No refresh token was stored. The access token expires at {}.",
+                        creds.expires_at
+                    ))
                 }
             }
-            show(use_json, json!({"logged_out":true}), "Signed out locally.");
-            Ok(())
-        })(),
-        use_json,
-    )
+            RemovedSession::Invalid => Err(
+                "Stored credentials were invalid; no refresh token could be revoked.".to_owned(),
+            ),
+            RemovedSession::Absent => {
+                message = "Not logged in (nothing to do).".to_owned();
+                Ok(())
+            }
+        }
+    } else {
+        Ok(())
+    };
+    if let Err(error) = &result {
+        output["revoke_error"] = json!(error);
+        if !use_json {
+            eprintln!("Could not revoke the session: {error}");
+        }
+    }
+    show(use_json, output, &message);
+    if result.is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 #[derive(Deserialize)]
