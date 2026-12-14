@@ -1132,6 +1132,19 @@ metadata, and variable defaults. These templates are stored on this device; down
 to back them up or move them to another browser. Saving a personal template does not
 publish it to the catalog.
 
+**Cmd+K** also finds personal templates by their title, body, tags, author, usage notes,
+examples, and input labels. Results are marked **Personal prompt** and open the exact
+saved copy, even when multiple copies share a prompt ID. These links can be bookmarked
+in the same browser; opening one asks before replacing an existing draft. Searches
+selected from personal results stay in local recent searches and are not sent to the
+account history service.
+
+Once the offline reader has been cached, **My prompts** remains available during an
+outage, including through `/contribute`. Search and prepare saved templates, copy the
+result, or download Markdown, SKILL.md, and editable JSON without the public registry.
+Prepared values stay in memory and are discarded if the selected saved copy changes
+or is removed. Editing reusable definitions remains available in the connected editor.
+
 Its preparation preview runs the same local compiler used by exports and can copy or
 download prepared Markdown and SKILL.md. Preview values and context remain separate
 from reusable templates and are never included in saved definitions or submissions.

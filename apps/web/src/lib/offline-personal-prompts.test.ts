@@ -90,7 +90,7 @@ async function openReader(options: {
     input.value = value;
     input.dispatchEvent(new window.Event("input", { bubbles: true }));
   };
-  const change = (key: string | null) => window.dispatchEvent(new window.StorageEvent("storage", { key }));
+  const change = (key: string | null) => window.dispatchEvent(new window.StorageEvent("storage", key === null ? {} : { key }));
   return { window, document, get, button, go, control, edit, change, downloads, writeText, fetch,
     unchangedStorage: () => expect(storedEntries()).toEqual(before) };
 }

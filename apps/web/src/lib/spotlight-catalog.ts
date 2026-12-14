@@ -5,9 +5,11 @@ import { buildScorerIndex, searchScorerIndex, type ScorerIndex } from "@jeffreys
 import { searchPrompts } from "@jeffreysprompts/core/search/engine";
 import { communityPrompts } from "./swap-meet/data";
 import type { SavedWorkflow } from "./workflow-library-record";
+import type { SavedPersonalPrompt } from "./personal-prompt-record";
+import { personalPromptHref } from "./personal-prompt-link";
 
 interface Destination extends Pick<Prompt, "id" | "title" | "description" | "content" | "tags" | "featured"> {
-  kind: "Bundle" | "Workflow" | "Saved workflow" | "Community prompt";
+  kind: "Bundle" | "Workflow" | "Saved workflow" | "Community prompt" | "Personal prompt";
   href: string;
   categories: PromptCategory[];
 }
@@ -40,6 +42,7 @@ const community = indexDestinations(communityPrompts.map((prompt) => ({
 export function buildSpotlightDestinations(
   bundles: Bundle[], workflows: Workflow[], prompts: Map<string, Prompt>,
   savedWorkflows: readonly SavedWorkflow[] = [],
+  personalPrompts: readonly SavedPersonalPrompt[] = [],
 ) {
   function members(ids: string[]) {
     const resolved = ids.flatMap(id => prompts.get(id) ?? []);
@@ -75,6 +78,17 @@ export function buildSpotlightDestinations(
         content: [workflow.id, ...workflow.whenToUse, ...workflow.steps.flatMap(step => [step.promptId, step.note]), ...titles].join("\n"),
       };
     })),
+    indexDestinations(personalPrompts.map(({ id, prompt }) => ({
+      // Saved copies can share a definition ID with each other or the public
+      // catalog. Keep their record identities in a separate, local index.
+      id, title: prompt.title, description: prompt.description,
+      kind: "Personal prompt", href: personalPromptHref(id),
+      categories: [prompt.category], tags: prompt.tags,
+      content: [prompt.id, prompt.author, prompt.content, ...(prompt.whenToUse ?? []), ...(prompt.examples ?? []),
+        ...(prompt.tips ?? []), ...(prompt.variables ?? []).flatMap(variable =>
+          [variable.name, variable.label, variable.description ?? "", ...(variable.options ?? [])]),
+      ].join("\n"),
+    }))),
     community,
   ];
 }

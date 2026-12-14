@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { getCommunityPrompt } from "@/lib/swap-meet/data";
@@ -20,6 +20,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { ContributionPreparationPreview, ContributionVariableEditor } from "@/components/contribution-inputs";
 import { PersonalPromptLibrary, downloadPersonalPromptJson } from "@/components/personal-prompt-library";
 import { parsePersonalPromptDefinition, type SavedPersonalPrompt, type SavedPersonalPromptReference } from "@/lib/personal-prompt-record";
+import { getSavedPersonalPrompt, usePersonalPromptLibrary } from "@/lib/personal-prompt-library";
+import { PERSONAL_PROMPT_LINK_EVENT, readPersonalPromptLink } from "@/lib/personal-prompt-link";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
 import {
   CONTRIBUTION_DRAFT_KEY,
@@ -100,6 +102,9 @@ function ContributionEditor({ source }: { source?: CommunityPrompt }) {
   const { title, id, idTouched, description, category, tagsInput, author, twitter, content, whenToUseInput, tipsInput } = form;
   const [previewGeneration, setPreviewGeneration] = useState(0);
   const editorGeneration = useRef(0);
+  const personalLibrary = usePersonalPromptLibrary();
+  const handledPersonalLink = useRef<string | null>(null);
+  const [personalLinkError, setPersonalLinkError] = useState<string | null>(null);
 
   function updateDraft(changes: Partial<ContributionDraft>) {
     setStoredDraft((current) => ({ ...restoreContributionDraft(current, initialDraft), ...changes }));
@@ -120,7 +125,7 @@ function ContributionEditor({ source }: { source?: CommunityPrompt }) {
     setPreviewGeneration(editorGeneration.current);
   }
 
-  function openPersonalPrompt(prompt: Prompt, reference?: SavedPersonalPromptReference, generation?: number): boolean {
+  const openPersonalPrompt = useCallback((prompt: Prompt, reference?: SavedPersonalPromptReference, generation?: number): boolean => {
     if (source || (generation !== undefined && generation !== editorGeneration.current)) return false;
     let opened = false;
     // The functional setter reads the latest draft, including typing while a
@@ -137,7 +142,42 @@ function ContributionEditor({ source }: { source?: CommunityPrompt }) {
     });
     if (opened) setPreviewGeneration(editorGeneration.current);
     return opened;
-  }
+  }, [source, setStoredDraft, initialDraft]);
+
+  const receivePersonalLink = useCallback((event?: Event) => {
+    if (source) return;
+    const hash = window.location.hash;
+    // Clicking the same result again is an explicit request to reopen the
+    // latest record. Ordinary rerenders must never replace ongoing edits.
+    if (event?.type === PERSONAL_PROMPT_LINK_EVENT) handledPersonalLink.current = null;
+    if (handledPersonalLink.current === hash) return;
+    handledPersonalLink.current = hash;
+    setPersonalLinkError(null);
+    try {
+      const id = readPersonalPromptLink(hash);
+      if (id === null) return;
+      const saved = getSavedPersonalPrompt(id);
+      openPersonalPrompt(saved.prompt, { id: saved.id, revision: saved.revision });
+    } catch (cause) {
+      setPersonalLinkError(cause instanceof Error ? cause.message : "This personal prompt could not be opened.");
+    }
+  }, [source, openPersonalPrompt]);
+
+  useEffect(() => {
+    // Hydrate the device library and existing draft before replacing anything.
+    if (!personalLibrary.ready || source) return;
+    window.addEventListener("hashchange", receivePersonalLink);
+    window.addEventListener("popstate", receivePersonalLink);
+    window.addEventListener(PERSONAL_PROMPT_LINK_EVENT, receivePersonalLink);
+    let active = true;
+    queueMicrotask(() => { if (active) receivePersonalLink(); });
+    return () => {
+      active = false;
+      window.removeEventListener("hashchange", receivePersonalLink);
+      window.removeEventListener("popstate", receivePersonalLink);
+      window.removeEventListener(PERSONAL_PROMPT_LINK_EVENT, receivePersonalLink);
+    };
+  }, [personalLibrary.ready, source, receivePersonalLink]);
 
   function attachSavedPrompt(saved: SavedPersonalPrompt, generation: number) {
     if (generation !== editorGeneration.current) return;
@@ -230,6 +270,16 @@ function ContributionEditor({ source }: { source?: CommunityPrompt }) {
       </div>
 
       <div className="container-wide py-12">
+        {personalLinkError && (
+          <div role="alert" className="mb-6 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
+            <p className="font-medium">The linked personal prompt could not be opened.</p>
+            <p className="mt-1">{personalLinkError}</p>
+            <Button className="mt-3" variant="outline" size="sm" onClick={() => {
+              handledPersonalLink.current = null;
+              receivePersonalLink();
+            }}>Retry</Button>
+          </div>
+        )}
         <div className="grid gap-8 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
           <Card>
             <CardHeader>

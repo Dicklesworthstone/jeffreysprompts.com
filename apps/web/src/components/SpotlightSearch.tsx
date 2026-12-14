@@ -23,6 +23,8 @@ import { copyToClipboard } from "@/lib/clipboard"
 import { getPromptCopyContent } from "@/lib/prompt-copy"
 import { useWorkflowLibrary } from "@/lib/workflow-library"
 import { SAVED_WORKFLOW_LINK_EVENT } from "@/lib/workflow-handoff"
+import { usePersonalPromptLibrary } from "@/lib/personal-prompt-library"
+import { PERSONAL_PROMPT_LINK_EVENT } from "@/lib/personal-prompt-link"
 import { AgenticScan } from "./AgenticScan"
 
 const PromptDetailModal = dynamic(
@@ -165,9 +167,10 @@ export function SpotlightSearch({
 }: SpotlightSearchProps) {
   const { bundles, workflows, featuredPrompts, categories, promptsMap, scorerIndex } = useRegistry()
   const savedWorkflows = useWorkflowLibrary()
+  const personalPrompts = usePersonalPromptLibrary()
   const locale = useLocale()
-  const destinations = React.useMemo(() => onSelect ? [] : buildSpotlightDestinations(bundles, workflows, promptsMap, savedWorkflows.entries),
-    [onSelect, bundles, workflows, promptsMap, savedWorkflows.entries])
+  const destinations = React.useMemo(() => onSelect ? [] : buildSpotlightDestinations(bundles, workflows, promptsMap, savedWorkflows.entries, personalPrompts.entries),
+    [onSelect, bundles, workflows, promptsMap, savedWorkflows.entries, personalPrompts.entries])
   const availableCategories = React.useMemo(() => {
     const all = new Set(categories)
     for (const { documents } of destinations) {
@@ -452,7 +455,8 @@ export function SpotlightSearch({
     async (result: SpotlightResult) => {
       // Save search query to recent searches
       if (query.trim()) {
-        saveRecentSearch(query.trim(), "href" in result.item && result.item.kind === "Saved workflow")
+        saveRecentSearch(query.trim(), "href" in result.item &&
+          (result.item.kind === "Saved workflow" || result.item.kind === "Personal prompt"))
       }
       if ("href" in result.item) {
         if (closeTimerRef.current) clearTimeout(closeTimerRef.current)
@@ -887,7 +891,7 @@ export function SpotlightSearch({
                         y: { duration: 0.2, delay: index * 0.02 },
                       }}
                     >
-                      {"href" in result.item && result.item.kind === "Saved workflow" ? (
+                      {"href" in result.item && (result.item.kind === "Saved workflow" || result.item.kind === "Personal prompt") ? (
                         // Native hash navigation also works in a new tab and
                         // notifies the builder when it is already mounted.
                         <a {...option} href={localizeHref(locale, result.item.href)} onClick={(event) => {
@@ -896,7 +900,8 @@ export function SpotlightSearch({
                           if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey &&
                             link.pathname === window.location.pathname && link.search === window.location.search &&
                             link.hash === window.location.hash) {
-                            window.dispatchEvent(new Event(SAVED_WORKFLOW_LINK_EVENT))
+                            window.dispatchEvent(new Event("href" in result.item && result.item.kind === "Personal prompt"
+                              ? PERSONAL_PROMPT_LINK_EVENT : SAVED_WORKFLOW_LINK_EVENT))
                           }
                         }}>{content}</a>
                       ) : "href" in result.item ? (

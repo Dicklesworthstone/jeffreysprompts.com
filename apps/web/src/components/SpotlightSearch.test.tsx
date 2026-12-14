@@ -18,6 +18,8 @@ import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { saveWorkflow, removeSavedWorkflow, SAVED_WORKFLOW_PREFIX } from "@/lib/workflow-library";
 import { trackHistoryView } from "@/lib/history/client";
 import { SAVED_WORKFLOW_LINK_EVENT } from "@/lib/workflow-handoff";
+import { savePersonalPrompt, removeSavedPersonalPrompt, PERSONAL_PROMPT_PREFIX } from "@/lib/personal-prompt-library";
+import { PERSONAL_PROMPT_LINK_EVENT, personalPromptHref } from "@/lib/personal-prompt-link";
 
 vi.mock("@/lib/history/client", () => ({ trackHistoryView: vi.fn() }));
 
@@ -392,12 +394,80 @@ describe("Spotlight catalog destinations", () => {
 
   it("keeps prompt-only selection callbacks scoped to the current prompt catalog", async () => {
     await saveWorkflow({
-      ...workflows[0], title: "Ultimate Code Review Assistant",
+      ...workflows[0], title: "Qzownedonly review",
       steps: [{ id: "one", promptId: catalogTemplate.id, note: "A personal workflow" }],
     });
+    await savePersonalPrompt({ ...catalogTemplate, title: "Qzownedonly review" });
     await openCatalogSearch(catalogTemplate, { onSelect: vi.fn() });
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "Ultimate Code Review Assistant" } });
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "qzownedonly" } });
     await screen.findByText(/No results for/);
     await waitFor(() => expect(screen.queryByRole("option")).not.toBeInTheDocument());
+  });
+
+  it("opens independent personal copies by keyboard without copying or publishing their search query", async () => {
+    const definition = { ...catalogTemplate, title: "Private review", content: "Inspect the qzvaultneedle records in {{PROJECT}}." };
+    const first = await savePersonalPrompt(definition);
+    const second = await savePersonalPrompt({ ...definition, title: "Second private review" });
+    const { user } = await openCatalogSearch(catalogTemplate);
+    await navigator.clipboard.writeText("Existing clipboard");
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "qzvaultneedle" } });
+    await screen.findByRole("option", { name: /Second private review/ });
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(2);
+    expect(options.map(option => option.getAttribute("href")).sort()).toEqual(
+      [first, second].map(entry => personalPromptHref(entry.id)).sort());
+    expect(new Set(options.map(option => option.id)).size).toBe(2);
+    expect(options.every(option => option.textContent?.includes("Personal prompt"))).toBe(true);
+    const selected = document.getElementById(screen.getByRole("combobox").getAttribute("aria-activedescendant")!)!;
+    const click = vi.fn((event: Event) => event.preventDefault());
+    selected.addEventListener("click", click);
+    vi.mocked(trackHistoryView).mockClear();
+    await user.keyboard("{Enter}");
+    expect(click).toHaveBeenCalledOnce();
+    expect(await navigator.clipboard.readText()).toBe("Existing clipboard");
+    expect(trackHistoryView).not.toHaveBeenCalled();
+    await waitFor(() => expect(JSON.parse(localStorage.getItem("jfp-recent-searches") ?? "[]"))
+      .toContain("qzvaultneedle"));
+  });
+
+  it("updates personal results after another tab edits or removes the selected record", async () => {
+    const entry = await savePersonalPrompt({ ...catalogTemplate, title: "Stellarledger review" });
+    await openCatalogSearch(catalogTemplate);
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "stellarledger" } });
+    await screen.findByRole("option", { name: /Stellarledger review/ });
+    const revised = { ...entry, revision: crypto.randomUUID(), prompt: { ...entry.prompt, title: "Stellarledger launch" } };
+    act(() => {
+      localStorage.setItem(PERSONAL_PROMPT_PREFIX + entry.id, JSON.stringify(revised));
+      window.dispatchEvent(new StorageEvent("storage", { key: PERSONAL_PROMPT_PREFIX + entry.id }));
+    });
+    await screen.findByRole("option", { name: /Stellarledger launch/ });
+    expect(screen.queryByRole("option", { name: /Stellarledger review/ })).not.toBeInTheDocument();
+    await act(() => removeSavedPersonalPrompt({ id: entry.id, revision: revised.revision }));
+    await screen.findByText(/No results for/);
+    expect(screen.queryByRole("option")).not.toBeInTheDocument();
+  });
+
+  it("reopens the same personal URL explicitly and preserves modified-click navigation", async () => {
+    const entry = await savePersonalPrompt({ ...catalogTemplate, title: "Indigovault review" });
+    window.history.replaceState(null, "", personalPromptHref(entry.id));
+    const { user, trigger } = await openCatalogSearch(catalogTemplate);
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "indigovault" } });
+    const reopen = vi.fn();
+    window.addEventListener(PERSONAL_PROMPT_LINK_EVENT, reopen);
+    try {
+      const modified = await screen.findByRole("option", { name: /Indigovault review/ });
+      modified.addEventListener("click", event => event.preventDefault());
+      fireEvent.click(modified, { button: 0, ctrlKey: true });
+      expect(reopen).not.toHaveBeenCalled();
+      await user.click(trigger);
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "indigovault" } });
+      const option = await screen.findByRole("option", { name: /Indigovault review/ });
+      option.addEventListener("click", event => event.preventDefault());
+      fireEvent.click(option, { button: 0 });
+      expect(reopen).toHaveBeenCalledOnce();
+      expect(option).toHaveAttribute("href", personalPromptHref(entry.id));
+    } finally {
+      window.removeEventListener(PERSONAL_PROMPT_LINK_EVENT, reopen);
+    }
   });
 });
