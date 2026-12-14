@@ -340,6 +340,30 @@ enum Commands {
     /// Show registry cache status
     Status,
 
+    /// Save a published or account prompt, or update its personal bookmark
+    Save {
+        /// Public prompt ID or account prompt UUID
+        id: String,
+
+        /// Replace personal bookmark labels with a comma-separated list
+        #[arg(long)]
+        labels: Option<String>,
+
+        /// Clear all personal bookmark labels
+        #[arg(long)]
+        clear_labels: bool,
+
+        /// Personal rating from 0 to 5 in half-star steps, or none to clear
+        #[arg(long)]
+        rating: Option<String>,
+    },
+
+    /// Remove an account bookmark without deleting an owned or pack prompt
+    Unsave {
+        /// Public prompt ID or account prompt UUID
+        id: String,
+    },
+
     /// Download a complete account library for offline discovery and use
     Sync {
         /// Show local account sync status without network access
@@ -574,6 +598,9 @@ fn main() -> ExitCode {
         Commands::Status => {
             commands::status::run(use_json)
         }
+        Commands::Save { id, labels, clear_labels, rating } => commands::bookmarks::save(
+            &id, commands::bookmarks::Options { labels, clear_labels, rating }, use_json),
+        Commands::Unsave { id } => commands::bookmarks::unsave(&id, use_json),
         Commands::Sync { status, force } => commands::sync::run(status, force, use_json),
         Commands::Login { timeout, .. } => commands::auth::login(timeout, use_json),
         Commands::Whoami => commands::auth::whoami(use_json),

@@ -438,6 +438,28 @@ Server-authored file defaults are discarded: provide a file path explicitly
 when preparing a file input, so downloading a template cannot choose a file on
 your machine.
 
+### Native bookmarks
+
+The Rust CLI can save and remove public or account prompts, with personal labels
+and a rating. Labels belong to the bookmark; the prompt's authored tags stay
+separate. Ratings accept half-point increments from 0 to 5, or `none` to clear.
+
+```bash
+jfp save idea-wizard --labels planning,reuse --rating 4.5
+jfp save "$PROMPT_ID" --clear-labels --rating none
+jfp unsave "$PROMPT_ID"
+jfp list --saved --offline --json
+```
+
+A confirmed save updates an existing complete native snapshot, including the
+full template and bookmark metadata. Removing a bookmark retains any owned or
+pack membership for the same prompt. These changes serialize with sync and
+preserve the timestamp of the last complete download. If the remote mutation
+succeeds but the local snapshot cannot be updated, the command reports success
+with a cache warning; run `jfp sync` to reconcile offline use. Saving one prompt
+does not create a complete account snapshot. Public IDs select the installed
+catalog even when a scratchpad prompt shadows that ID.
+
 ### Local Markdown prompts
 
 With the Bun CLI, save a Markdown file in `~/.config/jfp/local/` to use it with

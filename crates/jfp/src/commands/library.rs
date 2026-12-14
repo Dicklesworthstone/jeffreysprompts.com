@@ -6,7 +6,7 @@ use std::io::Read;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDate};
-use reqwest::{blocking::Client, redirect::Policy};
+use reqwest::{Method, blocking::{Client, Response}, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -22,7 +22,7 @@ const INVALID: Failure = Failure(
 );
 const NETWORK: Failure = Failure(
     "api_error",
-    "Could not read the account library. Check your connection and retry.",
+    "Could not complete the account request. Check your connection and retry.",
 );
 const MAX_PAGES: usize = 1000;
 const PAGE_SIZE: usize = 100;
@@ -69,6 +69,28 @@ pub(super) struct Reader {
     deadline: Instant,
     bytes: u64,
     retried: bool,
+}
+
+/// Keep status and the full response together so a mutation can validate its
+/// exact receipt, including the few documented idempotent error responses.
+pub(super) struct Reply {
+    pub status: u16,
+    pub body: Value,
+}
+
+impl Reply {
+    pub(super) fn data(mut self) -> Result<Value> {
+        if !(200..300).contains(&self.status) {
+            return Err(NETWORK);
+        }
+        if let Some(ok) = self.body.get("ok") {
+            if ok.as_bool() != Some(true) {
+                return Err(INVALID);
+            }
+            return self.body.get_mut("data").map(Value::take).ok_or(INVALID);
+        }
+        Ok(self.body)
+    }
 }
 
 /// Resolve the account endpoint without constructing a client or refreshing a session.
@@ -125,6 +147,17 @@ impl Reader {
         self.access.check()
     }
 
+    /// Account operations share this reader's identity, deadline, response
+    /// budget, and single guarded refresh. Failed mutations are never retried
+    /// for transport errors or ambiguous server responses.
+    pub(super) fn request(&mut self, method: Method, route: &str, body: Option<&Value>) -> Result<Reply> {
+        let response = self.send(method, route, &[], body)?;
+        let status = response.status().as_u16();
+        let body = self.read_json(response)?;
+        self.check()?;
+        Ok(Reply { status, body })
+    }
+
     pub(super) fn detail(&mut self, id: &str, source: &str) -> Result<Option<Value>> {
         if !safe_id(id) || !matches!(source, "user" | "premium") {
             return Err(INVALID);
@@ -150,20 +183,40 @@ impl Reader {
         query: &[(&str, &str)],
         allow_missing: bool,
     ) -> Result<Option<Value>> {
+        let response = self.send(Method::GET, route, query, None)?;
+        let status = response.status().as_u16();
+        if status == 404 && allow_missing {
+            self.check()?;
+            return Ok(None);
+        }
+        if status != 200 {
+            return Err(NETWORK);
+        }
+        let body = self.read_json(response)?;
+        self.check()?;
+        Reply { status, body }.data().map(Some)
+    }
+
+    fn send(&mut self, method: Method, route: &str, query: &[(&str, &str)], body: Option<&Value>) -> Result<Response> {
         let response = loop {
             self.access.check()?;
             let remaining = self.deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(NETWORK);
             }
-            let response = self
+            let mut request = self
                 .client
-                .get(format!("{}/cli/{route}", self.base))
+                .request(method.clone(), format!("{}/cli/{route}", self.base))
                 .query(query)
                 .bearer_auth(&self.access.token)
-                .timeout(remaining.min(Duration::from_secs(30)))
-                .send()
-                .map_err(|_| NETWORK)?;
+                .timeout(remaining.min(Duration::from_secs(30)));
+            if let Some(body) = body {
+                request = request.json(body);
+            }
+            let response = request.send().map_err(|_| NETWORK)?;
+            // A rejected request must not adopt a separate login that completed
+            // while its response headers were in flight.
+            self.access.check()?;
             if response.status().as_u16() != 401 || self.retried {
                 break response;
             }
@@ -172,12 +225,8 @@ impl Reader {
                 .access
                 .refresh(&self.client, &self.base, self.deadline, true)?;
         };
+        self.check()?;
         match response.status().as_u16() {
-            200 => (),
-            404 if allow_missing => {
-                self.check()?;
-                return Ok(None);
-            }
             401 => {
                 return Err(Failure(
                     "not_authenticated",
@@ -190,8 +239,11 @@ impl Reader {
                     "Your account does not have access to this library.",
                 ));
             }
-            _ => return Err(NETWORK),
+            _ => Ok(response),
         }
+    }
+
+    fn read_json(&mut self, response: Response) -> Result<Value> {
         let cap = MAX_PAGE_BYTES.min(MAX_TOTAL_BYTES - self.bytes);
         let mut bytes = Vec::new();
         response
@@ -205,14 +257,7 @@ impl Reader {
             ));
         }
         self.bytes += bytes.len() as u64;
-        let mut data: Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
-        if let Some(ok) = data.get("ok") {
-            if ok.as_bool() != Some(true) {
-                return Err(INVALID);
-            }
-            data = data.get_mut("data").ok_or(INVALID)?.take();
-        }
-        Ok(Some(data))
+        serde_json::from_slice(&bytes).map_err(|_| INVALID)
     }
 
     fn read(&mut self, kind: &str, mut accept: impl FnMut(Value) -> Result<()>) -> Result<()> {
@@ -277,7 +322,7 @@ struct Membership {
     source: Option<Source>,
 }
 
-fn safe_id(id: &str) -> bool {
+pub(super) fn safe_id(id: &str) -> bool {
     id.len() <= 200
         && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && id
@@ -396,7 +441,7 @@ pub(super) fn normalize_prompt(data: Value) -> Result<Prompt> {
     Ok(prompt)
 }
 
-fn bookmark_metadata(row: &Value) -> Result<Value> {
+pub(super) fn bookmark_metadata(row: &Value) -> Result<Value> {
     let mut bookmark = Map::new();
     if let Some(tags) = row.get("tags") {
         if !tags.as_array().is_some_and(|tags| tags.len() <= 10 && tags.iter().all(Value::is_string)) {
@@ -537,5 +582,6 @@ pub(super) fn entries(mine: bool, saved: bool) -> Result<Vec<Entry>> {
     Ok(load_records(Reader::new()?, mine, saved, false, false)?.records.into_iter().map(|record| Entry {
         summary: PromptSummary::from(&record.prompt),
         sources: record.sources,
+        bookmark: record.bookmark,
     }).collect())
 }

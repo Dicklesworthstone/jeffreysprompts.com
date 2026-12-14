@@ -199,7 +199,9 @@ impl Access {
         }
         let expiry = current.validated_expiry().ok_or(INVALID_FILE)?;
         if current.access_token != self.token {
-            return if expiry > Utc::now() {
+            // Proactive refresh may adopt a fresh session before an operation
+            // starts. A rejected in-flight request must retain its pinned one.
+            return if !rejected && expiry > Utc::now() {
                 Ok(Self::from_creds(&current))
             } else {
                 Err(CHANGED)

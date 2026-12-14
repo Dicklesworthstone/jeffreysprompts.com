@@ -41,6 +41,15 @@ struct Snapshot {
     synced_at: String,
 }
 
+/// A confirmed server mutation and the complete document needed to keep an
+/// existing offline snapshot consistent with the account's saved library.
+pub(super) enum BookmarkChange {
+    Save(Record),
+    Remove(String),
+}
+
+const BOOKMARK_CACHE_WARNING: &str = "The bookmark change succeeded on the server, but the native offline cache was not updated. Run jfp sync --force to refresh it.";
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Summary {
@@ -490,6 +499,124 @@ fn publish(db: &Connection, key: &str, records: &[Record], synced_at: &str) -> R
     Ok(())
 }
 
+fn reconcile_bookmark(records: &mut Vec<Record>, change: BookmarkChange) -> Result<()> {
+    match change {
+        BookmarkChange::Save(mut incoming) => {
+            incoming.prompt.id = library::canonical_id(&incoming.prompt.id);
+            if let Some(previous) = records
+                .iter_mut()
+                .find(|record| record.prompt.id == incoming.prompt.id)
+            {
+                // Detail responses supply the current document, but they do
+                // not enumerate its other account memberships or unchanged
+                // personal bookmark fields.
+                incoming.sources = previous.sources.clone();
+                if !incoming.sources.contains(&Source::Saved) {
+                    incoming.sources.push(Source::Saved);
+                }
+                if incoming.prompt.saved_at.is_none() {
+                    incoming.prompt.saved_at = previous.prompt.saved_at.clone();
+                }
+                incoming.bookmark = match (&previous.bookmark, incoming.bookmark) {
+                    (Some(old), Some(new)) => {
+                        let mut merged = old.as_object().ok_or(UNAVAILABLE)?.clone();
+                        merged.extend(new.as_object().ok_or(UNAVAILABLE)?.clone());
+                        Some(serde_json::Value::Object(merged))
+                    }
+                    (Some(old), None) => Some(old.clone()),
+                    (None, new) => new,
+                };
+                *previous = incoming;
+            } else {
+                // One successful save cannot prove Mine or Pack membership.
+                incoming.sources = vec![Source::Saved];
+                records.push(incoming);
+            }
+        }
+        BookmarkChange::Remove(id) => {
+            let id = library::canonical_id(&id);
+            if let Some(index) = records.iter().position(|record| record.prompt.id == id) {
+                let record = &mut records[index];
+                record.sources.retain(|source| *source != Source::Saved);
+                record.prompt.saved_at = None;
+                record.bookmark = None;
+                if record.sources.is_empty() {
+                    records.remove(index);
+                }
+            }
+        }
+    }
+    validate_records(records)
+}
+
+fn check_bookmark_session(reader: &library::Reader, key: &str) -> Result<()> {
+    reader.check()?;
+    if reader.access().cache_key(reader.base()) != key {
+        return Err(Failure(
+            "session_changed",
+            "The account session changed during the bookmark operation. Retry with the current account.",
+        ));
+    }
+    Ok(())
+}
+
+/// Serialize bookmark changes with full syncs before issuing any account
+/// requests. A server success remains a success if local cache publication
+/// fails, while a changed session always suppresses the private result.
+pub(super) fn mutate_bookmark<T>(
+    reader: &mut library::Reader,
+    perform: impl FnOnce(&mut library::Reader) -> Result<(T, BookmarkChange)>,
+) -> Result<(T, Option<String>)> {
+    reader.check()?;
+    let key = reader.access().cache_key(reader.base());
+    let mut db = open_writer(&cache_path(&key)?)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database_error)?;
+    check_bookmark_session(reader, &key)?;
+    let previous = read_snapshot(&tx, &key);
+    // Certain SQLite read failures roll back a transaction automatically. Do
+    // not perform a server mutation if that has released the account lock.
+    if tx.is_autocommit() {
+        return Err(STORAGE);
+    }
+    let (result, change) = perform(reader)?;
+    check_bookmark_session(reader, &key)?;
+    let updated = match previous {
+        Ok(Some(mut snapshot)) => {
+            let publication = reconcile_bookmark(&mut snapshot.records, change)
+                .and_then(|()| publish(&tx, &key, &snapshot.records, &snapshot.synced_at));
+            match publication {
+                Ok(()) => {
+                    check_bookmark_session(reader, &key)?;
+                    tx.commit().map_err(database_error)
+                }
+                Err(error) => {
+                    drop(tx);
+                    Err(error)
+                }
+            }
+        }
+        Ok(None) if matches!(change, BookmarkChange::Remove(_)) => {
+            // There is no cached saved item to invalidate, and an unsave
+            // must not invent a complete snapshot for an uncached account.
+            drop(tx);
+            Ok(())
+        }
+        Ok(None) | Err(_) => {
+            // Never certify all three scopes from a single bookmark. An
+            // invalid old row also remains untouched for an explicit sync.
+            drop(tx);
+            Err(UNAVAILABLE)
+        }
+    };
+    check_bookmark_session(reader, &key)?;
+    Ok((
+        result,
+        updated.err().map(|_| BOOKMARK_CACHE_WARNING.to_owned()),
+    ))
+}
+
 fn synchronize(force: bool) -> Result<Summary> {
     let reader = library::Reader::new()?;
     let key = reader.access().cache_key(reader.base());
@@ -593,6 +720,112 @@ mod tests {
             Ok(value) => value,
             Err(Failure(code, message)) => panic!("{code}: {message}"),
         }
+    }
+
+    #[test]
+    fn saving_updates_document_and_partial_metadata_without_advancing_full_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native/account.sqlite3");
+        let mut db = assert_ok(open_writer(&path));
+        let mut original = record("owned", "Original body");
+        original.sources = vec![Source::Mine, Source::Pack, Source::Saved];
+        original.prompt.saved_at = Some("2026-12-01T01:00:00Z".into());
+        original.bookmark = Some(serde_json::json!({
+            "tags": ["favorite"], "personalRating": 4.5
+        }));
+        assert_ok(create_schema(&db));
+        assert_ok(publish(&db, "account", &[original], "2026-12-01T00:00:00Z"));
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let mut snapshot = assert_ok(read_snapshot(&tx, "account")).unwrap();
+        let mut incoming = record("owned", "Updated body");
+        incoming.bookmark = Some(serde_json::json!({"tags": []}));
+        assert_ok(reconcile_bookmark(
+            &mut snapshot.records,
+            BookmarkChange::Save(incoming),
+        ));
+        assert_eq!(snapshot.records[0].prompt.content, "Updated body");
+        assert_eq!(
+            snapshot.records[0].sources,
+            [Source::Mine, Source::Pack, Source::Saved]
+        );
+        assert_eq!(
+            snapshot.records[0].prompt.saved_at.as_deref(),
+            Some("2026-12-01T01:00:00Z")
+        );
+        assert_eq!(
+            snapshot.records[0].bookmark,
+            Some(serde_json::json!({"tags": [], "personalRating": 4.5}))
+        );
+        // An omitted field is preserved; an explicit null clears the rating.
+        let mut next = record("owned", "Updated body");
+        next.bookmark = Some(serde_json::json!({"personalRating": null}));
+        assert_ok(reconcile_bookmark(
+            &mut snapshot.records,
+            BookmarkChange::Save(next),
+        ));
+        assert_ok(publish(
+            &tx,
+            "account",
+            &snapshot.records,
+            &snapshot.synced_at,
+        ));
+        tx.commit().unwrap();
+        let visible = assert_ok(read_path(&path, "account")).unwrap();
+        assert_eq!(visible.synced_at, "2026-12-01T00:00:00Z");
+        assert_eq!(
+            visible.records[0].bookmark,
+            Some(serde_json::json!({"tags": [], "personalRating": null}))
+        );
+    }
+
+    #[test]
+    fn unsaving_retains_other_scopes_and_removes_saved_only_documents() {
+        let mut owned = record("owned", "Keep this document");
+        owned.sources = vec![Source::Mine, Source::Saved, Source::Pack];
+        owned.prompt.saved_at = Some("2026-12-01T00:00:00Z".into());
+        owned.bookmark = Some(serde_json::json!({"tags": ["favorite"]}));
+        let mut public = record("idea-wizard", "Public bookmarked document");
+        public.public = true;
+        public.sources = vec![Source::Saved];
+        let mut private = record(
+            "aaaaaaaa-1111-4111-8111-111111111111",
+            "Private bookmarked document",
+        );
+        private.sources = vec![Source::Saved];
+        let mut records = vec![owned, public, private];
+        for id in [
+            "owned",
+            "idea-wizard",
+            "AAAAAAAA-1111-4111-8111-111111111111",
+            "already-absent",
+        ] {
+            assert_ok(reconcile_bookmark(
+                &mut records,
+                BookmarkChange::Remove(id.into()),
+            ));
+        }
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].prompt.content, "Keep this document");
+        assert_eq!(records[0].sources, [Source::Mine, Source::Pack]);
+        assert!(records[0].prompt.saved_at.is_none());
+        assert!(records[0].bookmark.is_none());
+    }
+
+    #[test]
+    fn a_new_bookmark_only_adds_confirmed_saved_membership() {
+        let mut incoming = record("AAAAAAAA-1111-4111-8111-111111111111", "Saved body");
+        incoming.sources = vec![Source::Mine, Source::Pack];
+        incoming.bookmark = Some(serde_json::json!({"personalRating": 5}));
+        let mut records = vec![];
+        assert_ok(reconcile_bookmark(
+            &mut records,
+            BookmarkChange::Save(incoming),
+        ));
+        assert_eq!(records[0].sources, [Source::Saved]);
+        assert_eq!(records[0].prompt.id, "aaaaaaaa-1111-4111-8111-111111111111");
+        assert_eq!(records[0].prompt.content, "Saved body");
     }
 
     #[test]

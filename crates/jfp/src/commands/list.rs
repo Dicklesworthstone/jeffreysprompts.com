@@ -14,6 +14,8 @@ pub(super) struct Entry {
     pub summary: PromptSummary,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<super::library::Source>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bookmark: Option<serde_json::Value>,
 }
 
 fn public_entries(
@@ -28,6 +30,7 @@ fn public_entries(
         .map(|p| Entry {
             summary: p.into(),
             sources: vec![],
+            bookmark: None,
         })
         .collect())
 }
@@ -63,6 +66,7 @@ pub fn run(
                 || (saved && record.sources.contains(&super::library::Source::Saved)))
             .map(|record| Entry {
                 summary: PromptSummary::from(&record.prompt), sources: record.sources.clone(),
+                bookmark: record.bookmark.clone(),
             }).collect()
     } else if mine || saved {
         match super::library::entries(mine, saved) {
@@ -143,6 +147,15 @@ pub fn run(
             }
             if !p.tags.is_empty() {
                 print!("  Tags: {}", p.tags.join(", "));
+            }
+            if let Some(bookmark) = entry.bookmark {
+                if let Some(labels) = bookmark["tags"].as_array().filter(|labels| !labels.is_empty()) {
+                    let labels: Vec<_> = labels.iter().filter_map(serde_json::Value::as_str).collect();
+                    print!("  Bookmark labels: {}", labels.join(", "));
+                }
+                if let Some(rating) = bookmark["personalRating"].as_f64() {
+                    print!("  Personal rating: {rating}/5");
+                }
             }
             println!("\n");
         }
