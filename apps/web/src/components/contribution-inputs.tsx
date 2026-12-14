@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Prompt } from "@jeffreysprompts/core/prompts";
 import { getVariablePlaceholder, validatePromptVariables } from "@jeffreysprompts/core/template";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -91,15 +92,16 @@ export function ContributionVariableEditor({ variables, issues, onChange }: {
 export function ContributionPreparationPreview({ prompt }: { prompt: Prompt | null }) {
   const [values, setValues] = useState<Record<string, string>>({});
   const [context, setContext] = useState("");
+  const [format, setFormat] = useState<"md" | "skill">("md");
   const [readingFields, setReadingFields] = useState<ReadonlySet<string>>(() => new Set());
   const request = useMemo(() => prompt ? {
     promptId: prompt.id,
-    format: "md" as const,
+    format,
     variables: Object.fromEntries((prompt.variables ?? []).flatMap((variable) =>
       Object.hasOwn(values, variable.name) ? [[variable.name, values[variable.name]]] : []
     )),
     context,
-  } : null, [prompt, values, context]);
+  } : null, [prompt, values, context, format]);
   const [compiled, setCompiled] = useState<{
     request: NonNullable<typeof request>;
     document?: ExportDocument;
@@ -109,7 +111,7 @@ export function ContributionPreparationPreview({ prompt }: { prompt: Prompt | nu
   useEffect(() => {
     if (!prompt || !request) return;
     let active = true;
-    void compileExport(request, new Map([[prompt.id, prompt]])).then((document) => {
+    void compileExport(request, new Map([[prompt.id, prompt]]), { sourceUrl: "https://jeffreysprompts.com/contribute" }).then((document) => {
       if (active) setCompiled({ request, document });
     }).catch((cause: unknown) => {
       let message = cause instanceof Error ? cause.message : "Unable to prepare this prompt.";
@@ -136,6 +138,22 @@ export function ContributionPreparationPreview({ prompt }: { prompt: Prompt | nu
   // Do not expose an earlier successful export while new inputs are compiling.
   const result = compiled?.request === request ? compiled : null;
   const reading = readingFields.size > 0;
+  const formatLabel = format === "skill" ? "SKILL.md" : "Markdown";
+
+  function downloadPrepared() {
+    if (!result?.document || reading) return;
+    const document = result.document;
+    const url = URL.createObjectURL(new Blob([document.content], { type: document.contentType }));
+    const link = window.document.createElement("a");
+    link.href = url;
+    link.download = document.filename;
+    window.document.body.appendChild(link);
+    try { link.click(); }
+    finally {
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
 
   return (
     <Card>
@@ -143,7 +161,10 @@ export function ContributionPreparationPreview({ prompt }: { prompt: Prompt | nu
         <div className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>Try your prompt</CardTitle>
           {result?.document && !reading && (
-            <CopyButton text={result.document.content} variant="inline" label="Copy prepared Markdown" showPreview={false} />
+            <div className="flex flex-wrap items-center gap-2">
+              <CopyButton text={result.document.content} variant="inline" label={"Copy prepared " + formatLabel} showPreview={false} />
+              <Button variant="outline" size="sm" onClick={downloadPrepared}>Download prepared {formatLabel}</Button>
+            </div>
           )}
         </div>
       </CardHeader>
@@ -154,6 +175,14 @@ export function ContributionPreparationPreview({ prompt }: { prompt: Prompt | nu
         </p>
         {!prompt ? <p className="text-sm">Complete the prompt details and variable definitions to try it here.</p> : (
           <>
+            <div className="space-y-2">
+              <Label htmlFor="preview-format">Prepared format</Label>
+              <select id="preview-format" className={selectClassName} value={format}
+                onChange={(event) => setFormat(event.target.value as "md" | "skill")}>
+                <option value="md">Markdown</option>
+                <option value="skill">SKILL.md</option>
+              </select>
+            </div>
             {(prompt.variables ?? []).map((variable) => {
               const id = "preview-" + variable.name;
               const value = Object.hasOwn(values, variable.name) ? values[variable.name] : variable.default ?? "";
@@ -189,7 +218,7 @@ export function ContributionPreparationPreview({ prompt }: { prompt: Prompt | nu
             {!result && <p role="status" className="text-sm">Preparing preview…</p>}
             {result?.error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{result.error}</p>}
             {result?.document && (
-              <pre aria-label="Prepared Markdown preview" className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted/60 p-4 text-xs font-mono">
+              <pre aria-label={"Prepared " + formatLabel + " preview"} className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted/60 p-4 text-xs font-mono">
                 {result.document.content}
               </pre>
             )}

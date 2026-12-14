@@ -45,6 +45,25 @@ afterEach(() => {
 });
 
 describe("offline prompt exports", () => {
+  it.each(["md", "skill"] as const)("attributes a personal %s export to the authoring page without a fictitious catalog URL", async (format) => {
+    const prompt = { ...template, id: "personal-draft", version: "2.4.1" };
+    const exported = await compileExport({ promptId: prompt.id, format, variables: { APP: "Private project" } },
+      new Map([[prompt.id, prompt]]), { sourceUrl: "https://jeffreysprompts.com/contribute" });
+    expect(exported.content).toContain("https://jeffreysprompts.com/contribute");
+    expect(exported.content).not.toContain("/prompts/personal-draft");
+    expect(exported.content).toContain("Review Private project for staging.");
+    expect(exported.filename).toBe(format === "md" ? "personal-draft.md" : "personal-draft.SKILL.md");
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps caller attribution out of the public request and disallows unsupported personal install scripts", async () => {
+    await expect(compileExport({ promptId: template.id, format: "md", variables: { APP: "Demo" }, sourceUrl: "https://example.com" }))
+      .rejects.toMatchObject({ code: "bad_request" });
+    await expect(compileExport({ promptId: template.id, format: "install", variables: { APP: "Demo" } },
+      new Map([[template.id, template]]), { sourceUrl: "https://jeffreysprompts.com/contribute" }))
+      .rejects.toMatchObject({ code: "bad_request" });
+  });
+
   it.each(["md", "skill", "install"] as const)("exports full registry content as %s with no network", async (format) => {
     const context = "Private project context: café 🚀";
     const output = await exportPrompt(getPrompt("idea-wizard")!, format, {}, context);

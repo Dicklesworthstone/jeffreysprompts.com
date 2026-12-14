@@ -83,7 +83,8 @@ export async function safeExportId(id: string): Promise<string> {
  */
 export async function compileExport(
   input: unknown,
-  promptsMap?: ReadonlyMap<string, Prompt>
+  promptsMap?: ReadonlyMap<string, Prompt>,
+  options: { sourceUrl?: string } = {},
 ): Promise<ExportDocument> {
   let serialized: string | undefined;
   try {
@@ -124,8 +125,14 @@ export async function compileExport(
     let rendered = renderPrompt(prompt, variables);
     if (context.trim()) rendered += `\n\n---\n\n**Context:**\n${context}`;
     const compiled = { ...prompt, content: rendered };
+    // The authoring editor supplies its own attribution: a personal definition
+    // does not have a published /prompts/:id page. This option is trusted caller
+    // metadata, never part of the public export request or a template definition.
+    if (format === "install" && options.sourceUrl !== undefined) {
+      throw new ExportError("bad_request", "Download this personal prompt as Markdown or SKILL.md.", 400);
+    }
     const content = format === "install" ? generateInstallOneLiner(compiled)
-      : format === "skill" ? generateSkillMd(compiled) : generatePromptMarkdown(compiled);
+      : format === "skill" ? generateSkillMd(compiled, options) : generatePromptMarkdown(compiled, options);
     const safeId = await safeExportId(prompt.id);
     return {
       content,
