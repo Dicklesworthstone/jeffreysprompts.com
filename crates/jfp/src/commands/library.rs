@@ -347,6 +347,31 @@ fn valid_date(value: &str) -> bool {
         || DateTime::parse_from_rfc3339(value).is_ok()
 }
 
+const PROMPT_FIELDS: &[(&str, &[&str])] = &[
+    ("id", &["id"]), ("title", &["title"]), ("content", &["content"]),
+    ("description", &["description"]), ("category", &["category"]), ("tags", &["tags"]),
+    ("variables", &["variables"]), ("featured", &["featured"]),
+    ("version", &["version"]), ("author", &["author"]), ("twitter", &["twitter"]),
+    ("difficulty", &["difficulty"]), ("estimatedTokens", &["estimatedTokens", "estimated_tokens"]),
+    ("created", &["created", "created_at", "createdAt"]), ("updatedAt", &["updatedAt", "updated_at"]),
+    ("whenToUse", &["whenToUse", "when_to_use"]), ("tips", &["tips"]),
+    ("examples", &["examples"]), ("changelog", &["changelog"]), ("saved_at", &["saved_at", "savedAt"]),
+];
+
+/// Remember which fields a pack actually supplied before normalization adds
+/// defaults. Sparse previews may omit guidance, but declared constraints must
+/// survive the authoritative account download unchanged.
+pub(super) fn declared_prompt_fields(data: &Value) -> Vec<&'static str> {
+    PROMPT_FIELDS.iter().filter_map(|(name, aliases)| {
+        if *name == "saved_at" { return None; }
+        let supplied = aliases.iter().any(|alias| data.get(*alias).is_some_and(|value| !value.is_null()))
+            || (!matches!(*name, "id" | "title" | "content")
+                && aliases.iter().any(|alias| data.get("metadata").and_then(|metadata| metadata.get(*alias))
+                    .is_some_and(|value| !value.is_null())));
+        supplied.then_some(*name)
+    }).collect()
+}
+
 /// Library and detail endpoints publish the same authored fields, either
 /// top-level or inside metadata. Validate before defaults or inference can
 /// turn an invalid constrained template into an unconstrained prompt.
@@ -358,17 +383,7 @@ pub(super) fn normalize_prompt(data: Value) -> Result<Prompt> {
         _ => return Err(INVALID),
     };
     let mut normalized = Map::new();
-    let aliases: &[(&str, &[&str])] = &[
-        ("id", &["id"]), ("title", &["title"]), ("content", &["content"]),
-        ("description", &["description"]), ("category", &["category"]), ("tags", &["tags"]),
-        ("variables", &["variables"]), ("featured", &["featured"]),
-        ("version", &["version"]), ("author", &["author"]), ("twitter", &["twitter"]),
-        ("difficulty", &["difficulty"]), ("estimatedTokens", &["estimatedTokens", "estimated_tokens"]),
-        ("created", &["created", "created_at", "createdAt"]), ("updatedAt", &["updatedAt", "updated_at"]),
-        ("whenToUse", &["whenToUse", "when_to_use"]), ("tips", &["tips"]),
-        ("examples", &["examples"]), ("changelog", &["changelog"]), ("saved_at", &["saved_at", "savedAt"]),
-    ];
-    for (name, aliases) in aliases {
+    for (name, aliases) in PROMPT_FIELDS {
         let value = aliases.iter().find_map(|key| fields.get(*key).filter(|v| !v.is_null()))
             .or_else(|| {
                 if matches!(*name, "id" | "title" | "content") { None }
@@ -483,6 +498,16 @@ pub(super) fn records_with_reader(reader: Reader, mine: bool, saved: bool, pack:
 }
 
 fn load_records(mut reader: Reader, mine: bool, saved: bool, pack: bool, include_body: bool) -> Result<Records> {
+    let records = read_records(&mut reader, mine, saved, pack, include_body)?;
+    Ok(Records { records, access: reader.access, base: reader.base, last_sync: None })
+}
+
+/// Download all scopes while retaining the same session and request budget.
+pub(super) fn complete_records(reader: &mut Reader) -> Result<Vec<Record>> {
+    read_records(reader, true, true, true, true)
+}
+
+fn read_records(reader: &mut Reader, mine: bool, saved: bool, pack: bool, include_body: bool) -> Result<Vec<Record>> {
     let mut entries: Vec<Record> = Vec::new();
     let mut index = HashMap::new();
     if mine || pack {
@@ -575,7 +600,7 @@ fn load_records(mut reader: Reader, mine: bool, saved: bool, pack: bool, include
         (mine && e.sources.contains(&Source::Mine)) || (saved && e.sources.contains(&Source::Saved))
             || (pack && e.sources.contains(&Source::Pack))
     });
-    Ok(Records { records: entries, access: reader.access, base: reader.base, last_sync: None })
+    Ok(entries)
 }
 
 pub(super) fn entries(mine: bool, saved: bool) -> Result<Vec<Entry>> {

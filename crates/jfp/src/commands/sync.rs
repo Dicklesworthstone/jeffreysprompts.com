@@ -13,11 +13,12 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::auth::{self, Access, Failure, Result};
 use super::library::{self, Record, Records, Source};
-use crate::types::VariableType;
+use crate::types::{Prompt, VariableType};
 
 const SCHEMA_VERSION: i64 = 1;
 const MAX_SNAPSHOT_BYTES: usize = 128 * 1024 * 1024;
@@ -40,6 +41,50 @@ struct Snapshot {
     records: Vec<Record>,
     synced_at: String,
 }
+
+pub(super) struct PackPrompt {
+    pub prompt: Prompt,
+    pub declared_fields: Vec<&'static str>,
+}
+
+pub(super) enum PackChange {
+    Cache {
+        version: Option<String>,
+        prompts: Vec<PackPrompt>,
+    },
+    Remove,
+}
+
+pub(super) struct PackCacheInfo {
+    pub version: Option<String>,
+    pub cached_at: String,
+    pub healthy: bool,
+}
+
+pub(super) struct PackCacheOutcome {
+    pub version: Option<String>,
+    pub previous_version: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PackMember {
+    id: String,
+    hash: String,
+}
+
+struct CachedPack {
+    version: Option<String>,
+    cached_at: String,
+    members: Vec<PackMember>,
+}
+
+const MAX_PACK_MEMBERS_BYTES: usize = 8 * 1024 * 1024;
+const PACK_MISMATCH: Failure = Failure(
+    "incomplete_pack",
+    "The complete account download did not contain the current pack contents. Retry jfp packs update while online.",
+);
 
 /// A confirmed server mutation and the complete document needed to keep an
 /// existing offline snapshot consistent with the account's saved library.
@@ -369,7 +414,7 @@ impl<'de> serde::de::Visitor<'de> for RecordArray {
     }
 }
 
-fn read_path(path: &Path, key: &str) -> Result<Option<Snapshot>> {
+fn open_reader(path: &Path) -> Result<Option<Connection>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -393,7 +438,7 @@ fn read_path(path: &Path, key: &str) -> Result<Option<Snapshot>> {
             return Err(UNAVAILABLE);
         }
     }
-    let mut db = Connection::open_with_flags(
+    let db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -404,6 +449,13 @@ fn read_path(path: &Path, key: &str) -> Result<Option<Snapshot>> {
         .map_err(|_| UNAVAILABLE)?;
     db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")
         .map_err(|_| UNAVAILABLE)?;
+    Ok(Some(db))
+}
+
+fn read_path(path: &Path, key: &str) -> Result<Option<Snapshot>> {
+    let Some(mut db) = open_reader(path)? else {
+        return Ok(None);
+    };
     let tx = db.transaction().map_err(|_| UNAVAILABLE)?;
     read_snapshot(&tx, key).map_err(|_| UNAVAILABLE)
 }
@@ -614,6 +666,272 @@ pub(super) fn mutate_bookmark<T>(
     Ok((
         result,
         updated.err().map(|_| BOOKMARK_CACHE_WARNING.to_owned()),
+    ))
+}
+
+fn create_pack_schema(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pack_cache (
+            pack_id TEXT PRIMARY KEY,
+            account_key TEXT NOT NULL,
+            version TEXT,
+            cached_at TEXT NOT NULL,
+            members BLOB NOT NULL
+        );",
+    )
+    .map_err(database_error)
+}
+
+fn read_pack_entries(db: &Connection, key: &str) -> Result<HashMap<String, CachedPack>> {
+    let exists: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='pack_cache')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(database_error)?;
+    if !exists {
+        return Ok(HashMap::new());
+    }
+    let mut statement = db
+        .prepare(
+            "SELECT pack_id, version, cached_at,
+            CASE WHEN typeof(members)='blob' AND length(members)<=?2 THEN members ELSE NULL END
+         FROM pack_cache WHERE account_key=?1 LIMIT 10001",
+        )
+        .map_err(database_error)?;
+    let mut rows = statement
+        .query(params![key, MAX_PACK_MEMBERS_BYTES as i64])
+        .map_err(database_error)?;
+    let mut entries = HashMap::new();
+    while let Some(row) = rows.next().map_err(database_error)? {
+        if entries.len() >= 10_000 {
+            return Err(UNAVAILABLE);
+        }
+        let id: String = row.get(0).map_err(|_| UNAVAILABLE)?;
+        let version: Option<String> = row.get(1).map_err(|_| UNAVAILABLE)?;
+        let cached_at: String = row.get(2).map_err(|_| UNAVAILABLE)?;
+        let bytes: Option<Vec<u8>> = row.get(3).map_err(|_| UNAVAILABLE)?;
+        if !library::safe_id(&id)
+            || library::canonical_id(&id) != id
+            || version
+                .as_ref()
+                .is_some_and(|v| v.trim().is_empty() || v.len() > 200)
+            || DateTime::parse_from_rfc3339(&cached_at).is_err()
+        {
+            return Err(UNAVAILABLE);
+        }
+        let members: Vec<PackMember> =
+            serde_json::from_slice(&bytes.ok_or(UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
+        let mut ids = HashSet::new();
+        if members.len() > MAX_RECORDS
+            || members.iter().any(|member| {
+                !library::safe_id(&member.id)
+                    || library::canonical_id(&member.id) != member.id
+                    || !ids.insert(&member.id)
+                    || member.hash.len() != 64
+                    || !member.hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        {
+            return Err(UNAVAILABLE);
+        }
+        if entries
+            .insert(
+                id,
+                CachedPack {
+                    version,
+                    cached_at,
+                    members,
+                },
+            )
+            .is_some()
+        {
+            return Err(UNAVAILABLE);
+        }
+    }
+    Ok(entries)
+}
+
+fn pack_fingerprint(prompt: &Prompt) -> Result<String> {
+    let mut prompt = prompt.clone();
+    // Saving or removing a bookmark does not change the downloaded template.
+    prompt.saved_at = None;
+    let bytes = serde_json::to_vec(&prompt).map_err(|_| STORAGE)?;
+    Ok(Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// Cache status is advisory: a missing/corrupt local cache must not prevent
+/// browsing the account's server catalog or claim an installed pack is current.
+pub(super) fn pack_cache(reader: &library::Reader) -> Result<HashMap<String, PackCacheInfo>> {
+    reader.check()?;
+    let key = reader.access().cache_key(reader.base());
+    let cached: Result<HashMap<String, PackCacheInfo>> = (|| {
+        let Some(mut db) = open_reader(&cache_path(&key)?)? else {
+            return Ok(HashMap::new());
+        };
+        let tx = db.transaction().map_err(database_error)?;
+        let Some(snapshot) = read_snapshot(&tx, &key)? else {
+            return Ok(HashMap::new());
+        };
+        let records: HashMap<_, _> = snapshot
+            .records
+            .iter()
+            .map(|record| (record.prompt.id.as_str(), record))
+            .collect();
+        read_pack_entries(&tx, &key)?
+            .into_iter()
+            .map(|(id, cached)| {
+                let healthy = cached.members.iter().all(|member| {
+                    records.get(member.id.as_str()).is_some_and(|record| {
+                        !record.public
+                            && record.sources.contains(&Source::Pack)
+                            && pack_fingerprint(&record.prompt)
+                                .is_ok_and(|hash| hash == member.hash)
+                    })
+                });
+                Ok((
+                    id,
+                    PackCacheInfo {
+                        version: cached.version,
+                        cached_at: cached.cached_at,
+                        healthy,
+                    },
+                ))
+            })
+            .collect()
+    })();
+    reader.check()?;
+    Ok(cached.unwrap_or_default())
+}
+
+fn pack_members(records: &[Record], prompts: &[PackPrompt]) -> Result<Vec<PackMember>> {
+    let records: HashMap<_, _> = records
+        .iter()
+        .map(|record| (record.prompt.id.as_str(), record))
+        .collect();
+    let mut ids = HashSet::new();
+    prompts
+        .iter()
+        .map(|input| {
+            let expected = &input.prompt;
+            let record = records.get(expected.id.as_str()).ok_or(PACK_MISMATCH)?;
+            // The account endpoint supplies the full authored metadata. Pack
+            // previews can omit some of it, but content/version must agree.
+            if !ids.insert(expected.id.as_str())
+                || record.public
+                || !record.sources.contains(&Source::Pack)
+                || record.prompt.content != expected.content
+                || expected
+                    .version
+                    .as_ref()
+                    .is_some_and(|version| record.prompt.version.as_ref() != Some(version))
+            {
+                return Err(PACK_MISMATCH);
+            }
+            let expected_fields = serde_json::to_value(expected).map_err(|_| STORAGE)?;
+            let actual_fields = serde_json::to_value(&record.prompt).map_err(|_| STORAGE)?;
+            if input
+                .declared_fields
+                .iter()
+                .any(|field| expected_fields.get(*field) != actual_fields.get(*field))
+            {
+                return Err(PACK_MISMATCH);
+            }
+            Ok(PackMember {
+                id: expected.id.clone(),
+                hash: pack_fingerprint(&record.prompt)?,
+            })
+        })
+        .collect()
+}
+
+fn check_pack_session(reader: &library::Reader, key: &str) -> Result<()> {
+    reader.check()?;
+    if reader.access().cache_key(reader.base()) != key {
+        return Err(Failure(
+            "session_changed",
+            "The account session changed during the pack operation.",
+        ));
+    }
+    Ok(())
+}
+
+/// Hold the same account writer lock as sync/bookmarks before mutation. A
+/// complete authoritative refresh preserves overlapping pack/Mine/Saved
+/// membership; one downloaded pack never certifies the whole account.
+pub(super) fn mutate_pack<T>(
+    reader: &mut library::Reader,
+    id: &str,
+    perform: impl FnOnce(&mut library::Reader) -> Result<(T, Result<PackChange>)>,
+) -> Result<(T, PackCacheOutcome)> {
+    reader.check()?;
+    let key = reader.access().cache_key(reader.base());
+    let mut db = open_writer(&cache_path(&key)?)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database_error)?;
+    check_pack_session(reader, &key)?;
+    create_schema(&tx)?;
+    create_pack_schema(&tx)?;
+    let previous_version = read_pack_entries(&tx, &key)
+        .ok()
+        .and_then(|mut entries| entries.remove(id))
+        .and_then(|entry| entry.version);
+    if tx.is_autocommit() {
+        return Err(STORAGE);
+    }
+    let (result, change) = perform(reader)?;
+    check_pack_session(reader, &key)?;
+    let publication = (|| -> Result<Option<String>> {
+        let change = change?;
+        let records = library::complete_records(reader)?;
+        check_pack_session(reader, &key)?;
+        let synced_at = Utc::now().to_rfc3339();
+        let version = match change {
+            PackChange::Cache { version, prompts } => {
+                let members = pack_members(&records, &prompts)?;
+                let bytes = serde_json::to_vec(&members).map_err(|_| STORAGE)?;
+                if bytes.len() > MAX_PACK_MEMBERS_BYTES {
+                    return Err(TOO_LARGE);
+                }
+                tx.execute(
+                    "INSERT INTO pack_cache (pack_id, account_key, version, cached_at, members)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(pack_id) DO UPDATE SET account_key=excluded.account_key,
+                         version=excluded.version, cached_at=excluded.cached_at, members=excluded.members",
+                    params![id, key, version.as_deref(), synced_at, bytes],
+                ).map_err(database_error)?;
+                version
+            }
+            PackChange::Remove => {
+                tx.execute(
+                    "DELETE FROM pack_cache WHERE pack_id=?1 AND account_key=?2",
+                    params![id, key],
+                )
+                .map_err(database_error)?;
+                None
+            }
+        };
+        publish(&tx, &key, &records, &synced_at)?;
+        check_pack_session(reader, &key)?;
+        tx.commit().map_err(database_error)?;
+        Ok(version)
+    })();
+    check_pack_session(reader, &key)?;
+    let (version, error) = match publication {
+        Ok(version) => (version, None),
+        Err(error) => (None, Some(error.1.to_owned())),
+    };
+    Ok((
+        result,
+        PackCacheOutcome {
+            version,
+            previous_version,
+            error,
+        },
     ))
 }
 

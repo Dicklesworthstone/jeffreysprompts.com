@@ -460,6 +460,40 @@ with a cache warning; run `jfp sync` to reconcile offline use. Saving one prompt
 does not create a complete account snapshot. Public IDs select the installed
 catalog even when a scratchpad prompt shadows that ID.
 
+### Native premium packs
+
+The Rust CLI can browse premium packs, inspect their prompts and changelogs,
+subscribe, download new versions, and unsubscribe. Installed-pack listings
+compare the server version with the actual downloaded contents, so a missing or
+stale offline cache appears as an available update.
+
+```bash
+jfp packs
+jfp packs --installed --json
+jfp packs show "$PACK_ID"
+jfp packs install "$PACK_ID" --tool claude-code
+jfp packs update "$PACK_ID"
+jfp packs changelog "$PACK_ID"
+jfp packs uninstall "$PACK_ID"
+jfp search "review" --all --offline
+jfp render "$PACK_PROMPT_ID" --prompt-source cache --var PROJECT=Atlas
+```
+
+`subscribe` aliases installation; `remove` and `unsubscribe` alias removal.
+Install and update fetch the pack's current templates and refresh the complete
+account snapshot. Uninstall also reconciles the complete library, retaining
+prompts that still belong to another pack, your own library, or your bookmarks.
+The new contents and downloaded-version record become visible together. Pack
+templates preserve their authored variables and guidance; server-authored file
+defaults never read files on your machine.
+
+If the server confirms installation or removal but the offline refresh fails,
+the previous complete snapshot stays available and JSON reports `cache.ok: false`.
+An explicit `packs update` exits unsuccessfully until its new contents are cached.
+Use `--prompt-source cache` to render, copy, or export a downloaded pack prompt,
+including IDs that are not UUIDs. Managing subscriptions requires an online
+Premium session; consuming an existing account snapshot does not.
+
 ### Native personal notes
 
 The Rust CLI can read, add, and remove private notes on public or account prompts.

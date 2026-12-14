@@ -405,6 +405,21 @@ enum Commands {
         description: Option<String>,
     },
 
+    /// Browse, subscribe to, and update premium packs for offline use
+    Packs {
+        /// Pack ID, or list/show/install/subscribe/update/uninstall/changelog [pack-id]
+        #[arg(num_args = 0..=2)]
+        arguments: Vec<String>,
+
+        /// List only installed packs
+        #[arg(long)]
+        installed: bool,
+
+        /// Record the tool used to install or update the pack
+        #[arg(long)]
+        tool: Option<String>,
+    },
+
     /// Download a complete account library for offline discovery and use
     Sync {
         /// Show local account sync status without network access
@@ -650,6 +665,8 @@ fn main() -> ExitCode {
             commands::collections::run(
                 &arguments, commands::collections::Options { add, export, format, stdout, description }, json_output)
         }
+        Commands::Packs { arguments, installed, tool } => commands::packs::run(
+            &arguments, commands::packs::Options { installed, tool }, use_json),
         Commands::Sync { status, force } => commands::sync::run(status, force, use_json),
         Commands::Login { timeout, .. } => commands::auth::login(timeout, use_json),
         Commands::Whoami => commands::auth::whoami(use_json),
