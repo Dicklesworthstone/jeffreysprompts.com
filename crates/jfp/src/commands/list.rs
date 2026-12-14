@@ -1,4 +1,4 @@
-//! List the installed catalog or an explicit online account library scope.
+//! List the installed catalog or an explicit online/offline account scope.
 
 use std::process::ExitCode;
 
@@ -38,6 +38,7 @@ pub fn run(
     featured: bool,
     mine: bool,
     saved: bool,
+    offline: bool,
     limit: Option<u32>,
     use_json: bool,
 ) -> ExitCode {
@@ -48,7 +49,22 @@ pub fn run(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    let mut prompts = if mine || saved {
+    let cached = if offline && (mine || saved) {
+        match super::sync::load() {
+            Ok(records) => Some(records),
+            Err(error) => return finish(Err(error), use_json),
+        }
+    } else {
+        None
+    };
+    let mut prompts = if let Some(cached) = &cached {
+        cached.records.iter()
+            .filter(|record| (mine && record.sources.contains(&super::library::Source::Mine))
+                || (saved && record.sources.contains(&super::library::Source::Saved)))
+            .map(|record| Entry {
+                summary: PromptSummary::from(&record.prompt), sources: record.sources.clone(),
+            }).collect()
+    } else if mine || saved {
         match super::library::entries(mine, saved) {
             Ok(rows) => rows,
             Err(error) => return finish(Err(error), use_json),
@@ -86,12 +102,20 @@ pub fn run(
         prompts.truncate(limit as usize);
     }
     let count = prompts.len();
+    if let Some(cached) = &cached {
+        if let Err(error) = cached.check() {
+            return finish(Err(error), use_json);
+        }
+    }
     if use_json {
-        let source = if mine || saved { "premium" } else { "local" };
-        println!(
-            "{:#}",
-            serde_json::json!({"prompts":prompts, "count":count, "source":source})
-        );
+        let source = if cached.is_some() { "cache" } else if mine || saved { "premium" } else { "local" };
+        let mut output = serde_json::json!({"prompts":prompts, "count":count, "source":source});
+        if offline { output["offline"] = serde_json::json!(true); }
+        if let Some(cached) = &cached {
+            output["lastSync"] = serde_json::json!(cached.last_sync);
+            output["promptSource"] = serde_json::json!("cache");
+        }
+        println!("{output:#}");
     } else if count == 0 {
         println!("No prompts found.");
         if category.is_some() || tag.is_some() || featured {

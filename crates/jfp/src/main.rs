@@ -55,13 +55,17 @@ enum Commands {
         #[arg(long)]
         featured: bool,
 
-        /// Read prompts you own from your online account library
+        /// Read prompts you own from your account library
         #[arg(long)]
         mine: bool,
 
-        /// Read bookmarks from your online account library (combine with --mine for both)
+        /// Read bookmarks from your account library (combine with --mine for both)
         #[arg(long)]
         saved: bool,
+
+        /// Use your complete synced account snapshot without network access
+        #[arg(long)]
+        offline: bool,
 
         /// Maximum results after filtering
         #[arg(long, short, value_parser = clap::value_parser!(u32).range(1..))]
@@ -89,7 +93,7 @@ enum Commands {
         #[arg(long)]
         local: bool,
 
-        /// Avoid network access (account snapshots are not yet supported natively)
+        /// Use installed prompts and complete synced account scopes without network access
         #[arg(long)]
         offline: bool,
 
@@ -111,7 +115,7 @@ enum Commands {
         /// Prompt ID
         id: String,
 
-        /// Select local, registry (without local overrides), user, or premium. Defaults to local, then user/premium for UUIDs.
+        /// Select local, registry, cache (offline account snapshot), user, or premium. Defaults to local, then user/premium for UUIDs.
         #[arg(long, value_enum)]
         prompt_source: Option<PromptSource>,
 
@@ -125,7 +129,7 @@ enum Commands {
         /// Prompt ID
         id: String,
 
-        /// Select local, registry (without local overrides), user, or premium. Defaults to local, then user/premium for UUIDs.
+        /// Select local, registry, cache (offline account snapshot), user, or premium. Defaults to local, then user/premium for UUIDs.
         #[arg(long, value_enum)]
         prompt_source: Option<PromptSource>,
 
@@ -143,7 +147,7 @@ enum Commands {
         /// Prompt ID
         id: String,
 
-        /// Select local, registry (without local overrides), user, or premium. Defaults to local, then user/premium for UUIDs.
+        /// Select local, registry, cache (offline account snapshot), user, or premium. Defaults to local, then user/premium for UUIDs.
         #[arg(long, value_enum)]
         prompt_source: Option<PromptSource>,
 
@@ -178,7 +182,7 @@ enum Commands {
         /// Prompt IDs to export (or 'all')
         ids: Vec<String>,
 
-        /// Select local, registry (without local overrides), user, or premium documents
+        /// Select local, registry, cache (offline account snapshot), user, or premium documents
         #[arg(long, value_enum)]
         prompt_source: Option<PromptSource>,
 
@@ -335,6 +339,17 @@ enum Commands {
 
     /// Show registry cache status
     Status,
+
+    /// Download a complete account library for offline discovery and use
+    Sync {
+        /// Show local account sync status without network access
+        #[arg(long)]
+        status: bool,
+
+        /// Refresh the complete snapshot even when its contents are unchanged
+        #[arg(long)]
+        force: bool,
+    },
 
     /// Sign in to JeffreysPrompts using a browser verification code
     Login {
@@ -522,8 +537,8 @@ fn main() -> ExitCode {
 
     // Dispatch to command handlers
     match command {
-        Commands::List { category, tag, featured, mine, saved, limit } => {
-            commands::list::run(category, tag, featured, mine, saved, limit, use_json)
+        Commands::List { category, tag, featured, mine, saved, offline, limit } => {
+            commands::list::run(category, tag, featured, mine, saved, offline, limit, use_json)
         }
         Commands::Search { query, limit, category, tag, mine, saved, all, local, offline } => {
             commands::search::run(&query, limit, category.as_deref(), &tag,
@@ -559,6 +574,7 @@ fn main() -> ExitCode {
         Commands::Status => {
             commands::status::run(use_json)
         }
+        Commands::Sync { status, force } => commands::sync::run(status, force, use_json),
         Commands::Login { timeout, .. } => commands::auth::login(timeout, use_json),
         Commands::Whoami => commands::auth::whoami(use_json),
         Commands::Logout => commands::auth::logout(use_json),

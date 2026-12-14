@@ -1022,3 +1022,197 @@ fn account_export_rejects_independent_logins_even_when_the_user_id_is_unchanged(
         assert_eq!(serde_json::from_slice::<Value>(&fs::read(credentials).unwrap()).unwrap(), saved);
     }
 }
+
+fn authored_account_prompt() -> Value {
+    json!({
+        "id":DETAIL_ID.to_uppercase(), "title":"Authored account template",
+        "content":"Target {{TARGET}}; mode {{MODE}}; {{INPUT}}; note {{EXTRA}}",
+        "description":"A complete authored template", "category":"TESTING", "tags":["review"],
+        "author":"Top-level author", "version":7, "created_at":"2026-01-02T03:04:05Z",
+        "source":"mine", "sources":["mine"],
+        "metadata":{
+            "author":"Ignored nested author", "twitter":"@template_author", "featured":true,
+            "difficulty":"advanced", "estimated_tokens":321,
+            "updated_at":"2026-05-04T00:00:00Z",
+            "when_to_use":["Before releasing"], "tips":["Check the evidence"], "examples":["Review the billing service"],
+            "changelog":[{"version":"2.3.0","date":"2026-05-04","type":"improvement","summary":"Add preparation inputs"}],
+            "variables":[
+                {"name":"TARGET","label":"Target service","type":"text","required":true,"description":"The service to review"},
+                {"name":"MODE","label":"Review mode","type":"select","options":["careful","fast"],"default":"careful"},
+                {"name":"INPUT","label":"Input document","type":"file","required":true,"default":"server-selected.txt"}
+            ]
+        }
+    })
+}
+
+fn detail_payload(output: std::process::Output, success: bool) -> Value {
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.success(), success, "stdout: {stdout}\nstderr: {stderr}");
+    assert!(!stdout.contains("secret-access") && !stderr.contains("secret-access"));
+    serde_json::from_str(&stdout).unwrap()
+}
+
+#[test]
+fn account_metadata_preserves_constraints_guidance_and_explicit_file_input() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("server-selected.txt"), "SERVER SELECTED CONTENT MUST STAY UNREAD").unwrap();
+    fs::write(dir.path().join("selected.txt"), "Explicit file context").unwrap();
+    let (url, worker) = server(6, |_, path| {
+        assert_eq!(path, format!("/api/cli/prompts/{DETAIL_ID}?source=user"));
+        let mut prompt = authored_account_prompt();
+        prompt["source"] = json!("user");
+        (200, json!({"ok":true,"data":prompt}))
+    });
+    let shown = detail_payload(detail_command(dir.path(), &url,
+        &["show", DETAIL_ID, "--prompt-source=user", "--json"]).output().unwrap(), true);
+    assert_eq!(shown["id"], DETAIL_ID);
+    assert_eq!(shown["category"], "testing");
+    assert_eq!(shown["author"], "Top-level author");
+    assert_eq!(shown["version"], "7");
+    assert_eq!(shown["created"], "2026-01-02T03:04:05Z");
+    assert_eq!(shown["updatedAt"], "2026-05-04T00:00:00Z");
+    assert_eq!(shown["twitter"], "@template_author");
+    assert_eq!(shown["difficulty"], "advanced");
+    assert_eq!(shown["estimatedTokens"], 321);
+    assert_eq!(shown["featured"], true);
+    assert_eq!(shown["whenToUse"], json!(["Before releasing"]));
+    assert_eq!(shown["changelog"][0]["version"], "2.3.0");
+    let variables = shown["variables"].as_array().unwrap();
+    assert_eq!(variables.len(), 4);
+    assert_eq!(variables[0]["required"], true);
+    assert_eq!(variables[1]["options"], json!(["careful", "fast"]));
+    assert_eq!(variables[1]["default"], "careful");
+    assert_eq!(variables[2]["type"], "file");
+    assert_eq!(variables[2]["required"], true);
+    assert!(variables[2]["default"].is_null());
+    assert_eq!(variables[3]["name"], "EXTRA");
+
+    let missing = detail_payload(detail_command(dir.path(), &url,
+        &["render", DETAIL_ID, "--prompt-source=user", "--json"]).output().unwrap(), false);
+    assert_eq!(missing["error"], "missing_variables");
+    assert_eq!(missing["missing"], json!(["TARGET", "INPUT"]));
+    assert!(!missing.to_string().contains("SERVER SELECTED CONTENT"));
+    let rendered = detail_payload(detail_command(dir.path(), &url, &[
+        "render", DETAIL_ID, "--prompt-source=user", "--TARGET=billing", "--INPUT=selected.txt", "--json",
+    ]).output().unwrap(), true);
+    assert_eq!(rendered["rendered"], "Target billing; mode careful; Explicit file context; note {{EXTRA}}");
+    let invalid = detail_payload(detail_command(dir.path(), &url, &[
+        "render", DETAIL_ID, "--prompt-source=user", "--TARGET=billing", "--INPUT=selected.txt", "--MODE=unlisted", "--json",
+    ]).output().unwrap(), false);
+    assert_eq!(invalid["error"], "invalid_variables");
+
+    for format in ["md", "skill"] {
+        let exported = detail_payload(detail_command(dir.path(), &url, &[
+            "export", DETAIL_ID, "--prompt-source=user", "--format", format, "--stdout", "--json",
+        ]).output().unwrap(), true);
+        let content = exported["exported"][0]["content"].as_str().unwrap();
+        for text in ["Target {{TARGET}}", "Target service (text, required)", "careful", "Before releasing", "Check the evidence", "Review the billing service"] {
+            assert!(content.contains(text), "Missing {text}: {content}");
+        }
+        assert!(content.contains("https://pro.jeffreysprompts.com"));
+        assert!(!content.contains("server-selected.txt"));
+        assert!(!content.contains("SERVER SELECTED CONTENT"));
+    }
+    worker.join().unwrap();
+}
+
+#[test]
+fn invalid_authored_metadata_is_rejected_by_listing_and_detail_reads() {
+    let invalid_variables = [
+        json!([{"name":"TARGET","label":"Target","required":true}]),
+        json!([{"name":"TARGET","type":"text","required":true}]),
+        json!([{"name":"bad name","label":"Target","type":"text"}]),
+        json!([{"name":"TARGET","label":"Target","type":"text","required":"yes"}]),
+        json!([{"name":"TARGET","label":"Target","type":"unknown"}]),
+        json!([{"name":"TARGET","label":"Target","type":"select","options":"fast"}]),
+        json!([{"name":"TARGET","label":"Target","type":"select","options":["fast"],"default":"unlisted"}]),
+        json!([{"name":"TARGET","label":"Target","type":"text"},{"name":"TARGET","label":"Duplicate","type":"file"}]),
+        json!([{"name":"GIT_BRANCH","label":"Remote file","type":"file"}]),
+    ];
+    let mut records: Vec<_> = invalid_variables.into_iter().map(|variables| {
+        let mut prompt = authored_account_prompt();
+        prompt["metadata"]["variables"] = variables;
+        prompt
+    }).collect();
+    for (field, value) in [
+        ("created_at", json!("not a date")),
+        ("metadata", json!([])),
+        ("difficulty", json!("impossible")),
+        ("changelog", json!([{"version":"bad","date":"2026-05-04","type":"fix","summary":"Invalid version"}])),
+    ] {
+        let mut prompt = authored_account_prompt();
+        prompt[field] = value;
+        records.push(prompt);
+    }
+    let cases = records.len();
+    let (url, worker) = server(cases * 2, move |n, path| {
+        let mut prompt = records[n / 2].clone();
+        if n % 2 == 0 {
+            assert_eq!(path, "/api/cli/prompts?page=1&limit=100");
+            (200, page("prompts", 1, 1, vec![prompt]))
+        } else {
+            assert_eq!(path, format!("/api/cli/prompts/{DETAIL_ID}?source=user"));
+            prompt["source"] = json!("user");
+            (200, json!({"ok":true,"data":prompt}))
+        }
+    });
+    let dir = tempdir().unwrap();
+    for _ in 0..cases {
+        let (ok, listed) = list(dir.path(), &url, &["--mine"], Some("secret-access"));
+        assert!(!ok, "{listed}");
+        assert_eq!(listed["code"], "invalid_response");
+        assert!(listed.get("prompts").is_none());
+        let detail = detail_payload(detail_command(dir.path(), &url,
+            &["show", DETAIL_ID, "--prompt-source=user", "--json"]).output().unwrap(), false);
+        assert_eq!(detail["error"], "invalid_response");
+        assert!(detail.get("content").is_none());
+    }
+    worker.join().unwrap();
+}
+
+#[test]
+fn mixed_case_account_uuids_merge_memberships_and_cannot_hide_duplicates() {
+    let dir = tempdir().unwrap();
+    let (url, worker) = server(4, |n, path| match n {
+        0 => {
+            assert_eq!(path, "/api/cli/prompts?page=1&limit=100");
+            (200, page("prompts", 1, 1, vec![authored_account_prompt()]))
+        }
+        1 => {
+            assert_eq!(path, "/api/cli/saved?page=1&limit=100");
+            let mut prompt = authored_account_prompt();
+            prompt["id"] = json!(DETAIL_ID);
+            prompt["title"] = json!("Current bookmark template");
+            let mut saved = bookmark(&DETAIL_ID.to_uppercase(), prompt);
+            saved["tags"] = json!(["personal-label"]);
+            saved["personalRating"] = json!(4.5);
+            (200, page("saved", 1, 1, vec![saved]))
+        }
+        2 => {
+            assert_eq!(path, "/api/cli/prompts?page=1&limit=100");
+            (200, page("prompts", 1, 2, vec![account_prompt(DETAIL_ID, &["mine"]), authored_account_prompt()]))
+        }
+        _ => {
+            assert_eq!(path, "/api/cli/saved?page=1&limit=100");
+            (200, page("saved", 1, 2, vec![
+                bookmark(DETAIL_ID, account_prompt(DETAIL_ID, &["saved"])),
+                bookmark(&DETAIL_ID.to_uppercase(), authored_account_prompt()),
+            ]))
+        }
+    });
+    let (ok, listed) = list(dir.path(), &url, &["--mine", "--saved"], Some("secret-access"));
+    assert!(ok, "{listed}");
+    assert_eq!(listed["count"], 1);
+    assert_eq!(listed["prompts"][0]["id"], DETAIL_ID);
+    assert_eq!(listed["prompts"][0]["title"], "Current bookmark template");
+    assert_eq!(listed["prompts"][0]["sources"], json!(["mine", "saved"]));
+    assert_eq!(listed["prompts"][0]["tags"], json!(["review"]));
+    for scope in ["--mine", "--saved"] {
+        let (ok, duplicate) = list(dir.path(), &url, &[scope], Some("secret-access"));
+        assert!(!ok);
+        assert_eq!(duplicate["code"], "invalid_response");
+        assert!(duplicate.get("prompts").is_none());
+    }
+    worker.join().unwrap();
+}

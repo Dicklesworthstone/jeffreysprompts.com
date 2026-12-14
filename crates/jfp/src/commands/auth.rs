@@ -10,6 +10,7 @@ use chrono::Utc;
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::types::credentials::Credentials;
 
@@ -75,7 +76,7 @@ const REFRESH_UNAVAILABLE: Failure = Failure(
 
 /// Pin the initial account for all pages and the final result. A retry can
 /// replace its access token only after validating the same account on disk.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Access {
     pub(super) token: String,
     user_id: Option<String>,
@@ -99,12 +100,43 @@ impl Access {
         }
     }
 
+    /// Offline reads use the selected local identity, even after its access
+    /// token expires. They never refresh or infer an identity from cached data.
+    pub(super) fn offline() -> Result<Self> {
+        if env_token() {
+            let token = std::env::var("JFP_TOKEN").map_err(|_| INVALID_FILE)?;
+            if token.trim().is_empty() {
+                return Err(INVALID_FILE);
+            }
+            return Ok(Self { token, user_id: None });
+        }
+        let (_, creds) = stored(&credential_path()?)?;
+        Ok(Self::from_creds(&creds))
+    }
+
+    /// Bind a snapshot to its API and account without persisting credentials.
+    /// Stored accounts retain their cache across normal token rotation; an
+    /// opaque environment token deliberately has its own isolated cache.
+    pub(super) fn cache_key(&self, base: &str) -> String {
+        let mut hash = Sha256::new();
+        hash.update(base.as_bytes());
+        hash.update([0]);
+        match &self.user_id {
+            Some(id) => {
+                hash.update(b"user:");
+                hash.update(id.as_bytes());
+            }
+            None => {
+                hash.update(b"token:");
+                hash.update(self.token.as_bytes());
+            }
+        }
+        hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
     pub(super) fn start(client: &Client, base: &str, deadline: Instant) -> Result<Self> {
         if env_token() {
-            return Ok(Self {
-                token: std::env::var("JFP_TOKEN").map_err(|_| INVALID_FILE)?,
-                user_id: None,
-            });
+            return Self::offline();
         }
         let (_, creds) = stored(&credential_path()?)?;
         let expiry = creds.validated_expiry().ok_or(INVALID_FILE)?;
@@ -124,7 +156,14 @@ impl Access {
 
     pub(super) fn check(&self) -> Result<()> {
         if self.user_id.is_none() {
-            return Ok(());
+            return if std::env::var("JFP_TOKEN").ok().as_deref() == Some(self.token.as_str()) {
+                Ok(())
+            } else {
+                Err(CHANGED)
+            };
+        }
+        if env_token() {
+            return Err(CHANGED);
         }
         let (_, current) = stored(&credential_path()?).map_err(|_| CHANGED)?;
         if Self::from_creds(&current) == *self {
@@ -237,11 +276,19 @@ fn credential_path() -> Result<PathBuf> {
 }
 
 fn read_session(path: &Path) -> Result<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(STORAGE),
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(STORAGE),
+    };
+    // Match the authentication response bound for local-only identity reads.
+    const CAP: u64 = 64 * 1024;
+    let mut bytes = Vec::new();
+    file.take(CAP + 1).read_to_end(&mut bytes).map_err(|_| STORAGE)?;
+    if bytes.len() as u64 > CAP {
+        return Err(INVALID_FILE);
     }
+    Ok(Some(bytes))
 }
 
 // Native mutations share this lock. A pending login doesn't block other local

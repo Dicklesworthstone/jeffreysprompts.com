@@ -202,7 +202,7 @@ pub fn run(
         }
     }
     let all = all || (ids.len() == 1 && ids[0] == "all");
-    let account_only = matches!(prompt_source, Some(PromptSource::User | PromptSource::Premium));
+    let account_only = matches!(prompt_source, Some(PromptSource::User | PromptSource::Premium | PromptSource::Cache));
     if account_only && (all || ids.is_empty() || workflow_id.is_some()) {
         return fail(use_json, serde_json::json!({
             "error": "invalid_selection",

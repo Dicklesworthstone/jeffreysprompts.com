@@ -25,6 +25,7 @@ pub mod serve;
 pub mod show;
 pub mod status;
 pub mod suggest;
+pub mod sync;
 pub mod tags;
 pub mod update_cli;
 pub mod workflows;

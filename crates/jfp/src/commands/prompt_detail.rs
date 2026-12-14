@@ -1,13 +1,14 @@
 //! Resolve one prompt without writing account documents to the public catalog.
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use clap::ValueEnum;
 use serde::Deserialize;
 
-use super::auth::Failure;
-use super::library::Reader;
-use super::render::{RenderError, prompt_variables};
+use super::auth::{Access, Failure};
+use super::library::{Reader, Record, canonical_id, cloud_id, normalize_prompt};
+use super::render::RenderError;
 use crate::storage::Database;
 use crate::types::Prompt;
 
@@ -16,6 +17,7 @@ use crate::types::Prompt;
 pub enum PromptSource {
     Local,
     Registry,
+    Cache,
     User,
     Premium,
 }
@@ -25,6 +27,7 @@ impl PromptSource {
         match self {
             Self::Local => "local",
             Self::Registry => "registry",
+            Self::Cache => "cache",
             Self::User => "user",
             Self::Premium => "premium",
         }
@@ -34,6 +37,7 @@ impl PromptSource {
 pub(super) struct Resolved {
     pub prompt: Prompt,
     account: Option<Rc<RefCell<Reader>>>,
+    cached_account: Option<Rc<Access>>,
     pub cloud_source: Option<PromptSource>,
 }
 
@@ -42,6 +46,12 @@ pub(super) struct Resolved {
 #[derive(Default)]
 pub(super) struct Resolver {
     account: Option<Rc<RefCell<Reader>>>,
+    cached: Option<CachedLibrary>,
+}
+
+struct CachedLibrary {
+    account: Rc<Access>,
+    records: HashMap<String, Record>,
 }
 
 impl Resolved {
@@ -50,33 +60,15 @@ impl Resolved {
         if let Some(reader) = &self.account {
             reader.borrow().check().map_err(account_error)?;
         }
+        if let Some(account) = &self.cached_account {
+            account.check().map_err(account_error)?;
+        }
         Ok(())
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CloudDetail {
-    id: String,
-    title: String,
-    content: String,
-    source: PromptSource,
-    description: Option<String>,
-    created_at: Option<String>,
-    updated_at: Option<String>,
-}
-
 fn account_error(Failure(code, message): Failure) -> RenderError {
     RenderError::new(code, message)
-}
-
-// The premium endpoint accepts UUIDs. A miss for a public slug stays offline.
-fn valid_uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        })
 }
 
 pub(super) fn resolve(id: &str, source: Option<PromptSource>) -> Result<Resolved, RenderError> {
@@ -102,6 +94,27 @@ impl Resolver {
         local: impl FnOnce() -> Result<Option<Prompt>, RenderError>,
     ) -> Result<Resolved, RenderError> {
         let missing = || RenderError::new("not_found", format!("Prompt '{id}' not found."));
+        if source == Some(PromptSource::Cache) {
+            if self.cached.is_none() {
+                let snapshot = super::sync::load().map_err(account_error)?;
+                self.cached = Some(CachedLibrary {
+                    account: Rc::new(snapshot.access),
+                    records: snapshot.records.into_iter()
+                        .map(|record| (record.prompt.id.clone(), record)).collect(),
+                });
+            }
+            let cached = self.cached.as_ref().expect("snapshot was loaded");
+            cached.account.check().map_err(account_error)?;
+            let record = cached.records.get(&canonical_id(id)).ok_or_else(missing)?;
+            let resolved = Resolved {
+                prompt: record.prompt.clone(),
+                account: None,
+                cached_account: Some(Rc::clone(&cached.account)),
+                cloud_source: (!record.public).then_some(PromptSource::Cache),
+            };
+            resolved.check_session()?;
+            return Ok(resolved);
+        }
         if source.is_none() || matches!(source, Some(PromptSource::Local | PromptSource::Registry)) {
             if let Some(prompt) = local()?.filter(|prompt| {
                 source != Some(PromptSource::Registry) || (!prompt.is_local && prompt.saved_at.is_none())
@@ -109,13 +122,14 @@ impl Resolver {
                 return Ok(Resolved {
                     prompt,
                     account: None,
+                    cached_account: None,
                     cloud_source: None,
                 });
             }
-            if source.is_some() || !valid_uuid(id) {
+            if source.is_some() || !cloud_id(id) {
                 return Err(missing());
             }
-        } else if !valid_uuid(id) {
+        } else if !cloud_id(id) {
             return Err(RenderError::new(
                 "invalid_id",
                 "An account prompt ID must be a UUID.",
@@ -135,7 +149,7 @@ impl Resolver {
         };
         let explicit_source = source.is_some();
         let mut source = source.unwrap_or(PromptSource::User);
-        let canonical = id.to_ascii_lowercase();
+        let canonical = canonical_id(id);
         let data = {
             let mut reader = account.borrow_mut();
             let mut data = reader.detail(&canonical, source.name()).map_err(account_error)?;
@@ -153,25 +167,22 @@ impl Resolver {
                 "The server returned an invalid or different prompt.",
             )
         };
-        let detail: CloudDetail = serde_json::from_value(data).map_err(|_| invalid())?;
-        if detail.id != canonical || detail.source != source || detail.title.trim().is_empty() {
+        if data.get("id").and_then(serde_json::Value::as_str).map(canonical_id).as_deref() != Some(canonical.as_str())
+            || data.get("source").and_then(serde_json::Value::as_str) != Some(source.name())
+        {
             return Err(invalid());
         }
-        if detail.content.trim().is_empty() {
+        if data.get("content").and_then(serde_json::Value::as_str).is_some_and(|content| content.trim().is_empty()) {
             return Err(RenderError::new(
                 "prompt_content_missing",
                 "Prompt content is unavailable.",
             ));
         }
-        // The service publishes Markdown with template fields, without local file defaults.
-        let mut prompt = Prompt::new(detail.id, detail.title, detail.content);
-        prompt.description = detail.description;
-        prompt.metadata.created = detail.created_at;
-        prompt.metadata.updated_at = detail.updated_at;
-        prompt.variables = prompt_variables(&prompt);
+        let prompt = normalize_prompt(data).map_err(account_error)?;
         let result = Resolved {
             prompt,
             account: Some(account),
+            cached_account: None,
             cloud_source: Some(source),
         };
         result.check_session()?;

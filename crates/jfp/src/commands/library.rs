@@ -5,15 +5,16 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
+use chrono::{DateTime, NaiveDate};
 use reqwest::{blocking::Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::auth::{Access, Failure, Result, secure_web_url};
 use super::list::Entry;
+use super::render::prompt_variables;
 use crate::storage::Database;
-use crate::types::{Prompt, PromptSummary};
+use crate::types::{Prompt, PromptSummary, VariableType};
 
 const INVALID: Failure = Failure(
     "invalid_response",
@@ -28,7 +29,7 @@ const PAGE_SIZE: usize = 100;
 const MAX_PAGE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Source {
     Mine,
@@ -36,22 +37,28 @@ pub(super) enum Source {
     Pack,
 }
 
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub(super) struct Record {
     pub prompt: Prompt,
     pub sources: Vec<Source>,
     /// A public bookmark has a local document; cloud records are resolved
     /// through the account detail endpoint, even if a local ID shadows them.
     pub public: bool,
+    /// Personal bookmark labels and rating are independent of authored tags.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bookmark: Option<Value>,
 }
 
 pub(super) struct Records {
     pub records: Vec<Record>,
-    reader: Reader,
+    pub(super) access: Access,
+    pub(super) base: String,
+    pub(super) last_sync: Option<String>,
 }
 
 impl Records {
     pub(super) fn check(&self) -> Result<()> {
-        self.reader.check()
+        self.access.check()
     }
 }
 
@@ -64,23 +71,29 @@ pub(super) struct Reader {
     retried: bool,
 }
 
+/// Resolve the account endpoint without constructing a client or refreshing a session.
+pub(super) fn base_url() -> Result<String> {
+    let raw = std::env::var("JFP_PREMIUM_API_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| {
+            let base = std::env::var("JFP_PREMIUM_URL")
+                .unwrap_or_else(|_| "https://pro.jeffreysprompts.com".into());
+            format!("{}/api", base.trim_end_matches('/'))
+        });
+    let url = secure_web_url(&raw)
+        .filter(|u| u.query().is_none() && u.fragment().is_none())
+        .ok_or(Failure(
+            "invalid_url",
+            "The premium API must be an HTTPS base URL (or loopback HTTP).",
+        ))?;
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
 impl Reader {
     pub(super) fn new() -> Result<Self> {
         let deadline = Instant::now() + Duration::from_secs(120);
-        let raw = std::env::var("JFP_PREMIUM_API_URL")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| {
-                let base = std::env::var("JFP_PREMIUM_URL")
-                    .unwrap_or_else(|_| "https://pro.jeffreysprompts.com".into());
-                format!("{}/api", base.trim_end_matches('/'))
-            });
-        let url = secure_web_url(&raw)
-            .filter(|u| u.query().is_none() && u.fragment().is_none())
-            .ok_or(Failure(
-                "invalid_url",
-                "The premium API must be an HTTPS base URL (or loopback HTTP).",
-            ))?;
+        let base = base_url()?;
         let client = Client::builder()
             .redirect(Policy::none())
             .user_agent(concat!(
@@ -89,7 +102,6 @@ impl Reader {
             ))
             .build()
             .map_err(|_| NETWORK)?;
-        let base = url.as_str().trim_end_matches('/').to_owned();
         let access = Access::start(&client, &base, deadline)?;
         Ok(Self {
             base,
@@ -99,6 +111,14 @@ impl Reader {
             retried: false,
             bytes: 0,
         })
+    }
+
+    pub(super) fn base(&self) -> &str {
+        &self.base
+    }
+
+    pub(super) fn access(&self) -> &Access {
+        &self.access
     }
 
     pub(super) fn check(&self) -> Result<()> {
@@ -251,24 +271,10 @@ struct Pagination {
 }
 
 #[derive(Deserialize)]
-struct LibraryPrompt {
-    id: String,
-    title: String,
-    content: String,
-    description: Option<String>,
-    category: Option<String>,
-    #[serde(default)]
-    tags: Vec<String>,
-    featured: Option<bool>,
-    metadata: Option<Metadata>,
+struct Membership {
     #[serde(default)]
     sources: Vec<Source>,
     source: Option<Source>,
-}
-
-#[derive(Deserialize)]
-struct Metadata {
-    featured: Option<bool>,
 }
 
 fn safe_id(id: &str) -> bool {
@@ -279,31 +285,132 @@ fn safe_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-impl LibraryPrompt {
-    fn into_record(self, include_body: bool) -> Result<Record> {
-        if !safe_id(&self.id) || self.title.trim().is_empty() || self.content.trim().is_empty() {
+pub(super) fn cloud_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+pub(super) fn canonical_id(id: &str) -> String {
+    if cloud_id(id) { id.to_ascii_lowercase() } else { id.to_owned() }
+}
+
+fn valid_date(value: &str) -> bool {
+    (value.len() == 10 && NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok())
+        || DateTime::parse_from_rfc3339(value).is_ok()
+}
+
+/// Library and detail endpoints publish the same authored fields, either
+/// top-level or inside metadata. Validate before defaults or inference can
+/// turn an invalid constrained template into an unconstrained prompt.
+pub(super) fn normalize_prompt(data: Value) -> Result<Prompt> {
+    let Value::Object(mut fields) = data else { return Err(INVALID) };
+    let metadata = match fields.remove("metadata") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(metadata)) => metadata,
+        _ => return Err(INVALID),
+    };
+    let mut normalized = Map::new();
+    let aliases: &[(&str, &[&str])] = &[
+        ("id", &["id"]), ("title", &["title"]), ("content", &["content"]),
+        ("description", &["description"]), ("category", &["category"]), ("tags", &["tags"]),
+        ("variables", &["variables"]), ("featured", &["featured"]),
+        ("version", &["version"]), ("author", &["author"]), ("twitter", &["twitter"]),
+        ("difficulty", &["difficulty"]), ("estimatedTokens", &["estimatedTokens", "estimated_tokens"]),
+        ("created", &["created", "created_at", "createdAt"]), ("updatedAt", &["updatedAt", "updated_at"]),
+        ("whenToUse", &["whenToUse", "when_to_use"]), ("tips", &["tips"]),
+        ("examples", &["examples"]), ("changelog", &["changelog"]), ("saved_at", &["saved_at", "savedAt"]),
+    ];
+    for (name, aliases) in aliases {
+        let value = aliases.iter().find_map(|key| fields.get(*key).filter(|v| !v.is_null()))
+            .or_else(|| {
+                if matches!(*name, "id" | "title" | "content") { None }
+                else { aliases.iter().find_map(|key| metadata.get(*key).filter(|v| !v.is_null())) }
+            });
+        if let Some(value) = value {
+            normalized.insert((*name).to_owned(), value.clone());
+        }
+    }
+    if let Some(version) = normalized.get_mut("version") {
+        if version.is_number() {
+            let number = version.as_f64().filter(|n| n.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(n))
+                .ok_or(INVALID)?;
+            *version = Value::String(format!("{number:.0}"));
+        }
+    }
+    if let Some(variables) = normalized.get("variables") {
+        let mut names = HashSet::new();
+        for variable in variables.as_array().ok_or(INVALID)? {
+            let variable = variable.as_object().ok_or(INVALID)?;
+            let name = variable.get("name").and_then(Value::as_str).ok_or(INVALID)?;
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                || !names.insert(name)
+                || !variable.get("label").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+                || !matches!(variable.get("type").and_then(Value::as_str), Some("text" | "multiline" | "select" | "file" | "path"))
+                || variable.get("required").is_some_and(|value| !value.is_boolean())
+                || ["default", "description"].iter().any(|key| variable.get(*key).is_some_and(|value| !value.is_string()))
+                || variable.get("options").is_some_and(|value| !value.as_array().is_some_and(|values| values.iter().all(Value::is_string)))
+            {
+                return Err(INVALID);
+            }
+        }
+    }
+    let mut prompt: Prompt = serde_json::from_value(Value::Object(normalized)).map_err(|_| INVALID)?;
+    if !safe_id(&prompt.id) || prompt.title.trim().is_empty() || prompt.content.trim().is_empty()
+        || prompt.metadata.estimated_tokens.as_ref().is_some_and(|value| !value.as_f64().is_some_and(|n| n > 0.0))
+        || [&prompt.metadata.created, &prompt.metadata.updated_at, &prompt.saved_at].iter()
+            .any(|value| value.as_deref().is_some_and(|value| !valid_date(value)))
+        || prompt.metadata.changelog.iter().any(|change| {
+            change.version.split('.').count() != 3
+                || change.version.split('.').any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+                || change.date.len() != 10 || !valid_date(&change.date) || change.summary.trim().is_empty()
+        })
+    {
+        return Err(INVALID);
+    }
+    for variable in &mut prompt.variables {
+        if variable.var_type == VariableType::Select && !variable.options.is_empty()
+            && variable.default.as_ref().is_some_and(|default| !default.is_empty() && !variable.options.contains(default))
+        {
             return Err(INVALID);
         }
-        let category = self.category.unwrap_or_default().to_lowercase();
-        let category = match category.as_str() {
-            "ideation" | "documentation" | "automation" | "refactoring" | "testing"
-            | "debugging" | "communication" => category,
-            _ => "workflow".to_owned(),
-        };
-        let content = if include_body { self.content } else { String::new() };
-        let mut prompt = Prompt::new(self.id, self.title, content);
-        prompt.description = self.description;
-        prompt.category = Some(category);
-        prompt.tags = self.tags;
-        prompt.featured = self.featured
-            .or_else(|| self.metadata.and_then(|m| m.featured))
-            .unwrap_or(false);
-        Ok(Record {
-            prompt,
-            sources: self.sources,
-            public: false,
-        })
+        // A server-authored path is not permission to read a local file.
+        // Keep its type/required constraint; the caller can supply --NAME=path.
+        if variable.var_type == VariableType::File {
+            if matches!(variable.name.as_str(), "CWD" | "PROJECT_NAME" | "GIT_BRANCH") {
+                return Err(INVALID);
+            }
+            variable.default = None;
+        }
     }
+    prompt.id = canonical_id(&prompt.id);
+    let category = prompt.category.unwrap_or_default().to_lowercase();
+    prompt.category = Some(match category.as_str() {
+        "ideation" | "documentation" | "automation" | "refactoring" | "testing"
+        | "debugging" | "communication" => category,
+        _ => "workflow".to_owned(),
+    });
+    prompt.variables = prompt_variables(&prompt);
+    Ok(prompt)
+}
+
+fn bookmark_metadata(row: &Value) -> Result<Value> {
+    let mut bookmark = Map::new();
+    if let Some(tags) = row.get("tags") {
+        if !tags.as_array().is_some_and(|tags| tags.len() <= 10 && tags.iter().all(Value::is_string)) {
+            return Err(INVALID);
+        }
+        bookmark.insert("tags".into(), tags.clone());
+    }
+    if let Some(rating) = row.get("personalRating") {
+        if !rating.is_null() && !rating.as_f64().is_some_and(|n| (0.0..=5.0).contains(&n) && (n * 2.0).fract() == 0.0) {
+            return Err(INVALID);
+        }
+        bookmark.insert("personalRating".into(), rating.clone());
+    }
+    Ok(Value::Object(bookmark))
 }
 
 fn public_bookmark(id: &str, db: &mut Option<Database>) -> Result<Prompt> {
@@ -323,23 +430,30 @@ fn public_bookmark(id: &str, db: &mut Option<Database>) -> Result<Prompt> {
 }
 
 pub(super) fn records(mine: bool, saved: bool, pack: bool) -> Result<Records> {
-    load_records(mine, saved, pack, true)
+    records_with_reader(Reader::new()?, mine, saved, pack)
 }
 
-fn load_records(mine: bool, saved: bool, pack: bool, include_body: bool) -> Result<Records> {
-    let mut reader = Reader::new()?;
+pub(super) fn records_with_reader(reader: Reader, mine: bool, saved: bool, pack: bool) -> Result<Records> {
+    load_records(reader, mine, saved, pack, true)
+}
+
+fn load_records(mut reader: Reader, mine: bool, saved: bool, pack: bool, include_body: bool) -> Result<Records> {
     let mut entries: Vec<Record> = Vec::new();
     let mut index = HashMap::new();
     if mine || pack {
         reader.read("prompts", |row| {
-            let prompt: LibraryPrompt = serde_json::from_value(row).map_err(|_| INVALID)?;
-            if prompt.sources.is_empty()
-                || prompt.sources.iter().collect::<HashSet<_>>().len() != prompt.sources.len()
-                || prompt.source.is_some_and(|s| !prompt.sources.contains(&s))
+            let membership = Membership::deserialize(&row).map_err(|_| INVALID)?;
+            if membership.sources.is_empty()
+                || membership.sources.iter().collect::<HashSet<_>>().len() != membership.sources.len()
+                || membership.source.is_some_and(|s| !membership.sources.contains(&s))
             {
                 return Err(INVALID);
             }
-            let mut entry = prompt.into_record(include_body)?;
+            let mut prompt = normalize_prompt(row)?;
+            if !include_body {
+                prompt.content.clear();
+            }
+            let mut entry = Record { prompt, sources: membership.sources, public: false, bookmark: None };
             if index
                 .insert(entry.prompt.id.clone(), entries.len())
                 .is_some()
@@ -362,21 +476,24 @@ fn load_records(mine: bool, saved: bool, pack: bool, include_body: bool) -> Resu
                 .filter(|id| safe_id(id))
                 .ok_or(INVALID)?
                 .to_owned();
-            if !seen.insert(id.clone())
-                || !row["savedAt"]
-                    .as_str()
-                    .is_some_and(|s| DateTime::parse_from_rfc3339(s).is_ok())
-            {
+            let id = canonical_id(&id);
+            let saved_at = row["savedAt"].as_str()
+                .filter(|s| DateTime::parse_from_rfc3339(s).is_ok()).ok_or(INVALID)?.to_owned();
+            if !seen.insert(id.clone()) {
                 return Err(INVALID);
             }
+            let bookmark = bookmark_metadata(&row)?;
             let pos = index.get(&id).copied();
             let details = row.get_mut("prompt").ok_or(INVALID)?.take();
             if !details.is_null() {
-                let prompt: LibraryPrompt = serde_json::from_value(details).map_err(|_| INVALID)?;
+                let mut prompt = normalize_prompt(details)?;
                 if prompt.id != id {
                     return Err(INVALID);
                 }
-                let prompt = prompt.into_record(include_body)?.prompt;
+                if !include_body {
+                    prompt.content.clear();
+                }
+                prompt.saved_at = Some(saved_at.clone());
                 if let Some(i) = pos {
                     entries[i].prompt = prompt;
                 } else {
@@ -384,10 +501,12 @@ fn load_records(mine: bool, saved: bool, pack: bool, include_body: bool) -> Resu
                         prompt,
                         sources: vec![Source::Saved],
                         public: false,
+                        bookmark: Some(bookmark.clone()),
                     });
                 }
             } else if pos.is_none() {
                 let mut prompt = public_bookmark(&id, &mut db)?;
+                prompt.saved_at = Some(saved_at.clone());
                 if !include_body {
                     prompt.content.clear();
                 }
@@ -395,10 +514,13 @@ fn load_records(mine: bool, saved: bool, pack: bool, include_body: bool) -> Resu
                     prompt,
                     sources: vec![Source::Saved],
                     public: true,
+                    bookmark: Some(bookmark.clone()),
                 });
             }
             if let Some(i) = pos {
                 entries[i].sources.push(Source::Saved);
+                entries[i].prompt.saved_at = Some(saved_at);
+                entries[i].bookmark = Some(bookmark);
             }
             Ok(())
         })?;
@@ -408,11 +530,11 @@ fn load_records(mine: bool, saved: bool, pack: bool, include_body: bool) -> Resu
         (mine && e.sources.contains(&Source::Mine)) || (saved && e.sources.contains(&Source::Saved))
             || (pack && e.sources.contains(&Source::Pack))
     });
-    Ok(Records { records: entries, reader })
+    Ok(Records { records: entries, access: reader.access, base: reader.base, last_sync: None })
 }
 
 pub(super) fn entries(mine: bool, saved: bool) -> Result<Vec<Entry>> {
-    Ok(load_records(mine, saved, false, false)?.records.into_iter().map(|record| Entry {
+    Ok(load_records(Reader::new()?, mine, saved, false, false)?.records.into_iter().map(|record| Entry {
         summary: PromptSummary::from(&record.prompt),
         sources: record.sources,
     }).collect())

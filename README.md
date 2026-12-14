@@ -372,8 +372,8 @@ to the consuming command, for example `jfp show idea-wizard --prompt-source regi
 Registry lookups use the installed public catalog and work offline; the default
 lookup and `--prompt-source local` continue to include local overrides.
 Ordinary searches and `--local` use the installed catalog without signing in or
-contacting the account service. Offline account snapshots remain a Bun CLI
-feature; native account searches require a connection.
+contacting the account service. Use `jfp sync` to make your account library
+available to explicit offline commands as described below.
 
 Native exports accept account prompt IDs alongside public/local IDs. The default
 lookup tries the installed catalog first, then a user document for UUIDs, and
@@ -391,6 +391,52 @@ Private documents stay out of the installed SQLite catalog, retain their account
 attribution, and are checked against the active session before publication.
 `--all`, curated bundles, and workflows continue to use the installed catalog;
 account exports require explicit prompt IDs.
+
+### Native account sync and offline use
+
+The Rust CLI downloads a complete owned, saved, and pack library with `jfp sync`.
+It keeps full template definitions, including authored input constraints and
+guidance, in a separate private SQLite snapshot. Every page must validate before
+the new snapshot replaces the previous one. A failed download or a session
+change leaves the last complete snapshot usable; a successful empty download
+removes stale entries.
+
+```bash
+jfp sync
+jfp sync --status --json
+jfp list --saved --offline
+jfp search "release review" --mine --saved --offline --json
+jfp search "release review" --all --offline
+```
+
+Offline search results return `promptSource: "cache"`. Pass that source to
+`show`, `render`, `copy`, or `export` to use the exact cached template without a
+network request or a local scratchpad override. For an ID stored in `PROMPT_ID`:
+
+```bash
+jfp show "$PROMPT_ID" --prompt-source cache --json
+jfp render "$PROMPT_ID" --prompt-source cache --PROJECT=Atlas
+jfp export "$PROMPT_ID" --prompt-source cache --inputs inputs.json --stdout
+```
+
+Each native snapshot is bound to its API endpoint and account. Stored login
+sessions keep their snapshot across token rotation; an environment `JFP_TOKEN`
+gets its own one-way fingerprint. Offline reads can use an expired local session
+without trying to refresh it. They require a matching complete snapshot and
+check that the selected session has not changed before returning private data.
+Run `jfp sync` online when the requested account has no complete snapshot.
+Use `jfp sync --force` to repair an incomplete or invalid snapshot row; the
+replacement still requires a complete successful download.
+
+Native snapshots live under the configured `library/native/` directory. They do
+not enter the public `jfp.db`, its JSONL backups, or the Bun CLI's JSON snapshot.
+The native commands use explicit offline selection; they do not hide rejected
+online requests by silently substituting cached data.
+
+Account template constraints are validated for both online and cached use.
+Server-authored file defaults are discarded: provide a file path explicitly
+when preparing a file input, so downloading a template cannot choose a file on
+your machine.
 
 ### Local Markdown prompts
 

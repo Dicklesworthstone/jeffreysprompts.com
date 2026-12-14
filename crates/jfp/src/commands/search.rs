@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use serde::Serialize;
 use serde_json::json;
 
-use super::auth::{Failure, finish};
+use super::auth::finish;
 use super::library::{self, Source};
 use crate::storage::Database;
 use crate::types::PromptSummary;
@@ -53,6 +53,8 @@ struct SearchOutput {
     authenticated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     offline: Option<bool>,
+    #[serde(rename = "lastSync", skip_serializing_if = "Option::is_none")]
+    last_sync: Option<String>,
 }
 
 fn fail(code: &str, message: impl std::fmt::Display, use_json: bool) -> ExitCode {
@@ -79,18 +81,21 @@ pub fn run(query: &str, limit: usize, category: Option<&str>, tags: &[String], s
     if scope.local && (personal || scope.offline) {
         return fail("invalid_scope", "--local cannot be combined with --mine, --saved, --all, or --offline.", use_json);
     }
-    if scope.offline && personal {
-        return finish(Err(Failure(
-            "offline_scope_unavailable",
-            "The native CLI does not yet maintain an offline account snapshot. Search your account online, or use --local to search the installed public and local catalog.",
-        )), use_json);
-    }
-
     // Account downloads are explicit. An ordinary search and --local keep
     // their existing offline behavior, without opening or refreshing a session.
     let mut account = if personal {
-        match library::records(scope.mine || scope.all, scope.saved || scope.all, scope.all) {
-            Ok(records) => Some(records),
+        let records = if scope.offline {
+            super::sync::load()
+        } else {
+            library::records(scope.mine || scope.all, scope.saved || scope.all, scope.all)
+        };
+        match records {
+            Ok(mut records) => {
+                records.records.retain(|record| scope.all
+                    || (scope.mine && record.sources.contains(&Source::Mine))
+                    || (scope.saved && record.sources.contains(&Source::Saved)));
+                Some(records)
+            }
             Err(error) => return finish(Err(error), use_json),
         }
     } else {
@@ -121,7 +126,9 @@ pub fn run(query: &str, limit: usize, category: Option<&str>, tags: &[String], s
             } else {
                 "pack"
             };
-            let prompt_source = if record.public {
+            let prompt_source = if scope.offline {
+                Some("cache")
+            } else if record.public {
                 Some("registry")
             } else if record.sources.contains(&Source::Mine) {
                 Some("user")
@@ -175,8 +182,9 @@ pub fn run(query: &str, limit: usize, category: Option<&str>, tags: &[String], s
                 .collect(),
             query: query.to_string(),
             count: result_count,
-            authenticated: personal,
+            authenticated: personal && !scope.offline,
             offline: scope.offline.then_some(true),
+            last_sync: account.as_ref().and_then(|records| records.last_sync.clone()),
         };
         match serde_json::to_string_pretty(&output) {
             Ok(json) => println!("{}", json),
