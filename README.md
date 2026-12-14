@@ -431,8 +431,16 @@ replacement still requires a complete successful download.
 
 Native snapshots live under the configured `library/native/` directory. They do
 not enter the public `jfp.db`, its JSONL backups, or the Bun CLI's JSON snapshot.
-The native commands use explicit offline selection; they do not hide rejected
-online requests by silently substituting cached data.
+Account discovery (`list --mine/--saved` and `search --mine/--saved/--all`)
+also uses a complete matching snapshot when a library request loses its
+connection or receives a server error. Results explicitly report `offline`,
+`lastSync`, a cache warning, and `promptSource: "cache"`; human output includes
+the snapshot date. Partial online pages are discarded together before cached
+results are selected, and discovery never overwrites the saved snapshot.
+Authorization failures, rate limits, redirects, malformed responses, and
+account changes remain errors. A successful empty online response remains
+empty. Rendering, exporting, mutations, and synchronization retain their
+explicit source and online/offline selection.
 
 Account template constraints are validated for both online and cached use.
 Server-authored file defaults are discarded: provide a file path explicitly

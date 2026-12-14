@@ -55,6 +55,8 @@ struct SearchOutput {
     offline: Option<bool>,
     #[serde(rename = "lastSync", skip_serializing_if = "Option::is_none")]
     last_sync: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<&'static str>,
 }
 
 fn fail(code: &str, message: impl std::fmt::Display, use_json: bool) -> ExitCode {
@@ -83,14 +85,21 @@ pub fn run(query: &str, limit: usize, category: Option<&str>, tags: &[String], s
     }
     // Account downloads are explicit. An ordinary search and --local keep
     // their existing offline behavior, without opening or refreshing a session.
+    let mut warning = None;
     let mut account = if personal {
         let records = if scope.offline {
-            super::sync::load()
+            super::sync::load().map(|records| (records, None))
         } else {
-            library::records(scope.mine || scope.all, scope.saved || scope.all, scope.all)
+            library::discover(
+                scope.mine || scope.all,
+                scope.saved || scope.all,
+                scope.all,
+                true,
+            )
         };
         match records {
-            Ok(mut records) => {
+            Ok((mut records, notice)) => {
+                warning = notice;
                 records.records.retain(|record| scope.all
                     || (scope.mine && record.sources.contains(&Source::Mine))
                     || (scope.saved && record.sources.contains(&Source::Saved)));
@@ -101,6 +110,9 @@ pub fn run(query: &str, limit: usize, category: Option<&str>, tags: &[String], s
     } else {
         None
     };
+    let using_cache = account
+        .as_ref()
+        .is_some_and(|records| records.last_sync.is_some());
 
     // Reuse exactly the public BM25/filter/typo implementation in a temporary
     // in-memory catalog. Private documents never enter the installed jfp.db.
@@ -126,7 +138,7 @@ pub fn run(query: &str, limit: usize, category: Option<&str>, tags: &[String], s
             } else {
                 "pack"
             };
-            let prompt_source = if scope.offline {
+            let prompt_source = if using_cache {
                 Some("cache")
             } else if record.public {
                 Some("registry")
@@ -182,15 +194,25 @@ pub fn run(query: &str, limit: usize, category: Option<&str>, tags: &[String], s
                 .collect(),
             query: query.to_string(),
             count: result_count,
-            authenticated: personal && !scope.offline,
-            offline: scope.offline.then_some(true),
+            authenticated: personal && !using_cache,
+            offline: (scope.offline || using_cache).then_some(true),
             last_sync: account.as_ref().and_then(|records| records.last_sync.clone()),
+            warning,
         };
         match serde_json::to_string_pretty(&output) {
             Ok(json) => println!("{}", json),
             Err(error) => return fail("serialization_error", error, use_json),
         }
     } else {
+        if let Some(warning) = warning {
+            eprintln!("{warning}");
+        }
+        if let Some(synced_at) = account
+            .as_ref()
+            .and_then(|records| records.last_sync.as_deref())
+        {
+            eprintln!("Library last synced: {synced_at}");
+        }
         if results.is_empty() {
             println!("No results found for \"{}\"", query);
         } else {

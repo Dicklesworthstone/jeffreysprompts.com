@@ -465,13 +465,20 @@ fn read_path(path: &Path, key: &str) -> Result<Option<Snapshot>> {
 pub(super) fn load() -> Result<Records> {
     let access = Access::offline()?;
     let base = library::base_url()?;
-    let key = access.cache_key(&base);
+    load_for(&access, &base)
+}
+
+/// Read a snapshot for the exact session that attempted an online operation.
+/// A new login must never be substituted when discovery falls back to cache.
+pub(super) fn load_for(access: &Access, base: &str) -> Result<Records> {
+    access.check()?;
+    let key = access.cache_key(base);
     let snapshot = read_path(&cache_path(&key)?, &key)?.ok_or(UNAVAILABLE)?;
     access.check()?;
     Ok(Records {
         records: snapshot.records,
-        access,
-        base,
+        access: access.clone(),
+        base: base.to_owned(),
         last_sync: Some(snapshot.synced_at),
     })
 }

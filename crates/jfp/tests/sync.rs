@@ -74,6 +74,11 @@ fn server(count: usize, mut handler: impl FnMut(usize, &str, &str) -> (u16, Valu
                 .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
                 .map(|(_, value)| value.trim()).unwrap_or("");
             let (status, data) = handler(n, request[1], bearer);
+            // Simulate a connection lost before headers, including a session
+            // replacement while the request was in flight.
+            if status == 0 {
+                continue;
+            }
             let body = data.to_string();
             write!(stream, "HTTP/1.1 {status} Status\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         }
@@ -144,6 +149,354 @@ fn databases(root: &Path) -> Vec<PathBuf> {
 
 fn assert_no_requests(listener: &TcpListener) {
     assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+}
+
+#[test]
+fn discovery_uses_a_complete_snapshot_during_outages_and_reports_its_age_and_source() {
+    let dir = tempdir().unwrap();
+    session(dir.path(), "user-a", "sync-token-a", false);
+    let (base, worker) = server(7, |n, path, bearer| {
+        assert_eq!(bearer, "Bearer sync-token-a");
+        match n {
+            0 => (
+                200,
+                page(
+                    "prompts",
+                    1,
+                    2,
+                    vec![
+                        prompt(MINE, &["mine"], "Owned fallbackneedle content."),
+                        prompt(PACK, &["pack"], "Pack fallbackneedle content."),
+                    ],
+                ),
+            ),
+            1 => (
+                200,
+                page("saved", 1, 1, vec![bookmark("idea-wizard", Value::Null)]),
+            ),
+            2..=5 => (
+                503,
+                json!({"error":"sync-token-server-detail-must-stay-private"}),
+            ),
+            _ => {
+                assert!(path.starts_with("/api/cli/prompts?"));
+                (200, page("prompts", 1, 0, vec![]))
+            }
+        }
+    });
+    let synced = run(dir.path(), &base, None, &["sync"], true);
+    for (scope, expected) in [("--mine", MINE), ("--saved", "idea-wizard")] {
+        let listed = run(
+            dir.path(),
+            &base,
+            None,
+            &["list", scope, "--limit", "1"],
+            true,
+        );
+        assert_eq!(
+            ids(&listed, "prompts"),
+            BTreeSet::from([expected.to_owned()])
+        );
+        assert_eq!(listed["source"], "cache");
+        assert_eq!(listed["promptSource"], "cache");
+        assert_eq!(listed["offline"], true);
+        assert_eq!(listed["lastSync"], synced["lastSync"]);
+        assert!(
+            listed["warning"]
+                .as_str()
+                .unwrap()
+                .contains("last complete synced library")
+        );
+        if scope == "--saved" {
+            assert_eq!(listed["prompts"][0]["bookmark"]["personalRating"], 4.5);
+        }
+    }
+    for (scope, query, expected) in [
+        (
+            "--all",
+            "fallbackneedle",
+            BTreeSet::from([MINE.to_owned(), PACK.to_owned()]),
+        ),
+        (
+            "--saved",
+            "scrutiny",
+            BTreeSet::from(["idea-wizard".to_owned()]),
+        ),
+    ] {
+        let found = run(dir.path(), &base, None, &["search", query, scope], true);
+        assert_eq!(ids(&found, "results"), expected);
+        assert_eq!(found["authenticated"], false);
+        assert_eq!(found["offline"], true);
+        assert_eq!(found["lastSync"], synced["lastSync"]);
+        assert!(found["warning"].is_string());
+        assert!(
+            found["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["promptSource"] == "cache")
+        );
+    }
+    // An authoritative empty response must win over a nonempty older snapshot.
+    let online = run(dir.path(), &base, None, &["list", "--mine"], true);
+    assert_eq!(online["count"], 0);
+    assert_eq!(online["source"], "premium");
+    assert!(online.get("offline").is_none() && online.get("warning").is_none());
+    let listener = worker.join().unwrap();
+    let status = run(dir.path(), &base, None, &["sync", "--status"], true);
+    assert_eq!(status["lastSync"], synced["lastSync"]);
+    assert_eq!(status["promptCount"], 3);
+    let explicit = run(
+        dir.path(),
+        &base,
+        None,
+        &["list", "--mine", "--offline"],
+        true,
+    );
+    assert!(explicit.get("warning").is_none());
+    assert_no_requests(&listener);
+}
+
+#[test]
+fn discovery_recovers_from_connection_failure_without_an_offline_flag() {
+    let dir = tempdir().unwrap();
+    session(dir.path(), "user-a", "sync-token-a", false);
+    let (base, worker) = server(2, |n, _, _| {
+        if n == 0 {
+            (
+                200,
+                page(
+                    "prompts",
+                    1,
+                    1,
+                    vec![prompt(MINE, &["mine"], "Cached fallbackneedle.")],
+                ),
+            )
+        } else {
+            (200, page("saved", 1, 0, vec![]))
+        }
+    });
+    run(dir.path(), &base, None, &["sync"], true);
+    drop(worker.join().unwrap());
+    let listed = run(
+        dir.path(),
+        &base,
+        None,
+        &["list", "--mine", "--category", "testing", "--tag", "review"],
+        true,
+    );
+    assert_eq!(ids(&listed, "prompts"), BTreeSet::from([MINE.to_owned()]));
+    assert_eq!(listed["source"], "cache");
+    let found = run(
+        dir.path(),
+        &base,
+        None,
+        &["search", "fallbackneedle", "--mine"],
+        true,
+    );
+    assert_eq!(ids(&found, "results"), BTreeSet::from([MINE.to_owned()]));
+    assert_eq!(found["offline"], true);
+}
+
+#[test]
+fn failed_online_pagination_cannot_mix_fresh_partial_records_into_the_cached_library() {
+    let dir = tempdir().unwrap();
+    session(dir.path(), "user-a", "sync-token-a", false);
+    let (base, worker) = server(4, |n, path, _| match n {
+        0 => (
+            200,
+            page(
+                "prompts",
+                1,
+                1,
+                vec![prompt(MINE, &["mine"], "Original fallbackneedle.")],
+            ),
+        ),
+        1 => (200, page("saved", 1, 0, vec![])),
+        2 => (
+            200,
+            page(
+                "prompts",
+                1,
+                3,
+                vec![
+                    prompt(MINE, &["mine"], "Uncommitted replacement fallbackneedle."),
+                    prompt(REMOVED, &["mine"], "Uncommitted new fallbackneedle."),
+                ],
+            ),
+        ),
+        _ => {
+            assert!(path.contains("page=2"));
+            (502, json!({"ok":false}))
+        }
+    });
+    let synced = run(dir.path(), &base, None, &["sync"], true);
+    let found = run(
+        dir.path(),
+        &base,
+        None,
+        &["search", "fallbackneedle", "--mine"],
+        true,
+    );
+    assert_eq!(ids(&found, "results"), BTreeSet::from([MINE.to_owned()]));
+    assert_eq!(found["lastSync"], synced["lastSync"]);
+    let listener = worker.join().unwrap();
+    assert_eq!(
+        run(
+            dir.path(),
+            &base,
+            None,
+            &["show", MINE, "--prompt-source", "cache"],
+            true
+        )["content"],
+        "Original fallbackneedle."
+    );
+    assert_no_requests(&listener);
+}
+
+#[test]
+fn discovery_never_masks_rejection_redirect_rate_limits_or_invalid_records_with_cache() {
+    let dir = tempdir().unwrap();
+    let cases = [
+        (401, "not_authenticated"),
+        (403, "premium_required"),
+        (400, "api_error"),
+        (404, "api_error"),
+        (429, "api_error"),
+        (302, "api_error"),
+        (200, "invalid_response"),
+    ];
+    let (base, worker) = server(2 + cases.len() * 2, move |n, _, _| match n {
+        0 => (
+            200,
+            page(
+                "prompts",
+                1,
+                1,
+                vec![prompt(MINE, &["mine"], "Cached fallbackneedle.")],
+            ),
+        ),
+        1 => (200, page("saved", 1, 0, vec![])),
+        _ => (
+            cases[(n - 2) / 2].0,
+            json!({"error":"sync-token-sensitive-server-response"}),
+        ),
+    });
+    let token = Some("sync-token-env-a");
+    run(dir.path(), &base, token, &["sync"], true);
+    for (_, code) in cases {
+        for args in [
+            &["list", "--mine"][..],
+            &["search", "fallbackneedle", "--mine"][..],
+        ] {
+            let failed = run(dir.path(), &base, token, args, false);
+            assert_eq!(failed["code"], code);
+            assert!(failed.get("prompts").is_none() && failed.get("results").is_none());
+            assert!(failed.get("warning").is_none());
+        }
+    }
+    assert_no_requests(&worker.join().unwrap());
+}
+
+#[test]
+fn fallback_requires_a_complete_snapshot_for_the_exact_account_and_api() {
+    let dir = tempdir().unwrap();
+    session(dir.path(), "user-a", "sync-token-a", false);
+    let (base, worker) = server(4, |n, _, _| match n {
+        0 => (
+            200,
+            page(
+                "prompts",
+                1,
+                1,
+                vec![prompt(MINE, &["mine"], "Cached fallbackneedle.")],
+            ),
+        ),
+        1 => (200, page("saved", 1, 0, vec![])),
+        _ => (503, json!({"ok":false})),
+    });
+    run(dir.path(), &base, None, &["sync"], true);
+    let (other_api, other_worker) = server(1, |_, _, _| (503, json!({"ok":false})));
+    assert_eq!(
+        run(dir.path(), &other_api, None, &["list", "--mine"], false)["code"],
+        "offline_scope_unavailable"
+    );
+    assert_no_requests(&other_worker.join().unwrap());
+    assert_eq!(
+        run(
+            dir.path(),
+            &base,
+            Some("sync-token-different-account"),
+            &["search", "fallbackneedle", "--mine"],
+            false
+        )["code"],
+        "offline_scope_unavailable"
+    );
+    let db = rusqlite::Connection::open(&databases(dir.path())[0]).unwrap();
+    db.execute("UPDATE account_snapshot SET mine_complete=0", [])
+        .unwrap();
+    drop(db);
+    assert_eq!(
+        run(dir.path(), &base, None, &["list", "--mine"], false)["code"],
+        "offline_scope_unavailable"
+    );
+    assert_no_requests(&worker.join().unwrap());
+}
+
+#[test]
+fn a_connection_failure_during_account_replacement_cannot_disclose_either_snapshot() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().to_owned();
+    let (base, worker) = server(5, move |n, _, bearer| match n {
+        0 => (
+            200,
+            page(
+                "prompts",
+                1,
+                1,
+                vec![prompt(MINE, &["mine"], "First account fallbackneedle.")],
+            ),
+        ),
+        2 => (
+            200,
+            page(
+                "prompts",
+                1,
+                1,
+                vec![prompt(BOTH, &["mine"], "Second account fallbackneedle.")],
+            ),
+        ),
+        1 | 3 => (200, page("saved", 1, 0, vec![])),
+        _ => {
+            assert_eq!(bearer, "Bearer sync-token-a");
+            session(&root, "user-b", "sync-token-b", false);
+            (0, Value::Null)
+        }
+    });
+    session(dir.path(), "user-a", "sync-token-a", false);
+    run(dir.path(), &base, None, &["sync"], true);
+    session(dir.path(), "user-b", "sync-token-b", false);
+    run(dir.path(), &base, None, &["sync"], true);
+    session(dir.path(), "user-a", "sync-token-a", false);
+    let failed = run(
+        dir.path(),
+        &base,
+        None,
+        &["search", "fallbackneedle", "--mine"],
+        false,
+    );
+    assert_eq!(failed["code"], "session_changed");
+    assert!(failed.get("results").is_none());
+    let listener = worker.join().unwrap();
+    let current = run(
+        dir.path(),
+        &base,
+        None,
+        &["show", BOTH, "--prompt-source", "cache"],
+        true,
+    );
+    assert_eq!(current["content"], "Second account fallbackneedle.");
+    assert_no_requests(&listener);
 }
 
 #[test]

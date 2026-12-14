@@ -52,27 +52,39 @@ pub fn run(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    let cached = if offline && (mine || saved) {
-        match super::sync::load() {
-            Ok(records) => Some(records),
+    let mut warning = None;
+    let account = if mine || saved {
+        let result = if offline {
+            super::sync::load().map(|records| (records, None))
+        } else {
+            super::library::discover(mine, saved, false, false)
+        };
+        match result {
+            Ok((records, notice)) => {
+                warning = notice;
+                Some(records)
+            }
             Err(error) => return finish(Err(error), use_json),
         }
     } else {
         None
     };
-    let mut prompts = if let Some(cached) = &cached {
-        cached.records.iter()
-            .filter(|record| (mine && record.sources.contains(&super::library::Source::Mine))
-                || (saved && record.sources.contains(&super::library::Source::Saved)))
+    let using_cache = account
+        .as_ref()
+        .is_some_and(|records| records.last_sync.is_some());
+    let mut prompts = if let Some(account) = &account {
+        account
+            .records
+            .iter()
+            .filter(|record| {
+                (mine && record.sources.contains(&super::library::Source::Mine))
+                    || (saved && record.sources.contains(&super::library::Source::Saved))
+            })
             .map(|record| Entry {
                 summary: PromptSummary::from(&record.prompt), sources: record.sources.clone(),
                 bookmark: record.bookmark.clone(),
-            }).collect()
-    } else if mine || saved {
-        match super::library::entries(mine, saved) {
-            Ok(rows) => rows,
-            Err(error) => return finish(Err(error), use_json),
-        }
+            })
+            .collect()
     } else {
         // Keep the ordinary single-tag query on SQLite's membership index.
         let single_tag = match tags.as_slice() {
@@ -106,21 +118,47 @@ pub fn run(
         prompts.truncate(limit as usize);
     }
     let count = prompts.len();
-    if let Some(cached) = &cached {
-        if let Err(error) = cached.check() {
+    if let Some(account) = &account {
+        if let Err(error) = account.check() {
             return finish(Err(error), use_json);
         }
     }
     if use_json {
-        let source = if cached.is_some() { "cache" } else if mine || saved { "premium" } else { "local" };
+        let source = if using_cache {
+            "cache"
+        } else if mine || saved {
+            "premium"
+        } else {
+            "local"
+        };
         let mut output = serde_json::json!({"prompts":prompts, "count":count, "source":source});
-        if offline { output["offline"] = serde_json::json!(true); }
-        if let Some(cached) = &cached {
-            output["lastSync"] = serde_json::json!(cached.last_sync);
+        if offline || using_cache {
+            output["offline"] = serde_json::json!(true);
+        }
+        if using_cache {
+            output["lastSync"] = serde_json::json!(
+                account
+                    .as_ref()
+                    .and_then(|records| records.last_sync.as_deref())
+            );
             output["promptSource"] = serde_json::json!("cache");
         }
+        if let Some(warning) = warning {
+            output["warning"] = serde_json::json!(warning);
+        }
         println!("{output:#}");
-    } else if count == 0 {
+        return ExitCode::SUCCESS;
+    }
+    if let Some(warning) = warning {
+        eprintln!("{warning}");
+    }
+    if let Some(synced_at) = account
+        .as_ref()
+        .and_then(|records| records.last_sync.as_deref())
+    {
+        eprintln!("Library last synced: {synced_at}");
+    }
+    if count == 0 {
         println!("No prompts found.");
         if category.is_some() || tag.is_some() || featured {
             println!("Try different filters or run without filters.");

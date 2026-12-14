@@ -11,10 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::auth::{Access, Failure, Result, secure_web_url};
-use super::list::Entry;
 use super::render::prompt_variables;
 use crate::storage::Database;
-use crate::types::{Prompt, PromptSummary, VariableType};
+use crate::types::{Prompt, VariableType};
 
 const INVALID: Failure = Failure(
     "invalid_response",
@@ -69,6 +68,9 @@ pub(super) struct Reader {
     deadline: Instant,
     bytes: u64,
     retried: bool,
+    // Only transport failures and HTTP 5xx may use an existing discovery
+    // snapshot. Authorization, redirects and invalid data remain hard errors.
+    unavailable: bool,
 }
 
 /// Keep status and the full response together so a mutation can validate its
@@ -132,6 +134,7 @@ impl Reader {
             deadline,
             retried: false,
             bytes: 0,
+            unavailable: false,
         })
     }
 
@@ -190,6 +193,7 @@ impl Reader {
             return Ok(None);
         }
         if status != 200 {
+            self.unavailable = (500..600).contains(&status);
             return Err(NETWORK);
         }
         let body = self.read_json(response)?;
@@ -198,10 +202,12 @@ impl Reader {
     }
 
     fn send(&mut self, method: Method, route: &str, query: &[(&str, &str)], body: Option<&Value>) -> Result<Response> {
+        self.unavailable = false;
         let response = loop {
             self.access.check()?;
             let remaining = self.deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                self.unavailable = true;
                 return Err(NETWORK);
             }
             let mut request = self
@@ -213,7 +219,10 @@ impl Reader {
             if let Some(body) = body {
                 request = request.json(body);
             }
-            let response = request.send().map_err(|_| NETWORK)?;
+            let response = request.send().map_err(|_| {
+                self.unavailable = true;
+                NETWORK
+            })?;
             // A rejected request must not adopt a separate login that completed
             // while its response headers were in flight.
             self.access.check()?;
@@ -249,7 +258,10 @@ impl Reader {
         response
             .take(cap + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| NETWORK)?;
+            .map_err(|_| {
+                self.unavailable = true;
+                NETWORK
+            })?;
         if bytes.len() as u64 > cap {
             return Err(Failure(
                 "library_too_large",
@@ -489,17 +501,53 @@ fn public_bookmark(id: &str, db: &mut Option<Database>) -> Result<Prompt> {
         .ok_or_else(error)
 }
 
-pub(super) fn records(mine: bool, saved: bool, pack: bool) -> Result<Records> {
-    records_with_reader(Reader::new()?, mine, saved, pack)
+pub(super) fn records_with_reader(
+    mut reader: Reader,
+    mine: bool,
+    saved: bool,
+    pack: bool,
+) -> Result<Records> {
+    let records = read_records(&mut reader, mine, saved, pack, true)?;
+    Ok(Records {
+        records,
+        access: reader.access,
+        base: reader.base,
+        last_sync: None,
+    })
 }
 
-pub(super) fn records_with_reader(reader: Reader, mine: bool, saved: bool, pack: bool) -> Result<Records> {
-    load_records(reader, mine, saved, pack, true)
-}
-
-fn load_records(mut reader: Reader, mine: bool, saved: bool, pack: bool, include_body: bool) -> Result<Records> {
-    let records = read_records(&mut reader, mine, saved, pack, include_body)?;
-    Ok(Records { records, access: reader.access, base: reader.base, last_sync: None })
+/// Discovery may recover from an outage using the same account/API's complete
+/// snapshot. Details, mutations and synchronization never take this fallback.
+pub(super) fn discover(
+    mine: bool,
+    saved: bool,
+    pack: bool,
+    include_body: bool,
+) -> Result<(Records, Option<&'static str>)> {
+    let mut reader = Reader::new()?;
+    match read_records(&mut reader, mine, saved, pack, include_body) {
+        Ok(records) => Ok((
+            Records {
+                records,
+                access: reader.access,
+                base: reader.base,
+                last_sync: None,
+            },
+            None,
+        )),
+        Err(_) if reader.unavailable => {
+            // Keep the identity selected before HTTP. Re-reading a new session
+            // here could disclose a replacement account after an outage.
+            let cached = super::sync::load_for(&reader.access, &reader.base)?;
+            Ok((
+                cached,
+                Some(
+                    "The account service is unavailable. Showing the last complete synced library; changes since that sync may be missing.",
+                ),
+            ))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Download all scopes while retaining the same session and request budget.
@@ -601,12 +649,4 @@ fn read_records(reader: &mut Reader, mine: bool, saved: bool, pack: bool, includ
             || (pack && e.sources.contains(&Source::Pack))
     });
     Ok(entries)
-}
-
-pub(super) fn entries(mine: bool, saved: bool) -> Result<Vec<Entry>> {
-    Ok(load_records(Reader::new()?, mine, saved, false, false)?.records.into_iter().map(|record| Entry {
-        summary: PromptSummary::from(&record.prompt),
-        sources: record.sources,
-        bookmark: record.bookmark,
-    }).collect())
 }
