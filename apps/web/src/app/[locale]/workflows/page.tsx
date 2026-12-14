@@ -1,23 +1,70 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import Link from "next/link";
 import { useLocale } from "next-intl";
 import { localizeHref } from "@/i18n/config";
 import { WorkflowDetails } from "@/components/workflow-details";
 import { Sparkles, ArrowRight } from "lucide-react";
-import { WorkflowBuilder } from "@/components/workflow-builder";
+import { WorkflowBuilder, type WorkflowBuilderHandle } from "@/components/workflow-builder";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 import { trackHistoryView } from "@/lib/history/client";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
 import { useRegistry } from "@/contexts/registry-context";
+import { downloadWorkflow } from "@/lib/workflow-export";
+import { getSavedWorkflow, removeSavedWorkflow, saveWorkflow, useWorkflowLibrary, type SavedWorkflow } from "@/lib/workflow-library";
 
 export default function WorkflowsPage() {
   const { workflows } = useRegistry();
-  const [activeTab, setActiveTab] = useState<"builder" | "library">("builder");
+  const [activeTab, setActiveTab] = useState<"builder" | "saved" | "library">("builder");
+  const library = useWorkflowLibrary();
+  const builder = useRef<WorkflowBuilderHandle>(null);
+  const { success, error } = useToast();
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
+
+  function reportFailure(cause: unknown) {
+    const message = cause instanceof Error ? cause.message : "This workflow action could not be completed. Please try again.";
+    setLibraryError(message);
+    error("Workflow action failed", message);
+  }
+
+  function openSaved(entry: SavedWorkflow) {
+    try {
+      if (builder.current?.openSavedWorkflow(entry.id)) {
+        setLibraryError(null);
+        setActiveTab("builder");
+      }
+    } catch (cause) { reportFailure(cause); }
+  }
+
+  async function actOnSaved(entry: SavedWorkflow, action: "duplicate" | "remove" | "download") {
+    if (pendingId) return;
+    if (action === "remove" && !window.confirm(`Remove “${entry.workflow.title}” from My workflows? Your current editor and downloaded copies will be kept.`)) return;
+    setPendingId(entry.id);
+    setLibraryError(null);
+    try {
+      if (action === "remove") {
+        await removeSavedWorkflow({ id: entry.id, revision: entry.revision });
+        success("Workflow removed", entry.workflow.title);
+      } else {
+        const current = getSavedWorkflow(entry.id);
+        if (action === "duplicate") {
+          const copy = await saveWorkflow({ ...current.workflow, title: `Copy of ${current.workflow.title.slice(0, 192)}` });
+          success("Workflow duplicated", copy.workflow.title);
+        } else {
+          await downloadWorkflow(current.workflow, "json");
+          success("Workflow downloaded", "Editable JSON is ready to keep or import on another device.");
+        }
+      }
+    } catch (cause) { reportFailure(cause); }
+    finally { setPendingId(null); }
+  }
 
   return (
     <main className="min-h-screen py-16 px-4">
@@ -41,9 +88,10 @@ export default function WorkflowsPage() {
 
         {/* Tab Switcher */}
         <div className="flex justify-center mb-8">
-          <div className="inline-flex rounded-lg border border-neutral-200 dark:border-neutral-700 p-1">
+          <div className="inline-flex flex-wrap rounded-lg border border-neutral-200 dark:border-neutral-700 p-1">
             <button
               onClick={() => setActiveTab("builder")}
+              aria-pressed={activeTab === "builder"}
               className={cn(
                 "px-4 py-2 rounded-md text-sm font-medium transition-colors",
                 activeTab === "builder"
@@ -51,10 +99,23 @@ export default function WorkflowsPage() {
                   : "text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100"
               )}
             >
-              Build New
+              Builder
+            </button>
+            <button
+              onClick={() => setActiveTab("saved")}
+              aria-pressed={activeTab === "saved"}
+              className={cn(
+                "px-4 py-2 rounded-md text-sm font-medium transition-colors",
+                activeTab === "saved"
+                  ? "bg-violet-500 text-white"
+                  : "text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100"
+              )}
+            >
+              My workflows ({library.entries.length})
             </button>
             <button
               onClick={() => setActiveTab("library")}
+              aria-pressed={activeTab === "library"}
               className={cn(
                 "px-4 py-2 rounded-md text-sm font-medium transition-colors",
                 activeTab === "library"
@@ -68,17 +129,63 @@ export default function WorkflowsPage() {
         </div>
 
         {/* Content */}
-        {activeTab === "builder" ? (
+        {/* Keep the editor mounted while browsing the library so session inputs
+            and unfinished edits survive tab changes. */}
           <motion.div
+            hidden={activeTab !== "builder"}
+            role="region"
+            aria-label="Workflow editor"
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.1 }}
           >
             <Card className="p-6">
-              <WorkflowBuilder />
+              <WorkflowBuilder ref={builder} />
             </Card>
           </motion.div>
-        ) : (
+        {activeTab === "saved" && (
+          <div className="space-y-4" role="region" aria-label="Saved workflows">
+            <p className="text-sm text-muted-foreground">
+              Keep reusable workflows in this browser. Filled inputs stay in the editing session.
+              Download editable JSON to back up a workflow or move it to another device.
+            </p>
+            {(libraryError || library.storageError) && (
+              <p role="alert" className="text-sm text-red-600 dark:text-red-400">{libraryError || library.storageError}</p>
+            )}
+            {library.unreadableCount > 0 && (
+              <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
+                {library.unreadableCount} saved {library.unreadableCount === 1 ? "workflow could" : "workflows could"} not be read. Their stored data has been left unchanged.
+              </p>
+            )}
+            {!library.ready ? (
+              <p role="status" className="py-8 text-center text-muted-foreground">Loading saved workflows…</p>
+            ) : library.entries.length === 0 && !library.storageError && library.unreadableCount === 0 ? (
+              <Card className="p-8 text-center">
+                <h2 className="font-semibold">No saved workflows yet</h2>
+                <p className="mt-2 text-sm text-muted-foreground">Build or import a workflow, then choose Save to My workflows.</p>
+                <Button className="mt-4" variant="outline" onClick={() => setActiveTab("builder")}>Open builder</Button>
+              </Card>
+            ) : library.entries.map((entry) => (
+              <Card key={entry.id} className="p-6 space-y-4" role="article" aria-label={entry.workflow.title}>
+                <div>
+                  <h2 className="font-semibold text-lg">{entry.workflow.title}</h2>
+                  {entry.workflow.description && <p className="mt-1 text-sm text-muted-foreground">{entry.workflow.description}</p>}
+                  <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                    <Badge variant="secondary">{entry.workflow.steps.length} steps</Badge>
+                    <span>Saved {new Date(entry.updatedAt).toLocaleString()}</span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" onClick={() => openSaved(entry)} disabled={!!pendingId}>Open workflow</Button>
+                  <Button size="sm" variant="outline" onClick={() => actOnSaved(entry, "duplicate")} disabled={!!pendingId}>Duplicate</Button>
+                  <Button size="sm" variant="outline" onClick={() => actOnSaved(entry, "download")} disabled={!!pendingId}>Download editable JSON</Button>
+                  <Button size="sm" variant="ghost" onClick={() => actOnSaved(entry, "remove")} disabled={!!pendingId}>Remove</Button>
+                </div>
+              </Card>
+            ))}
+          </div>
+        )}
+        {activeTab === "library" && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}

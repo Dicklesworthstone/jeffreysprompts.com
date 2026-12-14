@@ -194,6 +194,26 @@ describe("useLocalStorage", () => {
   });
 
   describe("cross-tab synchronization", () => {
+    it("preserves an active editor when cross-tab synchronization is disabled", () => {
+      const { result } = renderHook(() => useLocalStorage("workflow-draft", "", { syncTabs: false }));
+      act(() => {
+        result.current[1]("My unfinished handoff notes");
+        vi.runAllTimers();
+      });
+      act(() => {
+        localStorage.setItem("workflow-draft", JSON.stringify("Another tab's draft"));
+        window.dispatchEvent(new StorageEvent("storage", {
+          key: "workflow-draft", newValue: JSON.stringify("Another tab's draft"),
+        }));
+      });
+      expect(result.current[0]).toBe("My unfinished handoff notes");
+      act(() => {
+        result.current[1]((value) => value + " — continued");
+        vi.runAllTimers();
+      });
+      expect(JSON.parse(localStorage.getItem("workflow-draft")!)).toBe("My unfinished handoff notes — continued");
+    });
+
     it("updates state when storage event fires", () => {
       const { result } = renderHook(() => useLocalStorage("sync-test", "initial"));
 

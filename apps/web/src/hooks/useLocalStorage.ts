@@ -38,9 +38,9 @@ import {
 export function useLocalStorage<T>(
   key: string,
   initialValue: T,
-  options: { debounceMs?: number } = {}
+  options: { debounceMs?: number; syncTabs?: boolean } = {}
 ): [T, (value: T | ((prev: T) => T)) => void, () => void] {
-  const { debounceMs = 300 } = options;
+  const { debounceMs = 300, syncTabs = true } = options;
   const pendingWrite = useRef<{
     key: string;
     timer: ReturnType<typeof setTimeout>;
@@ -105,7 +105,7 @@ export function useLocalStorage<T>(
   const subscribe = useCallback(
     (listener: () => void) => {
       listenersRef.current.add(listener);
-      if (typeof window === "undefined") {
+      if (typeof window === "undefined" || !syncTabs) {
         return () => listenersRef.current.delete(listener);
       }
       const handleStorage = (event: StorageEvent) => {
@@ -132,7 +132,7 @@ export function useLocalStorage<T>(
         window.removeEventListener("storage", handleStorage);
       };
     },
-    [key]
+    [key, syncTabs]
   );
 
   const storedValue = useSyncExternalStore(

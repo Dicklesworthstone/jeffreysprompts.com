@@ -12,6 +12,7 @@ import WorkflowPage from "@/app/[locale]/workflows/[id]/page";
 import { RegistryProvider } from "@/contexts/registry-context";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
+import { SAVED_WORKFLOW_PREFIX } from "@/lib/workflow-library";
 
 // ---------------------------------------------------------------------------
 // Mocks
@@ -172,6 +173,8 @@ vi.mock("@/lib/utils", () => ({
 describe("WorkflowBuilder", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
+    vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
     storedDraft = null;
     mockCopy.mockResolvedValue({ success: true });
     mockDownload.mockResolvedValue(undefined);
@@ -388,6 +391,15 @@ describe("WorkflowBuilder", () => {
     expect(saved).not.toContain("Second private project");
     expect(additionalPrompts.size).toBe(1);
     expect(additionalPrompts.get(shared.id)).toBe(shared);
+    fireEvent.click(screen.getByRole("button", { name: "Save to My workflows" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save changes" })).toBeInTheDocument());
+    const savedKey = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+      .find((item) => item?.startsWith(SAVED_WORKFLOW_PREFIX));
+    const savedWorkflow = localStorage.getItem(savedKey!)!;
+    expect(JSON.parse(savedWorkflow).workflow.steps).toHaveLength(2);
+    expect(savedWorkflow).not.toContain(shared.content);
+    expect(savedWorkflow).not.toContain("First private project");
+    expect(savedWorkflow).not.toContain("Second private project");
     expect(mockError).not.toHaveBeenCalled();
   });
 
@@ -912,7 +924,7 @@ describe("WorkflowBuilder", () => {
     expect(screen.getByRole("button", { name: "Share Workflow" })).toBeEnabled();
     fireEvent.change(screen.getByPlaceholderText("Workflow title..."), { target: { value: "x".repeat(201) } });
     expect(screen.getByRole("button", { name: "Share Workflow" })).toBeDisabled();
-    expect(screen.getByText(/Before sharing:/)).toBeInTheDocument();
+    expect(screen.getByText(/Before saving or sharing:/)).toBeInTheDocument();
   });
 
   it("does not share a workflow containing unavailable prompts", () => {

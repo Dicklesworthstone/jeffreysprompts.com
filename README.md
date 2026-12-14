@@ -418,6 +418,14 @@ prompt with the same ID as a catalog prompt takes precedence on your machine.
 
 ### Use a workflow from the web builder
 
+Use **Save to My workflows** to keep a reusable workflow on the current browser/device,
+or **Save as copy** to retain a separate version. The **My workflows** tab lets
+you reopen, duplicate, remove, or download saved definitions. Saving preserves
+ordered and repeated steps, handoff notes, and guidance; filled variables, file
+contents, extra context, and private shared prompt snapshots are not stored in
+the saved definition. Save failures and stale-edit conflicts remain visible so
+you can download editable JSON or save a separate copy without losing edits.
+
 In the workflow builder, choose **Download editable JSON** and place the
 `*.workflow.json` file in the Bun CLI's local prompt directory. Run
 `jfp workflows` to find its ID, `jfp workflow <id>` to read the steps, or

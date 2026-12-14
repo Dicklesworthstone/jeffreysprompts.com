@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useMemo, useRef, useEffect, type ChangeEvent, type ReactNode } from "react";
+import { useState, useCallback, useMemo, useRef, useEffect, useImperativeHandle, type ChangeEvent, type ReactNode, type Ref } from "react";
 import { motion, AnimatePresence, Reorder } from "framer-motion";
 import {
   Plus,
@@ -14,6 +14,7 @@ import {
   X,
   ChevronDown,
   Share2,
+  Save,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -29,8 +30,14 @@ import { downloadWorkflow, readWorkflowDefinition, type WorkflowExportFormat } f
 import { WorkflowStepInputs, useWorkflowPreparation } from "@/components/workflow-step-inputs";
 import { ShareDialog, type ShareLink } from "@/components/sharing/ShareDialog";
 import { shareWorkflowSchema } from "@/lib/share-links/share-content";
+import { getSavedWorkflow, saveWorkflow, useWorkflowLibrary, type SavedWorkflowReference } from "@/lib/workflow-library";
+
+export interface WorkflowBuilderHandle {
+  openSavedWorkflow: (id: string) => boolean;
+}
 
 interface WorkflowBuilderProps {
+  ref?: Ref<WorkflowBuilderHandle>;
   className?: string;
   onExport?: (workflow: Workflow) => void;
   initialWorkflow?: Workflow;
@@ -50,6 +57,7 @@ interface DraftWorkflow {
   description: string;
   steps: DraftStep[];
   whenToUse?: string[];
+  savedWorkflow?: SavedWorkflowReference;
 }
 
 const STORAGE_KEY = "jfp-workflow-draft";
@@ -71,7 +79,7 @@ const emptyDraft: DraftWorkflow = {
  * - Start from a curated workflow template
  * - Auto-saves to localStorage
  */
-export function WorkflowBuilder({ className, onExport, initialWorkflow, draftStorageKey = STORAGE_KEY, additionalPrompts }: WorkflowBuilderProps) {
+export function WorkflowBuilder({ ref, className, onExport, initialWorkflow, draftStorageKey = STORAGE_KEY, additionalPrompts }: WorkflowBuilderProps) {
   const { promptsMap: registryPromptsMap, workflows } = useRegistry();
   const promptsMap = useMemo(() => {
     if (!additionalPrompts?.size) return registryPromptsMap;
@@ -87,14 +95,20 @@ export function WorkflowBuilder({ className, onExport, initialWorkflow, draftSto
       steps: initialWorkflow.steps.map((step) => ({ ...step })),
       whenToUse: [...initialWorkflow.whenToUse],
     } : emptyDraft,
-    { debounceMs: 500 }
+    // Other tabs can refresh the saved library, but must not replace the text
+    // currently being edited. Explicit saves check the opened entry revision.
+    { debounceMs: 500, syncTabs: false }
   );
+  const library = useWorkflowLibrary();
 
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const draftGeneration = useRef(0);
   const [workflowShare, setWorkflowShare] = useState<{ definition: string; link: ShareLink } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const hasDraft = !!(draft.steps.length || draft.title.trim() || draft.description.trim());
@@ -189,19 +203,61 @@ export function WorkflowBuilder({ className, onExport, initialWorkflow, draftSto
   const currentDefinition = useRef(definition);
   const existingShare = workflowShare?.definition === definition ? workflowShare.link : null;
   useEffect(() => { currentDefinition.current = definition; }, [definition]);
+  const savedEntry = draft.savedWorkflow && library.entries.find((entry) => entry.id === draft.savedWorkflow?.id);
+  const savedConflict = !!draft.savedWorkflow && library.ready && !library.storageError &&
+    savedEntry?.revision !== draft.savedWorkflow.revision;
+  const matchesSaved = !!savedEntry && !savedConflict && shareValidation.success &&
+    JSON.stringify(shareValidation.data) === JSON.stringify(savedEntry.workflow);
 
-  const replaceDraft = useCallback((replacement: Workflow, message: string) => {
+  const replaceDraft = useCallback((replacement: Workflow, message: string, savedWorkflow?: SavedWorkflowReference) => {
     if (hasDraftRef.current && !window.confirm(message)) return false;
+    draftGeneration.current++;
     preparation.reset();
+    setSaveError(null);
     setDraft({
       ...replacement,
       steps: replacement.steps.map((step) => ({ ...step })),
       whenToUse: [...replacement.whenToUse],
+      ...(savedWorkflow ? { savedWorkflow } : {}),
     });
     setShowSearch(false);
     setSearchQuery("");
     return true;
   }, [setDraft, preparation.reset]);
+
+  useImperativeHandle(ref, () => ({
+    openSavedWorkflow(id) {
+      const entry = getSavedWorkflow(id);
+      return replaceDraft(entry.workflow, "Replace your current draft with this saved workflow? Filled inputs from this editing session will be cleared.", {
+        id: entry.id, revision: entry.revision,
+      });
+    },
+  }), [replaceDraft]);
+
+  const handleSave = useCallback(async (asCopy = false) => {
+    if (saving || !shareValidation.success) return;
+    const generation = draftGeneration.current;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const entry = await saveWorkflow(shareValidation.data, asCopy ? undefined : draft.savedWorkflow);
+      // A save may wait for another tab's lock. Do not attach its identity to
+      // a different template that the user opened while the operation waited.
+      if (draftGeneration.current === generation) {
+        setDraft((current) => ({
+          ...current, id: current.id || entry.workflow.id,
+          savedWorkflow: { id: entry.id, revision: entry.revision },
+        }));
+      }
+      success("Workflow saved", `${entry.workflow.title} is available in My workflows on this device.`);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Unable to save this workflow. Download editable JSON to keep your work.";
+      setSaveError(message);
+      error("Workflow not saved", message);
+    } finally {
+      setSaving(false);
+    }
+  }, [saving, shareValidation, draft.savedWorkflow, setDraft, success, error]);
 
   const handleUseTemplate = useCallback((id: string) => {
     const template = workflows.find((item) => item.id === id);
@@ -265,7 +321,10 @@ export function WorkflowBuilder({ className, onExport, initialWorkflow, draftSto
 
   // Clear and start fresh
   const handleClear = useCallback(() => {
+    if (hasDraftRef.current && !window.confirm("Clear this draft and its filled inputs? Saved workflows and downloaded copies will be kept.")) return;
+    draftGeneration.current++;
     preparation.reset();
+    setSaveError(null);
     // A seeded draft must stay empty after clearing, including on the next visit.
     if (initialWorkflow) setDraft(emptyDraft);
     else clearDraft();
@@ -332,7 +391,7 @@ export function WorkflowBuilder({ className, onExport, initialWorkflow, draftSto
           <h3 className="text-sm font-medium text-neutral-700 dark:text-neutral-300">
             Steps ({draft.steps.length})
           </h3>
-          {draft.steps.length > 0 && (
+          {hasDraft && (
             <button
               onClick={handleClear}
               className="text-xs text-neutral-400 hover:text-red-500 transition-colors"
@@ -458,6 +517,18 @@ export function WorkflowBuilder({ className, onExport, initialWorkflow, draftSto
       </AnimatePresence>
 
       {/* Export Actions */}
+      {saveError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{saveError}</p>}
+      {!saveError && savedConflict && (
+        <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
+          This saved workflow changed or was removed in another tab. Your current edits are still here.
+          Save as copy to keep them, or reopen the latest entry from My workflows.
+        </p>
+      )}
+      {!saveError && !savedConflict && draft.savedWorkflow && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {matchesSaved ? "Saved in My workflows on this device." : "Your latest edits have not been saved to My workflows."}
+        </p>
+      )}
       {preparation.sizeError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{preparation.sizeError}</p>}
       {workflow.steps.length > 0 && !hasUnavailableSteps && !preparation.compilation.ok && (
         <p role="status" className="text-sm text-amber-700 dark:text-amber-400">Complete the highlighted step inputs before copying or downloading the prepared workflow.</p>
@@ -471,6 +542,13 @@ export function WorkflowBuilder({ className, onExport, initialWorkflow, draftSto
       )}
       {draft.steps.length > 0 && (
         <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => handleSave()} disabled={saving || !shareValidation.success || savedConflict}>
+            <Save className="w-4 h-4 mr-2" />
+            {saving ? "Saving…" : draft.savedWorkflow ? "Save changes" : "Save to My workflows"}
+          </Button>
+          {draft.savedWorkflow && (
+            <Button variant="outline" onClick={() => handleSave(true)} disabled={saving || !shareValidation.success}>Save as copy</Button>
+          )}
           <Button variant="outline" onClick={() => setSharing(true)} disabled={hasUnavailableSteps || !shareValidation.success}>
             <Share2 className="w-4 h-4 mr-2" />
             Share Workflow
@@ -495,12 +573,13 @@ export function WorkflowBuilder({ className, onExport, initialWorkflow, draftSto
       )}
       {draft.steps.length > 0 && (
         <p className="text-xs text-muted-foreground">
-          Filled values are used for copy and document downloads in this session. Editable JSON and share links save the reusable steps and notes.
+          Filled values are used for copy and document downloads in this session. My workflows, editable JSON and share links save the reusable steps and notes.
+          My workflows stays in this browser; download editable JSON for a backup or another device.
         </p>
       )}
       {draft.steps.length > 0 && !shareValidation.success && (
         <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
-          Before sharing: {shareValidation.error.issues[0]?.message}
+          Before saving or sharing: {shareValidation.error.issues[0]?.message}
         </p>
       )}
       <ShareDialog
