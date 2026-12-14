@@ -15,6 +15,7 @@ import {
 import { resolvePromptById } from "../lib/prompt-resolution";
 
 interface RenderOptions {
+  promptSource?: string;
   raw?: boolean;
   context?: string;
   stdin?: boolean;
@@ -27,7 +28,7 @@ interface RenderOptions {
 const DEFAULT_MAX_CONTEXT = 204800;
 
 export async function renderCommand(id: string, options: RenderOptions) {
-  const resolved = await resolvePromptById(id);
+  const resolved = await resolvePromptById(id, { promptSource: options.promptSource });
   const prompt = resolved.prompt
     ? { ...resolved.prompt, variables: getPromptVariables(resolved.prompt) }
     : undefined;
@@ -241,6 +242,13 @@ export async function renderCommand(id: string, options: RenderOptions) {
         : `[Context from ${contextSource} truncated to ${maxContext} bytes]`;
       rendered += `\n\n${note}`;
     }
+  }
+
+  const accessFailure = await resolved.checkAccess?.();
+  if (accessFailure) {
+    if (shouldOutputJson(options)) await writeJsonStdout(accessFailure);
+    else console.error(chalk.red(accessFailure.message));
+    process.exit(1);
   }
 
   // Output

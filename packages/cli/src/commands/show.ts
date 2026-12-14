@@ -6,10 +6,13 @@ import { resolvePromptById } from "../lib/prompt-resolution";
 interface ShowOptions {
   json?: boolean;
   raw?: boolean;
+  promptSource?: string;
 }
 
 export async function showCommand(id: string, options: ShowOptions) {
-  const resolved = await resolvePromptById(id);
+  let resolved = await resolvePromptById(id, { promptSource: options.promptSource });
+  const accessFailure = await resolved.checkAccess?.();
+  if (accessFailure) resolved = accessFailure;
 
   if (!resolved.prompt) {
     if (shouldOutputJson(options) && resolved.error === "not_found") {

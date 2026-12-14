@@ -452,6 +452,22 @@ describe("premium library commands through the executable and canonical HTTP API
       const count = test.state.requests.length;
       expect((await test.run("save", id, "--rating", "3.25")).payload.code).toBe("invalid_bookmark");
       expect(test.state.requests.length).toBe(count);
+
+      // A first save may leave one known account record without certifying the
+      // complete library. Editing its bookmark still needs only the save API.
+      const partial = JSON.parse(readFileSync(test.library, "utf8"));
+      writeFileSync(test.library, JSON.stringify({ ...partial, completeScopes: [], lastSync: null }));
+      mkdirSync(join(test.config, "local"), { recursive: true });
+      writeFileSync(join(test.config, "local", "shadow.json"), JSON.stringify({
+        ...getPrompt("idea-wizard")!, id, content: "A scratchpad must not replace the account document.",
+      }));
+      test.state.saveResponse = { ...test.state.saveResponse, tags: ["first-save"] };
+      const changed = await test.run("save", id, "--labels", "first-save");
+      expect(changed.payload).toMatchObject({ saved: true, prompt_id: id, bookmark: { tags: ["first-save"] } });
+      expect(test.state.requests.slice(count).map(request => [request.method, request.path])).toEqual([["POST", "/api/cli/saved"]]);
+      const reconciled = JSON.parse(readFileSync(test.library, "utf8"));
+      expect(reconciled.completeScopes).toEqual([]);
+      expect(reconciled.prompts[0].content).toBe(partial.prompts[0].content);
     } finally { test.server.stop(true); }
   }, 60000);
 

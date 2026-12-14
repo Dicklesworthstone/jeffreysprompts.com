@@ -123,6 +123,7 @@ cli
 
 cli
   .command("show <id>", "Show a prompt")
+  .option("--prompt-source <source>", "Select exactly: local, registry, cache, user, or premium")
   .option("--json", "Output JSON")
   .option("--raw", "Output only prompt content, including when piped (--json takes precedence)")
   .action(showCommand);
@@ -137,6 +138,7 @@ const workflowInputExample = [
 
 cli
   .command("export [...ids]", "Export prompts to files")
+  .option("--prompt-source <source>", "Select exactly: local, registry, cache, user, or premium (account sources require IDs)")
   .option("--format <format>", "Format: md (default), or json for editable --workflow definitions")
   .option("--output-dir <dir>", "Directory to write exported files (default: current directory)")
   .option("--all", "Export all prompts")
@@ -154,6 +156,7 @@ cli
 
 const renderCli = cli
   .command("render <id>", "Render prompt with variables")
+  .option("--prompt-source <source>", "Select exactly: local, registry, cache, user, or premium")
   .option("--fill", "Prompt interactively for missing variables")
   .option("--context <path>", "Append file context")
   .option("--stdin", "Read context from stdin")
@@ -164,6 +167,7 @@ const renderCli = cli
 
 const copyCli = cli
   .command("copy <id>", "Copy prompt to clipboard")
+  .option("--prompt-source <source>", "Select exactly: local, registry, cache, user, or premium")
   .option("--fill", "Prompt interactively for missing variables")
   .option("--json", "Output JSON")
   .action(copyCommand);

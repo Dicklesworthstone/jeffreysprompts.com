@@ -201,9 +201,10 @@ async function resolvePromptForExport(
   promptId: string,
   options: CollectionExportOptions,
   env = process.env,
-  registry?: LoadedRegistry
+  registry?: LoadedRegistry,
+  published = false,
 ): Promise<{ prompt?: Prompt; source?: string; error?: string }> {
-  const resolved = await resolvePromptById(promptId, { env, registry });
+  const resolved = await resolvePromptById(promptId, { env, registry, promptSource: published ? "registry" : undefined });
 
   if (resolved.prompt) {
     return { prompt: resolved.prompt, source: resolved.source };
@@ -260,7 +261,7 @@ async function resolveCollectionPrompt(
     if (!normalized) return { error: `Collection prompt ${prompt.id} has invalid content or metadata.` };
     return { prompt: toOfflineLibraryPrompt(normalized), source: "api" };
   }
-  return resolvePromptForExport(prompt.id, options, env, registry);
+  return resolvePromptForExport(prompt.id, options, env, registry, item?.prompt === null);
 }
 
 /**

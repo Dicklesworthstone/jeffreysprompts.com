@@ -3,10 +3,11 @@ import { z } from "zod";
 import { ApiClient, type ApiResponse } from "../lib/api-client";
 import { isLoggedIn, getCurrentUser } from "../lib/credentials";
 import { shouldOutputJson, atomicWriteFileSync } from "../lib/utils";
-import { resolvePromptById } from "../lib/prompt-resolution";
+import { isCloudPromptId, resolvePromptById, type ResolvedPrompt } from "../lib/prompt-resolution";
 import {
   BookmarkDetails, canonicalLibraryId, readOfflineLibrarySnapshot, writeOfflineLibrarySnapshot,
   getLibraryAccount, getMetaPath, readSyncMeta, acquireSyncLock, releaseSyncLock,
+  toOfflineLibraryPrompt,
   type SyncedPrompt, type OfflineLibrarySnapshot,
 } from "../lib/offline";
 
@@ -92,6 +93,7 @@ function updateOfflineLibrary(id: string, account: string, saved?: SyncedPrompt)
   if (saved) {
     const prompt: SyncedPrompt = {
       ...saved, sources: [...new Set([...(existing?.sources ?? []), "saved" as const])],
+      promptSource: saved.promptSource ?? existing?.promptSource,
       bookmark: { ...existing?.bookmark, ...saved.bookmark },
     };
     if (index === -1) prompts.push(prompt);
@@ -126,7 +128,20 @@ export async function saveCommand(promptId: string, options: SaveOptions = {}): 
   const requested = parseBookmarkOptions(options);
   const id = canonicalLibraryId(promptId);
   const expectedAccount = await getLibraryAccount();
-  const resolved = await resolvePromptById(id);
+  // Public bookmarks refer to the published template even when a scratchpad
+  // file has the same ID. Preserve legacy account IDs when no public ID exists.
+  const cloud = isCloudPromptId(id);
+  // Updating bookmark labels/rating needs an ID and the canonical save receipt,
+  // not a new detail download. An owned snapshot supplies reconciliation content
+  // without admitting a scratchpad shadow of the UUID.
+  const snapshot = expectedAccount ? readOfflineLibrarySnapshot(process.env, expectedAccount) : null;
+  const records = snapshot && snapshot.account === expectedAccount ? snapshot.prompts.filter(prompt => prompt.id === id) : [];
+  const record = records.length === 1 ? records[0] : undefined;
+  const cached: ResolvedPrompt | undefined = record ? { prompt: toOfflineLibraryPrompt(record), promptSource: record.promptSource } : undefined;
+  const first = cloud && cached?.prompt ? cached : await resolvePromptById(id, { promptSource: cloud ? "user" : "registry" });
+  const resolved = first.error === "not_found"
+    ? !cloud && !expectedAccount ? first : !cloud && cached?.prompt ? cached
+      : await resolvePromptById(id, cloud ? { promptSource: "premium" } : { remoteOnly: true }) : first;
   const prompt = resolved.prompt;
   if (!prompt) fail(options, resolved.error ?? "not_found", resolved.message ?? `Prompt not found: ${id}`);
   const { client, account } = await mutationClient(expectedAccount, options);
@@ -155,6 +170,8 @@ export async function saveCommand(promptId: string, options: SaveOptions = {}): 
     if (receipt || alreadySaved) {
       warning = await reconcile(id, account, {
         ...prompt, id, saved_at: receipt?.savedAt ?? new Date().toISOString(),
+        ...((resolved.promptSource === "registry" || resolved.promptSource === "user" || resolved.promptSource === "premium")
+          ? { promptSource: resolved.promptSource } : {}),
         bookmark: BookmarkDetails.parse(receipt ?? {}),
       });
     }

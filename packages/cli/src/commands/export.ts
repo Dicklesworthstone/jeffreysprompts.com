@@ -1,4 +1,4 @@
-import { serializeWorkflowDefinition } from "@jeffreysprompts/core/prompts";
+import { serializeWorkflowDefinition, type Prompt } from "@jeffreysprompts/core/prompts";
 import { mkdirSync } from "fs";
 import { generateBundleMarkdown, generatePromptMarkdown, generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
 import chalk from "chalk";
@@ -11,12 +11,13 @@ import {
   resolveSafeChildPath,
 } from "../lib/utils";
 import { loadRegistry } from "../lib/registry-loader";
-import { resolvePromptById } from "../lib/prompt-resolution";
+import { createPromptResolver, isPromptSource } from "../lib/prompt-resolution";
 import { resolveBundleMembers, BundleResolutionError } from "./bundles";
 import { findWorkflowDefinition, resolveWorkflow, WorkflowResolutionError } from "./workflows";
 import { compileCliWorkflow, WorkflowPreparationError } from "../lib/workflow-inputs";
 
 interface ExportOptions {
+  promptSource?: string;
   format?: string;
   outputDir?: string;
   all?: boolean;
@@ -65,6 +66,13 @@ export async function exportCommand(
 
   const bundleName = options.bundle;
   const workflowId = options.workflow;
+  if (options.promptSource !== undefined && !isPromptSource(options.promptSource)) {
+    return fail("invalid_source", "Choose --prompt-source local, registry, cache, user, or premium.");
+  }
+  const accountOnly = options.promptSource !== undefined && ["cache", "user", "premium"].includes(options.promptSource);
+  if (accountOnly && (options.all || !ids.length || workflowId !== undefined)) {
+    return fail("invalid_selection", "Account exports require explicit prompt IDs; --all, curated bundles, and workflows use the installed catalog.");
+  }
   const compile = options.inputs !== undefined || options.fill === true;
   if (compile && format === "json") {
     return fail("invalid_options", "Workflow definition JSON cannot be combined with --inputs or --fill. Use --format md for compiled output.");
@@ -80,19 +88,24 @@ export async function exportCommand(
   }
 
   // Load registry dynamically (SWR pattern)
-  const registry = await loadRegistry(env);
+  // Explicit account lookups neither fetch the public feed nor hydrate private
+  // content into it. Public/local selectors use only their requested layer.
+  const registry = accountOnly ? undefined : await loadRegistry(env, options.promptSource ? {
+    offline: true, includeAccountCache: false, includeLocalPrompts: options.promptSource !== "registry",
+  } : {});
+  const resolver = createPromptResolver({ env, registry, promptSource: options.promptSource });
   
   const failed: { id: string; error: string }[] = [];
-  let promptsToExport = [...registry.prompts];
+  let promptsToExport = [...(registry?.prompts ?? [])];
   let workflowDocument: { id: string; render: () => string } | undefined;
   if (workflowId !== undefined) {
     try {
       if (format === "json") {
-        const definition = findWorkflowDefinition(registry, workflowId);
+        const definition = findWorkflowDefinition(registry!, workflowId);
         const json = serializeWorkflowDefinition(definition);
         workflowDocument = { id: workflowId, render: () => json };
       } else {
-        const { workflow, promptsMap } = resolveWorkflow(registry, workflowId);
+        const { workflow, promptsMap } = resolveWorkflow(registry!, workflowId);
         const compiled = compile ? await compileCliWorkflow(workflow, promptsMap, options) : undefined;
         const steps = compiled ? new Map(compiled.steps.map((step) => [step.id, step.prompt])) : undefined;
         workflowDocument = {
@@ -115,11 +128,11 @@ export async function exportCommand(
   }
   
   const selectCurated = bundleName !== undefined && !options.all && ids.length === 0;
-  const bundle = selectCurated ? registry.bundles.find((item) => item?.id === bundleName) : undefined;
+  const bundle = selectCurated ? registry!.bundles.find((item) => item?.id === bundleName) : undefined;
   if (selectCurated) {
     if (!bundle) return fail("not_found", `Bundle not found: ${bundleName}`);
     try {
-      const byId = new Map(registry.prompts.map((prompt) => [prompt.id, prompt]));
+      const byId = new Map(registry!.prompts.map((prompt) => [prompt.id, prompt]));
       promptsToExport = resolveBundleMembers(bundle, byId);
     } catch (error) {
       if (error instanceof BundleResolutionError) return fail(error.code, error.message, { missing: error.missing });
@@ -136,13 +149,14 @@ export async function exportCommand(
     }
     
     // Filter prompts by ID list
-    const foundPrompts = [];
+    const foundPrompts: Prompt[] = [];
     for (const id of bundleName ? new Set(ids) : ids) {
       if (!options.stdout && !bundleName && !isSafeSkillId(id)) {
+        if (accountOnly) return fail("invalid_id", "Account prompt IDs must be safe identifiers.");
         failed.push({ id, error: "Unsafe prompt id for filename" });
         continue;
       }
-      const resolved = await resolvePromptById(id, { env, registry });
+      const resolved = await resolver.resolve(id);
       if (!resolved.prompt) {
         if (jsonOutput) {
           await writeJsonError(
@@ -154,6 +168,10 @@ export async function exportCommand(
           console.error(chalk.red(resolved.message ?? `Prompt not found: ${id}`));
         }
         process.exit(1);
+      }
+      const previous = foundPrompts.find(prompt => prompt.id === resolved.prompt!.id);
+      if (previous && JSON.stringify(previous) !== JSON.stringify(resolved.prompt)) {
+        return fail("invalid_selection", "The selected document changed during export. Retry with an explicit --prompt-source.");
       }
       foundPrompts.push(resolved.prompt);
     }
@@ -191,6 +209,9 @@ export async function exportCommand(
       throw error;
     }
   }
+
+  const accessFailure = await resolver.checkAccess();
+  if (accessFailure) return fail(accessFailure.error, accessFailure.message);
 
   // Ensure output directory exists if we are writing files
   if (!options.stdout) {

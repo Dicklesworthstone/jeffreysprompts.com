@@ -14,6 +14,7 @@ import { copyToClipboard } from "../lib/clipboard";
 import { resolvePromptById } from "../lib/prompt-resolution";
 
 interface CopyOptions {
+  promptSource?: string;
   fill?: boolean;
   json?: boolean;
 }
@@ -23,7 +24,7 @@ function writeJsonError(code: string, message: string, extra: Record<string, unk
 }
 
 export async function copyCommand(id: string, options: CopyOptions) {
-  const resolved = await resolvePromptById(id);
+  const resolved = await resolvePromptById(id, { promptSource: options.promptSource });
   if (!resolved.prompt) {
     if (shouldOutputJson(options)) {
       await writeJsonError(resolved.error ?? "not_found", resolved.message ?? `Prompt not found: ${id}`);
@@ -109,6 +110,13 @@ export async function copyCommand(id: string, options: CopyOptions) {
 
   // Render the prompt
   const rendered = renderPrompt(prompt, variables);
+
+  const accessFailure = await resolved.checkAccess?.();
+  if (accessFailure) {
+    if (shouldOutputJson(options)) await writeJsonError(accessFailure.error, accessFailure.message);
+    else console.error(chalk.red(accessFailure.message));
+    process.exit(1);
+  }
 
   // Copy to clipboard
   const success = await copyToClipboard(rendered);

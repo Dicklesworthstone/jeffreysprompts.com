@@ -20,6 +20,7 @@ import { loadCredentials } from "./credentials";
 import { atomicWriteFileSync, resolveSafeChildPath } from "./utils";
 
 export type LibrarySource = "mine" | "saved" | "pack";
+export type LibraryPromptSource = "registry" | "user" | "premium";
 
 /** Bookmark labels are separate from the prompt author's discovery tags. */
 export const BookmarkDetails = z.object({
@@ -56,6 +57,8 @@ export interface SyncedPrompt {
   changelog?: Prompt["changelog"];
   /** Account-library membership supplied by the premium API, not inferred from timestamps. */
   sources?: LibrarySource[];
+  /** Document origin, distinct from account memberships such as saved or pack. */
+  promptSource?: LibraryPromptSource;
   bookmark?: BookmarkDetails;
 }
 
@@ -151,6 +154,10 @@ export function normalizeSyncedPrompt(value: unknown): SyncedPrompt | null {
   if (sources !== undefined && (!Array.isArray(sources)
     || sources.length === 0 || !sources.every(isLibrarySource)
     || new Set(sources).size !== sources.length)) return null;
+  const promptSource = candidate.promptSource
+    ?? (candidate.source === "user" || candidate.source === "premium" ? candidate.source : undefined);
+  if (promptSource !== undefined && promptSource !== "registry"
+    && promptSource !== "user" && promptSource !== "premium") return null;
 
   const bookmark = BookmarkDetails.optional().safeParse(candidate.bookmark);
   if (!bookmark.success) return null;
@@ -183,8 +190,15 @@ export function normalizeSyncedPrompt(value: unknown): SyncedPrompt | null {
     examples: normalizeStrings(candidate.examples),
     changelog: changelog.data,
     sources: sources as LibrarySource[] | undefined,
+    ...(promptSource ? { promptSource } : {}),
     ...(bookmark.data ? { bookmark: bookmark.data } : {}),
   };
+}
+
+/** Only advertise a source when the library established it, never from saved/pack membership alone. */
+export function libraryPromptSource(prompt: SyncedPrompt, offline: boolean): LibraryPromptSource | "cache" | undefined {
+  if (offline) return "cache";
+  return prompt.promptSource ?? (prompt.sources?.includes("mine") ? "user" : undefined);
 }
 
 export function parseSyncedPromptArray(input: unknown): {

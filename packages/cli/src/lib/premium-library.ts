@@ -1,11 +1,12 @@
-import type { Prompt } from "@jeffreysprompts/core/prompts";
 import { ApiClient } from "./api-client";
-import { BookmarkDetails, canonicalLibraryId, getLibraryAccount, readOfflineScopes, isLibrarySource, normalizeSyncedPrompt, type LibrarySource, type SyncedPrompt } from "./offline";
+import { getCredentialsPath } from "./credentials";
+import { loadRegistry, type LoadedRegistry } from "./registry-loader";
+import { BookmarkDetails, canonicalLibraryId, getLibraryAccount, readOfflineLibrarySnapshot, isLibrarySource, normalizeSyncedPrompt, type LibrarySource, type SyncedPrompt } from "./offline";
 
 export type PremiumLibraryScope = "all" | "mine" | "saved";
 
 export class PremiumLibraryError extends Error {
-  constructor(message: string, readonly status: number, readonly code: "invalid_response" | "api_error" | "offline_scope_unavailable" = "api_error") {
+  constructor(message: string, readonly status: number, readonly code: "invalid_response" | "api_error" | "offline_scope_unavailable" | "account_changed" = "api_error") {
     super(message);
   }
 }
@@ -82,6 +83,10 @@ function normalizeLibraryPrompt(value: unknown): SyncedPrompt {
   if (value.source !== undefined && (!isLibrarySource(value.source) || !prompt.sources.includes(value.source))) {
     invalid("Library prompt source disagrees with its memberships.");
   }
+  if (prompt.promptSource === "registry" || (prompt.sources.includes("mine") && prompt.promptSource === "premium")) {
+    invalid("Library prompt origin disagrees with its memberships.");
+  }
+  if (prompt.sources.includes("mine")) prompt.promptSource = "user";
   return prompt;
 }
 
@@ -91,13 +96,18 @@ function normalizeLibraryPrompt(value: unknown): SyncedPrompt {
  */
 export async function loadPremiumLibrary(options: {
   scope?: PremiumLibraryScope;
-  registry: Prompt[];
+  registry: LoadedRegistry;
   env?: NodeJS.ProcessEnv;
   client?: ApiClient;
+  expectedAccount?: string | null;
 }): Promise<SyncedPrompt[]> {
   const scope = options.scope ?? "all";
-  const client = options.client ?? new ApiClient({ env: options.env });
   const account = await getLibraryAccount(options.env);
+  if (options.expectedAccount !== undefined && account !== options.expectedAccount) {
+    throw new PremiumLibraryError("The signed-in account changed while loading the library. Retry for the current account.", 409, "account_changed");
+  }
+  if (!account) throw new PremiumLibraryError("Please log in to read your account library.", 401);
+  const client = options.client ?? new ApiClient({ env: options.env, expectedAccount: account });
   const checkAccount = async () => {
     if (account && account !== await getLibraryAccount(options.env)) {
       invalid("The signed-in account changed while loading the library. Retry for the current account.");
@@ -118,7 +128,12 @@ export async function loadPremiumLibrary(options: {
   }
 
   const saved = await readPages(client, "/cli/saved", "saved");
-  const publicById = new Map(options.registry.map((prompt) => [prompt.id, prompt]));
+  // A published bookmark must not adopt a scratchpad override or cached account
+  // document. Older callers without separate layers reload only the public feed.
+  const published = options.registry.publicPrompts ?? (await loadRegistry(options.env, {
+    offline: true, includeAccountCache: false, includeLocalPrompts: false,
+  })).prompts;
+  const publicById = new Map(published.map((prompt) => [prompt.id, prompt]));
   const savedIds = new Set<string>();
   // /saved is authoritative for bookmark membership. A bookmark removed while
   // the preceding library was being read must not remain labelled as saved.
@@ -136,6 +151,10 @@ export async function loadPremiumLibrary(options: {
     const existing = byId.get(id);
     const detail = entry.prompt;
     if (detail && (typeof detail.id !== "string" || canonicalLibraryId(detail.id) !== id)) invalid("Saved prompt ID does not match its bookmark.");
+    const detailOrigin = detail?.promptSource ?? (detail?.source === "user" || detail?.source === "premium" ? detail.source : undefined);
+    if (detailOrigin !== undefined && existing?.promptSource && detailOrigin !== existing.promptSource) {
+      invalid("Saved prompt origin changed while loading the library. Retry the request.");
+    }
     const content = detail ?? existing ?? publicById.get(id);
     if (!content) invalid(`Saved prompt ${id} is not in the public catalog. Run 'jfp refresh' and retry.`);
     const sources: LibrarySource[] = [...(existing?.sources ?? []), "saved"];
@@ -143,8 +162,11 @@ export async function loadPremiumLibrary(options: {
     if (!bookmark.success) invalid(`Saved prompt ${id} has invalid bookmark metadata.`);
     const prompt = normalizeSyncedPrompt({
       ...content, id, saved_at: entry.savedAt, sources, bookmark: bookmark.data,
+      ...(!detail && !existing ? { promptSource: "registry" }
+        : existing?.promptSource ? { promptSource: existing.promptSource } : {}),
     });
     if (!prompt) invalid(`Saved prompt ${id} has invalid or missing content.`);
+    if (detail && prompt.promptSource === "registry") invalid(`Saved prompt ${id} has an invalid document origin.`);
     byId.set(id, prompt);
   }
   await checkAccount();
@@ -152,22 +174,37 @@ export async function loadPremiumLibrary(options: {
 }
 
 /** Discovery can use a complete account snapshot explicitly or during a network outage. */
-export async function loadDiscoveryLibrary(scopes: LibrarySource[], registry: Prompt[], offline: boolean) {
+export async function loadDiscoveryLibrary(scopes: LibrarySource[], registry: LoadedRegistry, offline: boolean) {
+  // Pin the account, API origin and credentials location before any HTTP wait.
+  // An outage cannot select whichever account signed in during that request.
+  const env = { ...process.env };
+  const credentialsPath = getCredentialsPath(env);
+  const account = await getLibraryAccount(env);
+  const checkAccess = async () => {
+    if (credentialsPath !== getCredentialsPath() || account !== await getLibraryAccount()) {
+      throw new PremiumLibraryError("The signed-in account changed while loading the library. Retry for the current account.", 409, "account_changed");
+    }
+  };
+  await checkAccess();
   if (!offline) {
     try {
       const scope = scopes.length > 1 ? "all" : scopes[0] === "saved" ? "saved" : "mine";
-      const prompts = await loadPremiumLibrary({ scope, registry });
-      return { prompts: prompts.filter((prompt) => scopes.some((source) => prompt.sources?.includes(source))), offline: false };
+      const prompts = await loadPremiumLibrary({ scope, registry, env, expectedAccount: account });
+      await checkAccess();
+      return { prompts: prompts.filter((prompt) => scopes.some((source) => prompt.sources?.includes(source))), offline: false, checkAccess };
     } catch (error) {
       if (!(error instanceof PremiumLibraryError) || (error.status !== 0 && error.status < 500)) throw error;
     }
   }
-  const prompts = await readOfflineScopes(scopes);
-  if (prompts === null) {
+  await checkAccess();
+  const snapshot = readOfflineLibrarySnapshot(env, account);
+  if (!account || snapshot?.account !== account || scopes.some(scope => !snapshot.completeScopes.includes(scope))) {
     throw new PremiumLibraryError(
       "No complete offline snapshot exists for this scope and account. Run 'jfp sync' online, or use 'jfp search --local' to search cached content.",
       0, "offline_scope_unavailable",
     );
   }
-  return { prompts, offline: true };
+  const prompts = snapshot.prompts.filter(prompt => scopes.some(scope => prompt.sources?.includes(scope)));
+  await checkAccess();
+  return { prompts, offline: true, lastSync: snapshot.lastSync, checkAccess };
 }

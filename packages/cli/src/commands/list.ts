@@ -3,13 +3,12 @@ import Table from "cli-table3";
 import chalk from "chalk";
 import { isLoggedIn } from "../lib/credentials";
 import { shouldOutputJson, writeStdout } from "../lib/utils";
-import { loadRegistry } from "../lib/registry-loader";
+import { loadRegistry, type LoadedRegistry } from "../lib/registry-loader";
 import { loadDiscoveryLibrary, PremiumLibraryError } from "../lib/premium-library";
 import {
   toOfflineLibraryPrompt,
-  readSyncMeta,
-  getLibraryAccount,
   formatSyncAge,
+  libraryPromptSource,
   type BookmarkDetails,
   type LibrarySource,
 } from "../lib/offline";
@@ -31,7 +30,7 @@ function writeJsonError(code: string, message: string): Promise<void> {
   return writeJson({ error: true, code, message });
 }
 
-type ListedPrompt = Prompt & { bookmark?: BookmarkDetails };
+type ListedPrompt = Prompt & { bookmark?: BookmarkDetails; promptSource?: ReturnType<typeof libraryPromptSource> };
 
 function applyFilters(results: ListedPrompt[], options: ListOptions): ListedPrompt[] {
   let filtered = results;
@@ -50,21 +49,24 @@ interface FetchResult {
   offline?: boolean;
   offlineAge?: string;
   warning?: string;
+  checkAccess?: () => Promise<void>;
 }
 
 async function fetchPromptList(
   scopes: LibrarySource[],
-  registry: Prompt[],
+  registry: LoadedRegistry,
   options: ListOptions,
   allowFailure: boolean
 ): Promise<FetchResult> {
   let failure: unknown;
   try {
-    const { prompts, offline } = await loadDiscoveryLibrary(scopes, registry, options.offline === true);
+    const { prompts, offline, lastSync, checkAccess } = await loadDiscoveryLibrary(scopes, registry, options.offline === true);
     return {
-      prompts: prompts.map((prompt) => ({ ...toOfflineLibraryPrompt(prompt), sources: prompt.sources, bookmark: prompt.bookmark })),
+      prompts: prompts.map((prompt) => ({ ...toOfflineLibraryPrompt(prompt), sources: prompt.sources,
+        bookmark: prompt.bookmark, promptSource: libraryPromptSource(prompt, offline) })),
       offline,
-      offlineAge: offline ? formatSyncAge(readSyncMeta(process.env, await getLibraryAccount())?.lastSync) : undefined,
+      offlineAge: offline ? formatSyncAge(lastSync) : undefined,
+      checkAccess,
     };
   } catch (err) {
     failure = err;
@@ -104,7 +106,7 @@ export async function listCommand(options: ListOptions) {
   let fetched: FetchResult | undefined;
   if (loggedIn || (options.offline && (wantsMine || wantsSaved))) {
     const scopes: LibrarySource[] = wantsMine && wantsSaved ? ["mine", "saved"] : wantsSaved ? ["saved"] : ["mine"];
-    fetched = await fetchPromptList(scopes, registry.prompts, options, !wantsMine && !wantsSaved);
+    fetched = await fetchPromptList(scopes, registry, options, !wantsMine && !wantsSaved);
     if (wantsMine || wantsSaved) {
       results = fetched.prompts;
     } else {
@@ -112,6 +114,15 @@ export async function listCommand(options: ListOptions) {
     }
   }
   results = applyFilters(results, options);
+  try {
+    await fetched?.checkAccess?.();
+  } catch (error) {
+    const code = error instanceof PremiumLibraryError ? error.code : "api_error";
+    const message = error instanceof Error ? error.message : "The account library could not be confirmed.";
+    if (shouldOutputJson(options)) await writeJsonError(code, message);
+    else console.error(chalk.yellow(message));
+    process.exit(1);
+  }
 
   if (shouldOutputJson(options)) {
     await writeJson({
@@ -125,13 +136,15 @@ export async function listCommand(options: ListOptions) {
   if (fetched?.offline) console.log(chalk.cyan(`📡 Offline mode (synced ${fetched.offlineAge})`));
   if (fetched?.warning) console.log(chalk.yellow(`Warning: ${fetched.warning}`));
   const table = new Table({
-    head: ["ID", "Title", "Category", "Tags", ...(wantsSaved ? ["Bookmark labels", "My rating"] : [])],
+    head: ["ID", "Title", "Category", "Tags", ...(fetched ? ["Prompt source"] : []), ...(wantsSaved ? ["Bookmark labels", "My rating"] : [])],
     style: { head: ["cyan"] },
   });
   for (const prompt of results) {
     table.push([prompt.id, prompt.title, chalk.green(prompt.category), prompt.tags.slice(0, 3).join(", "),
+      ...(fetched ? [prompt.promptSource ?? ""] : []),
       ...(wantsSaved ? [prompt.bookmark?.tags?.join(", ") ?? "", prompt.bookmark?.personalRating?.toString() ?? ""] : [])]);
   }
   console.log(table.toString());
   console.log(chalk.dim(`\nFound ${results.length} prompts`));
+  if (fetched) console.log(chalk.dim("Pass a listed source as --prompt-source <source> to show, render, copy, or export the selected document."));
 }

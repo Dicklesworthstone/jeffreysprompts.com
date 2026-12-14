@@ -55,14 +55,14 @@ function getHelpData() {
         },
       ],
       viewing: [
-        { name: "show <id>", description: "Show prompt details", options: ["--json", "--raw"] },
+        { name: "show <id>", description: "Show prompt details", options: ["--prompt-source", "--json", "--raw"] },
         { name: "categories", description: "List all categories with counts", options: ["--json"] },
         { name: "tags", description: "List all tags with counts", options: ["--json"] },
       ],
       copying_exporting: [
-        { name: "copy <id>", description: "Copy prompt to clipboard", options: ["--fill", "--json"] },
-        { name: "render <id>", description: "Render prompt with variables; --raw prints prepared text for piping", options: ["--fill", "--context", "--stdin", "--max-context", "--raw", "--json"] },
-        { name: "export [...ids]", description: "Export prompts, bundles, or workflows as markdown", options: ["--format", "--output-dir", "--all", "--bundle", "--workflow", "--inputs", "--fill", "--stdout", "--json"] },
+        { name: "copy <id>", description: "Copy prompt to clipboard", options: ["--prompt-source", "--fill", "--json"] },
+        { name: "render <id>", description: "Render prompt with variables; --raw prints prepared text for piping", options: ["--prompt-source", "--fill", "--context", "--stdin", "--max-context", "--raw", "--json"] },
+        { name: "export [...ids]", description: "Export prompts, bundles, or workflows as markdown", options: ["--prompt-source", "--format", "--output-dir", "--all", "--bundle", "--workflow", "--inputs", "--fill", "--stdout", "--json"] },
       ],
       bundles: [
         { name: "bundles", description: "List available bundles", options: ["--json"] },
@@ -106,6 +106,8 @@ function getHelpData() {
       { command: "jfp search 'readme documentation'", description: "Search for documentation prompts" },
       { command: "jfp search 'improve' --category ideation --tag brainstorming,improvement", description: "Match a category and any listed tag before limiting results" },
       { command: "jfp show idea-wizard --raw > prompt.txt", description: "Write only prompt text; errors go to stderr" },
+      { command: "jfp show idea-wizard --prompt-source registry", description: "Open the published prompt even when a local scratchpad shadows its ID" },
+      { command: "jfp show <account-prompt-id> --prompt-source cache", description: "Open the current account's complete synced copy without network access" },
       { command: "printf 'readme documentation\\n' | jfp", description: "Search a piped UTF-8 query (16 KiB maximum; 30-second deadline)" },
       { command: "jfp render my-prompt --TARGET=app --raw > prepared.txt", description: "Pipe rendered text; explicit --json takes precedence over --raw" },
       { command: "jfp export idea-wizard --format md", description: "Export a prompt as markdown" },
@@ -157,6 +159,8 @@ JeffreysPrompts CLI v${version}
   sections.push(chalk.dim("    Filters: --category <category> --tag <tag,tag> (category AND any listed tag)"));
   sections.push(chalk.dim("    --offline reads the local catalog. Add a personal scope to use that account’s complete sync."));
   sections.push(chalk.dim("    Pro-only flags: list --mine/--saved, search --mine/--saved/--all"));
+  sections.push(chalk.dim("    Discovery returns promptSource for show/render/copy/export --prompt-source <source>."));
+  sections.push(chalk.dim("    Sources: local (catalog + scratchpad), registry (published), cache (account sync), user, premium."));
   sections.push("");
 
   // Analysis

@@ -27,6 +27,10 @@ export interface RegistryMeta {
 
 export interface LoadedRegistry {
   prompts: Prompt[];
+  /** Published feed before account caches and local overrides are merged. */
+  publicPrompts?: Prompt[];
+  /** Published feed plus scratchpad overrides, without private cached documents. */
+  localCatalogPrompts?: Prompt[];
   bundles: Bundle[];
   workflows: Workflow[];
   meta: RegistryMeta | null;
@@ -39,6 +43,8 @@ interface RegistryLoadOptions {
   offline?: boolean;
   /** Include cached account-library and premium-pack content in the local catalog. */
   includeAccountCache?: boolean;
+  /** Exclude scratchpad overrides when resolving an explicitly published record. */
+  includeLocalPrompts?: boolean;
   /** Search historical account snapshots on this device (explicit --local). */
   includeDeviceHistory?: boolean;
   /** Reject incomplete reads so a long-lived consumer can keep its last snapshot. */
@@ -354,7 +360,8 @@ export async function loadRegistry(
   const cachedBundles = Array.isArray(cachedPayload?.bundles) ? cachedPayload.bundles : [];
   const cachedWorkflows = Array.isArray(cachedPayload?.workflows) ? cachedPayload.workflows : [];
   
-  const local = loadLocalCatalog(config.localPrompts, options.strict);
+  const local = options.includeLocalPrompts === false
+    ? { prompts: [], workflows: [] } : loadLocalCatalog(config.localPrompts, options.strict);
   
   const offlinePrompts = options.includeAccountCache === false ? [] : await loadOfflinePrompts(env, options.includeDeviceHistory);
   const packPrompts = options.includeAccountCache === false ? [] : readCachedPackPrompts(env);
@@ -365,6 +372,8 @@ export async function loadRegistry(
     }
     return {
       prompts: composePromptSources(cachedPrompts, packPrompts, offlinePrompts, local.prompts),
+      publicPrompts: cachedPrompts,
+      localCatalogPrompts: mergeById(cachedPrompts, local.prompts),
       bundles: cachedBundles,
       workflows: mergeById(cachedWorkflows, local.workflows),
       meta: cachedMeta,
@@ -375,6 +384,8 @@ export async function loadRegistry(
   if (options.offline) {
     return {
       prompts: composePromptSources(bundledPrompts, packPrompts, offlinePrompts, local.prompts),
+      publicPrompts: bundledPrompts,
+      localCatalogPrompts: mergeById(bundledPrompts, local.prompts),
       bundles: bundledBundles,
       workflows: mergeById(bundledWorkflows, local.workflows),
       meta: null,
@@ -397,6 +408,8 @@ export async function loadRegistry(
     
     return {
       prompts: composePromptSources(remotePrompts, packPrompts, offlinePrompts, local.prompts),
+      publicPrompts: remotePrompts,
+      localCatalogPrompts: mergeById(remotePrompts, local.prompts),
       bundles: sanitizedPayload.bundles || [],
       workflows: mergeById(sanitizedPayload.workflows || [], local.workflows),
       meta: remote.meta,
@@ -406,6 +419,8 @@ export async function loadRegistry(
 
   return {
     prompts: composePromptSources(bundledPrompts, packPrompts, offlinePrompts, local.prompts),
+    publicPrompts: bundledPrompts,
+    localCatalogPrompts: mergeById(bundledPrompts, local.prompts),
     bundles: bundledBundles,
     workflows: mergeById(bundledWorkflows, local.workflows),
     meta: null,
@@ -455,6 +470,8 @@ export async function refreshRegistry(
     
     return {
       prompts: composePromptSources(cachedPrompts, packPrompts, offlinePrompts, local.prompts),
+      publicPrompts: cachedPrompts,
+      localCatalogPrompts: mergeById(cachedPrompts, local.prompts),
       bundles: cachedBundles,
       workflows: mergeById(cachedWorkflows, local.workflows),
       meta: refreshedMeta,
@@ -481,6 +498,8 @@ export async function refreshRegistry(
     
     return {
       prompts: composePromptSources(remotePrompts, packPrompts, offlinePrompts, local.prompts),
+      publicPrompts: remotePrompts,
+      localCatalogPrompts: mergeById(remotePrompts, local.prompts),
       bundles: sanitizedPayload.bundles || [],
       workflows: mergeById(sanitizedPayload.workflows || [], local.workflows),
       meta: remote.meta,
@@ -491,6 +510,8 @@ export async function refreshRegistry(
   if (hasCache) {
     return {
       prompts: composePromptSources(cachedPrompts, packPrompts, offlinePrompts, local.prompts),
+      publicPrompts: cachedPrompts,
+      localCatalogPrompts: mergeById(cachedPrompts, local.prompts),
       bundles: cachedBundles,
       workflows: mergeById(cachedWorkflows, local.workflows),
       meta: cachedMeta,
@@ -500,6 +521,8 @@ export async function refreshRegistry(
 
   return {
     prompts: composePromptSources(bundledPrompts, packPrompts, offlinePrompts, local.prompts),
+    publicPrompts: bundledPrompts,
+    localCatalogPrompts: mergeById(bundledPrompts, local.prompts),
     bundles: bundledBundles,
     workflows: mergeById(bundledWorkflows, local.workflows),
     meta: null,

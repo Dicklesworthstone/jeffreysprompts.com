@@ -197,7 +197,7 @@ export async function syncCommand(options: SyncOptions = {}): Promise<void> {
     const account = await getLibraryAccount();
     if (!account) throw new PremiumLibraryError("Please log in to sync your library.", 401);
     const registry = await loadRegistry(process.env, { includeAccountCache: false });
-    const incomingPrompts = await loadPremiumLibrary({ registry: registry.prompts });
+    const incomingPrompts = await loadPremiumLibrary({ registry });
     if (account !== await getLibraryAccount()) {
       throw new PremiumLibraryError("The signed-in account changed during sync. Run 'jfp sync' again.", 409, "invalid_response");
     }

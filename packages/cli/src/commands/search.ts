@@ -7,8 +7,8 @@ import { type Prompt } from "@jeffreysprompts/core/prompts";
 import chalk from "chalk";
 import { shouldOutputJson, writeJsonStdout } from "../lib/utils";
 import { isLoggedIn, loadCredentials } from "../lib/credentials";
-import { toOfflineLibraryPrompt, type LibrarySource, type SyncedPrompt } from "../lib/offline";
-import { loadRegistry } from "../lib/registry-loader";
+import { toOfflineLibraryPrompt, libraryPromptSource, type LibrarySource, type SyncedPrompt } from "../lib/offline";
+import { loadRegistry, type LoadedRegistry } from "../lib/registry-loader";
 import { loadDiscoveryLibrary, PremiumLibraryError } from "../lib/premium-library";
 
 function writeJson(payload: Record<string, unknown>, pretty = false): Promise<void> {
@@ -42,6 +42,7 @@ interface MergedSearchResult {
   score: number;
   source: "local" | LibrarySource;
   sources?: LibrarySource[];
+  promptSource?: ReturnType<typeof libraryPromptSource>;
   matchedFields?: string[];
 }
 
@@ -64,16 +65,17 @@ function searchLocal(
   }));
 }
 
-function searchLibrary(query: string, records: SyncedPrompt[], scopes: LibrarySource[], limit: number, filters: SearchFilters): MergedSearchResult[] {
+function searchLibrary(query: string, records: SyncedPrompt[], scopes: LibrarySource[], limit: number, filters: SearchFilters, offline: boolean): MergedSearchResult[] {
   const eligible = records.filter((prompt) => scopes.some((scope) => prompt.sources?.includes(scope)));
   const prompts = eligible.map(toOfflineLibraryPrompt);
   const memberships = new Map(eligible.map((prompt) => [prompt.id, prompt.sources!]));
+  const origins = new Map(eligible.map((prompt) => [prompt.id, libraryPromptSource(prompt, offline)]));
   return searchLocal(query, limit, buildScorerIndex(prompts), new Map(prompts.map((prompt) => [prompt.id, prompt])), filters)
     .map((result) => {
       const sources = memberships.get(result.id)!;
       const source = scopes.includes("mine") && sources.includes("mine") ? "mine"
         : scopes.includes("saved") && sources.includes("saved") ? "saved" : "pack";
-      return { ...result, source, sources };
+      return { ...result, source, sources, promptSource: origins.get(result.id) };
     });
 }
 
@@ -82,12 +84,13 @@ interface PersonalSearchResult {
   code?: string;
   message?: string;
   offline?: boolean;
+  checkAccess?: () => Promise<void>;
 }
 
 async function searchPersonal(
   query: string,
   scopes: LibrarySource[],
-  registry: Prompt[],
+  registry: LoadedRegistry,
   limit: number,
   filters: SearchFilters,
   offline: boolean,
@@ -95,8 +98,9 @@ async function searchPersonal(
   try {
     const library = await loadDiscoveryLibrary(scopes, registry, offline);
     return {
-      results: searchLibrary(query, library.prompts, scopes, limit, filters),
+      results: searchLibrary(query, library.prompts, scopes, limit, filters, library.offline),
       offline: library.offline,
+      checkAccess: library.checkAccess,
       ...(library.offline && !offline ? { message: "Network unavailable; searching your complete synced library." } : {}),
     };
   } catch (err) {
@@ -190,7 +194,7 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
   if (shouldSearchPersonal) {
     const scopes: LibrarySource[] = searchAll ? ["mine", "saved", "pack"]
       : searchMine && searchSaved ? ["mine", "saved"] : searchMine ? ["mine"] : ["saved"];
-    personal = await searchPersonal(query, scopes, registry.prompts, limit * 2, filters, offline);
+    personal = await searchPersonal(query, scopes, registry, limit * 2, filters, offline);
   }
   if (personal.code && explicitPersonal) {
     if (shouldOutputJson(options)) await writeJsonError(personal.code, personal.message || "Personal search failed");
@@ -198,6 +202,15 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
     process.exit(1);
   }
 
+  try {
+    await personal.checkAccess?.();
+  } catch (error) {
+    const code = error instanceof PremiumLibraryError ? error.code : "api_error";
+    const message = error instanceof Error ? error.message : "The account library could not be confirmed.";
+    if (shouldOutputJson(options)) await writeJsonError(code, message);
+    else console.error(chalk.yellow(message));
+    process.exit(1);
+  }
   const results = mergeResults(local, personal.results, limit);
   if (shouldOutputJson(options)) {
     await writeJson({
@@ -222,6 +235,7 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
     console.log(`${chalk.green(result.category)} • ${result.description}`);
     console.log(chalk.dim(`Match score: ${result.score.toFixed(2)}`));
     if (result.matchedFields?.length) console.log(chalk.dim(`Matched: ${result.matchedFields.join(", ")}`));
+    if (result.promptSource) console.log(chalk.dim(`Open: jfp show ${result.id} --prompt-source ${result.promptSource}`));
     console.log();
   }
   if (!loggedIn && !wantsLocalOnly && !offline) {
