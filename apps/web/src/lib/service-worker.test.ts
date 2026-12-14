@@ -149,7 +149,7 @@ describe("public service worker", () => {
 
   it.each(["private, max-age=60", "no-store"]) ("does not retain public-route responses with Cache-Control: %s", async (control) => {
     const worker = startWorker();
-    const cache = await worker.storage.open("jfp-static-v4");
+    const cache = await worker.storage.open("jfp-static-v5");
     await cache.put("/prompts/idea-wizard", new Response("old public version"));
     worker.online("/prompts/idea-wizard", new Response("personal response", {
       headers: { "Cache-Control": control, "Content-Type": "text/html" },
@@ -165,14 +165,14 @@ describe("public service worker", () => {
     for (const vary of ["Cookie", "Accept-Encoding, Authorization", "*"]) {
       worker.online("/", new Response("personalized", { headers: { Vary: vary } }));
       await worker.fetch("/", true).response;
-      const cache = await worker.storage.open("jfp-static-v4");
+      const cache = await worker.storage.open("jfp-static-v5");
       expect(await cache.match("/")).toBeUndefined();
     }
   });
 
   it("does not retain a public-route response redirected to a private page", async () => {
     const worker = startWorker();
-    const cache = await worker.storage.open("jfp-static-v4");
+    const cache = await worker.storage.open("jfp-static-v5");
     await cache.put("/prompts/idea-wizard", new Response("previous public content"));
     const redirected = new Response("sign-in page", { headers: { "Content-Type": "text/html" } });
     Object.defineProperty(redirected, "url", { value: keyFor("/settings") });
@@ -359,13 +359,21 @@ describe("public service worker", () => {
     await worker.dispatch("install").done;
     worker.offline();
     expect(await (await worker.fetch("/offline-prompt-editor.js").response!).text()).toBe("built editor");
-    for (const path of ["/offline.html", "/?q=idea", "/fr/prompts/idea-wizard", "/bundles", "/fr/bundles/getting-started", "/ja/workflows/", "/workflows/new-feature"]) {
+    for (const path of ["/offline.html", "/?q=idea", "/fr/prompts/idea-wizard", "/bundles", "/fr/bundles/getting-started", "/ja/workflows/", "/workflows/new-feature",
+      "/swap-meet", "/fr/swap-meet/comm-2", "/zh/swap-meet/"]) {
       expect(await (await worker.fetch(path, true).response!).text()).toBe("standalone reader");
     }
     worker.online("/prompts/idea-wizard", new Response("server failed", { status: 503 }));
     expect(await (await worker.fetch("/prompts/idea-wizard", true).response!).text()).toBe("standalone reader");
     worker.online("/prompts/missing", new Response("missing", { status: 404 }));
     expect((await worker.fetch("/prompts/missing", true).response!).status).toBe(404);
+    worker.online("/swap-meet/comm-2", new Response("server failed", { status: 503 }));
+    expect(await (await worker.fetch("/swap-meet/comm-2", true).response!).text()).toBe("standalone reader");
+    for (const status of [401, 403, 404]) {
+      worker.online("/fr/swap-meet/missing", new Response("unavailable", { status }));
+      expect((await worker.fetch("/fr/swap-meet/missing", true).response!).status).toBe(status);
+    }
+    expect(worker.fetch("/swap-meet/comm-2/private", true).response).toBeUndefined();
     expect(worker.fetch("/settings", true).response).toBeUndefined();
     const event = worker.fetch("/registry.json");
     expect(await (await event.response!).json()).toEqual(fixture.registry);
@@ -402,21 +410,83 @@ describe("public service worker", () => {
     expect(await (await worker.fetch(path).response!).text()).toBe("editor");
   });
 
+  it("refreshes the published community catalog after connected visits without delaying cached reader loads", async () => {
+    const worker = startWorker();
+    const path = "/offline-prompt-editor.js";
+    const asset = (body: string) => new Response(body, { headers: { "Content-Type": "application/javascript" } });
+    worker.online("/offline.html", new Response("community reader", { headers: { "Content-Type": "text/html" } }));
+    worker.online(path, asset("old community catalog"));
+    await worker.dispatch("install").done;
+    let finish!: (response: Response) => void;
+    const updated = new Promise<Response>((resolve) => { finish = resolve; });
+    worker.online(path, () => updated);
+    worker.online("/swap-meet", new Response("connected community page", { headers: { "Content-Type": "text/html" } }));
+    const before = worker.calls.filter((url) => url === keyFor(path)).length;
+    const navigation = worker.fetch("/swap-meet", true);
+    expect(await (await navigation.response!).text()).toBe("connected community page");
+    const reader = worker.fetch(path);
+    expect(await (await reader.response!).text()).toBe("old community catalog");
+    // Both requests keep the worker alive, while one network download serves them.
+    expect(worker.calls.filter((url) => url === keyFor(path))).toHaveLength(before + 1);
+    finish(asset("new community catalog"));
+    await navigation.done;
+    await reader.done;
+    worker.offline();
+    const offline = worker.fetch(path);
+    expect(await (await offline.response!).text()).toBe("new community catalog");
+    await offline.done;
+  });
+
   it("recovers the current editor after an upgrade misses its script instead of pinning the old API", async () => {
     const worker = startWorker();
-    const legacy = await worker.storage.open("jfp-static-v3");
+    const legacy = await worker.storage.open("jfp-static-v4");
     const path = "/offline-prompt-editor.js";
-    await legacy.put(path, new Response("old prompt-only editor", { headers: { "Content-Type": "application/javascript" } }));
-    worker.online("/offline.html", new Response("workflow reader", { headers: { "Content-Type": "text/html" } }));
+    await legacy.put(path, new Response("old workflow editor", { headers: { "Content-Type": "application/javascript" } }));
+    worker.online("/offline.html", new Response("community reader", { headers: { "Content-Type": "text/html" } }));
     await worker.dispatch("install").done;
     await worker.dispatch("activate").done;
-    const current = await worker.storage.open("jfp-static-v4");
+    const current = await worker.storage.open("jfp-static-v5");
     expect(await current.match(path)).toBeUndefined();
-    expect(await worker.storage.keys()).not.toContain("jfp-static-v3");
-    worker.online(path, new Response("workflow editor", { headers: { "Content-Type": "application/javascript" } }));
-    expect(await (await worker.fetch(path).response!).text()).toBe("workflow editor");
+    expect(await worker.storage.keys()).not.toContain("jfp-static-v4");
+    worker.online(path, new Response("community editor", { headers: { "Content-Type": "application/javascript" } }));
+    expect(await (await worker.fetch(path).response!).text()).toBe("community editor");
     worker.offline();
-    expect(await (await worker.fetch(path).response!).text()).toBe("workflow editor");
+    expect(await (await worker.fetch(path).response!).text()).toBe("community editor");
+  });
+
+  it("recovers community refreshes after an interrupted editor body without losing the working reader", async () => {
+    const storage = new MemoryCacheStorage();
+    const path = "/offline-prompt-editor.js";
+    const headers = { "Content-Type": "application/javascript" };
+    const cache = await storage.open("jfp-static-v5");
+    await cache.put(path, new Response("working community catalog", { headers }));
+    let signal: AbortSignal | null | undefined;
+    vi.useFakeTimers();
+    try {
+      const worker = startWorker(storage);
+      worker.online(path, async (options) => {
+        signal = options?.signal;
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("unfinished"));
+            signal?.addEventListener("abort", () => controller.error(new Error("aborted")), { once: true });
+          },
+        }), { headers });
+      });
+      const stalled = worker.fetch(path);
+      expect(await (await stalled.response!).text()).toBe("working community catalog");
+      await vi.advanceTimersByTimeAsync(5001);
+      expect(signal?.aborted).toBe(true);
+      await stalled.done;
+      worker.online(path, new Response("updated community catalog", { headers }));
+      await worker.fetch(path).done;
+      worker.offline();
+      const recovered = worker.fetch(path);
+      expect(await (await recovered.response!).text()).toBe("updated community catalog");
+      await recovered.done;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("preloads the HTML shell's build assets before the first controlled navigation", async () => {
@@ -451,7 +521,7 @@ describe("public service worker", () => {
     await legacy.put("/api/share/mine", jsonResponse({ secret: "link list" }));
     await worker.dispatch("activate").done;
     expect(await worker.storage.keys()).not.toContain("jfp-static-v1");
-    const migrated = await worker.storage.open("jfp-static-v4");
+    const migrated = await worker.storage.open("jfp-static-v5");
     expect((await migrated.keys()).map((request) => request.url)).toEqual([
       keyFor("/"), keyFor("/_next/static/chunks/app.js"),
     ]);

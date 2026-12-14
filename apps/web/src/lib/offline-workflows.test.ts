@@ -369,4 +369,15 @@ it("runs the generated offline helper with the shipped HTML for saved-workflow p
   expect(page.downloads).toHaveLength(1);
   expect(await page.downloads[0].blob.text()).toContain("Inspect generated second");
   page.unchangedStorage();
+  page.go("#community=comm-2");
+  expect(page.document.getElementById("prompt-title")!.textContent).toBe("Creative Story Generator");
+  page.button("prepare").click();
+  page.edit("Genre (required)", "mystery");
+  page.edit("Setting (required)", "a library");
+  page.edit("Main character (required)", "a reader");
+  page.button("download-skill").click();
+  expect(page.downloads).toHaveLength(2);
+  expect(await page.downloads[1].blob.text()).toContain("https://jeffreysprompts.com/swap-meet/comm-2");
+  expect(await page.downloads[1].blob.text()).toContain("mystery, a library, a reader");
+  page.unchangedStorage();
 });

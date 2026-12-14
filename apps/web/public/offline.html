@@ -31,8 +31,11 @@
       <a href="#workflows">Curated workflows</a>
       <a href="#saved-workflows">My workflows</a>
       <a href="#basket">My basket</a>
+      <a href="#community">Community prompts</a>
+      <a href="#saved-community">Saved community prompts</a>
     </nav>
     <p id="library-status" role="status" hidden></p>
+    <p id="community-status" role="status" hidden></p>
     <p id="library-help" hidden>Saved workflow definitions are read-only here. Download editable JSON to back them up or reopen them in the Workflow Builder when connected.</p>
     <section id="browse" hidden aria-labelledby="search-label">
       <label id="search-label" for="search">Search saved prompts</label>
@@ -42,6 +45,7 @@
     <section id="detail" hidden aria-labelledby="prompt-title">
       <h2 id="prompt-title" tabindex="-1"></h2>
       <p id="description"></p>
+      <p id="attribution" hidden><span id="prompt-author"></span> · <a id="prompt-source">Original community prompt</a></p>
       <button type="button" id="prepare" aria-expanded="false" aria-controls="editor" hidden>Prepare prompt</button>
       <fieldset id="editor" hidden>
         <legend>Preparation inputs</legend>
@@ -57,6 +61,7 @@
       </div>
       <button id="copy" type="button">Copy prompt</button>
       <button id="basket-action" type="button" hidden>Add to basket</button>
+      <button id="community-action" type="button" hidden>Save on this device</button>
       <button id="download-basket" type="button" hidden>Download basket as text</button>
       <button id="download-md" type="button" hidden>Download prepared Markdown</button>
       <button id="download-skill" type="button" hidden>Download prepared SKILL.md</button>
@@ -71,8 +76,14 @@
   <script>
     (() => {
       const get = (id) => document.getElementById(id);
-      const catalog = { prompt: [], bundle: [], workflow: [], saved: [] };
+      const communityAvailable = Array.isArray(window.offlineCommunityPrompts);
+      const catalog = { prompt: [], bundle: [], workflow: [], saved: [],
+        community: communityAvailable ? window.offlineCommunityPrompts : [], bookmarks: [] };
       const promptsById = new Map();
+      const communityById = new Map(catalog.community.map((prompt) => [prompt.id, prompt]));
+      const bookmarkPrefix = window.COMMUNITY_BOOKMARK_PREFIX || "jfp:swap-meet:bookmark:";
+      const bookmarkEvent = window.COMMUNITY_BOOKMARK_CHANGE_EVENT || "jfp:community-bookmarks-changed";
+      let bookmarkState = { ids: new Set(), unreadableCount: 0, storageUnavailable: false };
       const basketKey = "jfp-basket"; // Shared with BasketProvider in the web app.
       let kind;
       let copyText = null;
@@ -128,6 +139,31 @@
         return null;
       }
 
+      function readBookmarks() {
+        if (!window.readCommunityBookmarks) return;
+        try { bookmarkState = window.readCommunityBookmarks(window.localStorage); }
+        catch { bookmarkState = { ids: new Set(), unreadableCount: 0, storageUnavailable: true }; }
+        catalog.bookmarks = [...bookmarkState.ids].map((id) => communityById.get(id) || { id, title: id, unavailable: true });
+        const issues = [];
+        if (bookmarkState.storageUnavailable) issues.push("Saved community prompts could not be fully read on this device.");
+        if (bookmarkState.unreadableCount) issues.push(bookmarkState.unreadableCount + " community bookmark(s) could not be read. Their stored data has been left unchanged.");
+        get("community-status").textContent = issues.join(" ");
+        get("community-status").hidden = !issues.length;
+      }
+
+      function setCommunityBookmark(id, add) {
+        try {
+          if (!window.writeCommunityBookmark) throw new Error("Bookmark tools unavailable");
+          window.writeCommunityBookmark(window.localStorage, id, add);
+        } catch {
+          get("community-status").textContent = "The community bookmark change could not be saved on this device. Your saved prompts have been kept.";
+          get("community-status").hidden = false;
+          return;
+        }
+        window.dispatchEvent(new window.Event(bookmarkEvent));
+        get("copied").textContent = add ? "Saved on this device." : "Removed from saved community prompts.";
+      }
+
       function setInBasket(id, add) {
         const ids = readBasket();
         if (!ids) {
@@ -152,33 +188,58 @@
         let count = 0;
         for (const entry of catalog[kind] || []) {
           const record = kind === "saved" ? entry.workflow : entry;
-          const text = [record.id, record.title, record.description, record.category, ...(Array.isArray(record.tags) ? record.tags : []), record.content,
+          const text = [record.id, record.title, record.description, record.author, record.category, ...(Array.isArray(record.tags) ? record.tags : []), record.content,
             ...(Array.isArray(record.steps) ? record.steps.flatMap((step) => [step.promptId, step.note]) : [])].join(" ").toLowerCase();
           if (!terms.every((term) => text.includes(term))) continue;
           count++;
           const item = document.createElement("li");
-          const link = document.createElement("a");
-          link.href = "#" + kind + "=" + encodeURIComponent(entry.id);
-          link.textContent = record.title || record.id;
-          item.append(link);
+          if (record.unavailable) {
+            item.textContent = "Unavailable saved community prompt: " + record.id + ". Reconnect to refresh the community catalog.";
+            const remove = document.createElement("button");
+            remove.type = "button";
+            remove.textContent = "Remove bookmark";
+            remove.setAttribute("aria-label", "Remove " + record.id + " from saved community prompts");
+            remove.disabled = bookmarkState.storageUnavailable || !window.writeCommunityBookmark;
+            remove.addEventListener("click", () => setCommunityBookmark(record.id, false));
+            item.append(" ", remove);
+          } else {
+            const link = document.createElement("a");
+            link.href = "#" + (kind === "bookmarks" ? "community" : kind) + "=" + encodeURIComponent(entry.id);
+            link.textContent = record.title || record.id;
+            item.append(link);
+          }
           if (record.description) {
             const description = document.createElement("p");
             description.textContent = record.description;
             item.append(description);
           }
+          if ((kind === "community" || kind === "bookmarks") && record.author) {
+            const author = document.createElement("p");
+            author.textContent = "By " + record.author;
+            item.append(author);
+          }
           results.append(item);
         }
         get("results").replaceChildren(results);
-        const label = kind === "saved" ? "workflow" : kind;
-        get("search-label").textContent = kind === "saved" ? "Search My workflows" : "Search saved " + label + "s";
-        get("status").textContent = count + " saved " + label + (count === 1 ? "" : "s");
+        const label = kind === "saved" ? "workflow" : kind === "community" || kind === "bookmarks" ? "community prompt" : kind;
+        get("search-label").textContent = kind === "saved" ? "Search My workflows"
+          : kind === "community" ? "Search community prompts" : "Search saved " + label + "s";
+        get("status").textContent = count + (kind === "community" ? " cached " : " saved ") + label + (count === 1 ? "" : "s");
+        if ((kind === "community" || kind === "bookmarks") && !communityAvailable) {
+          get("status").textContent = "The community catalog is unavailable. Reconnect to save its offline reader. Existing bookmarks have been kept.";
+        } else if (kind === "bookmarks" && !count && !terms.length && !bookmarkState.storageUnavailable) {
+          get("status").textContent = "No saved community prompts on this device. Open Community prompts to save one.";
+        }
       }
 
       function readRoute() {
-        const sections = { "#browse": "prompt", "#bundles": "bundle", "#workflows": "workflow", "#saved-workflows": "saved", "#basket": "basket" };
+        const sections = { "#browse": "prompt", "#bundles": "bundle", "#workflows": "workflow", "#saved-workflows": "saved", "#basket": "basket",
+          "#community": "community", "#saved-community": "bookmarks" };
         if (Object.hasOwn(sections, location.hash)) return { kind: sections[location.hash], id: null };
-        const selected = location.hash.match(/^#(prompt|bundle|workflow|saved)=(.*)$/);
+        const selected = location.hash.match(/^#(prompt|bundle|workflow|saved|community)=(.*)$/);
         if (selected) return { kind: selected[1], id: decodeURIComponent(selected[2]) };
+        const communityPath = location.pathname.match(/\/swap-meet(?:\/([^/]+))?\/?$/);
+        if (communityPath) return { kind: "community", id: communityPath[1] ? decodeURIComponent(communityPath[1]) : null };
         const path = location.pathname.match(/\/(prompt|bundle|workflow)s(?:\/([^/]+))?\/?$/);
         return { kind: path?.[1] || "prompt", id: path?.[2] ? decodeURIComponent(path[2]) : null };
       }
@@ -243,13 +304,15 @@
         try { route = readRoute(); } catch { route = { kind: "prompt", id: "" }; }
         if (kind && kind !== route.kind) get("search").value = "";
         kind = route.kind;
+        const isCommunity = kind === "community";
+        const isPrompt = kind === "prompt" || isCommunity;
         const basket = kind === "basket" || kind === "prompt" ? readBasket() : null;
         const entry = catalog[kind]?.find((entry) => entry.id === route.id);
         const record = kind === "basket" ? { title: "My basket", promptIds: basket }
           : kind === "saved" ? entry?.workflow : entry;
         // Compare definitions, not object identity: unrelated storage events retain
         // the current session, but changed membership/notes invalidate every input.
-        const identity = JSON.stringify([kind, route.id, record, catalogGeneration]);
+        const identity = JSON.stringify([kind, route.id, record, isCommunity ? null : catalogGeneration]);
         if (identity !== activeIdentity) {
           preparing = false;
           clearEditor();
@@ -267,53 +330,68 @@
         get("library-help").hidden = kind !== "saved";
         if (!record) {
           renderList();
-          if (route.id !== null) get("status").textContent = "This " + (kind === "saved" ? "workflow" : kind) + " is unavailable in the saved catalog.";
+          if (route.id !== null) get("status").textContent = isCommunity
+            ? "This community prompt is unavailable in the cached community catalog. Any saved bookmark has been kept."
+            : "This " + (kind === "saved" ? "workflow" : kind) + " is unavailable in the saved catalog.";
           return;
         }
-        const label = kind === "saved" ? "workflow" : kind;
+        const label = kind === "saved" ? "workflow" : isCommunity ? "community prompt" : kind;
         get("status").textContent = "Saved " + label;
         get("prompt-title").textContent = record.title || record.id;
         get("description").textContent = record.description || "";
+        get("attribution").hidden = !isCommunity;
+        get("prompt-author").textContent = isCommunity ? "By " + record.author + " · Version " + record.version : "";
+        get("prompt-source").href = isCommunity ? record.sourceUrl : "";
         if (kind === "basket" && !preparing && basket?.some((id) => promptsById.get(id)?.variables?.length)) {
           get("description").textContent = "Copy and download include the original templates with their placeholders.";
         }
-        get("prompt-body").hidden = kind !== "prompt" && !preparing;
-        get("members").hidden = kind === "prompt" || preparing;
+        get("prompt-body").hidden = !isPrompt && !preparing;
+        get("members").hidden = isPrompt || preparing;
         get("guidance").hidden = true;
         get("basket-action").hidden = kind !== "prompt";
+        get("community-action").hidden = !isCommunity;
         get("download-basket").hidden = kind !== "basket" || preparing;
         get("download-md").hidden = !preparing;
         get("download-skill").hidden = !preparing;
         get("download-md").disabled = true;
         get("download-skill").disabled = true;
         get("download-json").hidden = !(kind === "workflow" || kind === "saved") || !window.offlineWorkflowJson;
-        const canPrepare = kind === "prompt" ? window.mountOfflinePromptEditor : window.mountOfflineWorkflowEditor;
+        const canPrepare = isPrompt ? window.mountOfflinePromptEditor : window.mountOfflineWorkflowEditor;
         get("prepare").hidden = !canPrepare;
         get("prepare").textContent = preparing ? "Show original" : "Prepare " + label;
         get("prepare").setAttribute("aria-expanded", String(preparing));
         get("editor").hidden = !preparing;
-        if (kind === "prompt") {
+        if (isPrompt) {
           copyText = record.content;
           get("content").textContent = copyText;
-          const action = get("basket-action");
-          action.disabled = basket === null;
-          const saved = basket?.includes(record.id);
-          action.textContent = basket === null ? "Basket unavailable" : saved ? "Remove from basket" : "Add to basket";
-          action.onclick = () => setInBasket(record.id, !saved);
+          if (isCommunity) {
+            const action = get("community-action");
+            const saved = bookmarkState.ids.has(record.id);
+            action.disabled = bookmarkState.storageUnavailable || !window.writeCommunityBookmark;
+            action.textContent = saved ? "Remove from saved community prompts" : "Save on this device";
+            action.setAttribute("aria-pressed", String(saved));
+            action.onclick = () => setCommunityBookmark(record.id, !saved);
+          } else {
+            const action = get("basket-action");
+            action.disabled = basket === null;
+            const saved = basket?.includes(record.id);
+            action.textContent = basket === null ? "Basket unavailable" : saved ? "Remove from basket" : "Add to basket";
+            action.onclick = () => setInBasket(record.id, !saved);
+          }
         } else copyText = renderCollection(record);
         if (preparing && canPrepare) {
           const preview = (content, issue, documents) => {
             if (activeIdentity === identity && preparing) updatePreview(content, issue, documents);
           };
-          refreshEditor ??= kind === "prompt"
-            ? window.mountOfflinePromptEditor(get("editor-fields"), record, preview)
+          refreshEditor ??= isPrompt
+            ? window.mountOfflinePromptEditor(get("editor-fields"), record, preview, isCommunity ? { sourceUrl: record.sourceUrl } : undefined)
             : window.mountOfflineWorkflowEditor(get("editor-fields"), { kind: label, record }, promptsById, preview);
           refreshEditor();
         }
         get("download-basket").disabled = copyText === null;
         get("copy").disabled = copyText === null;
         get("copy").textContent = preparing ? "Copy prepared " + label
-          : kind === "prompt" && (record.variables?.length || record.content.includes("{{"))
+          : isPrompt && (record.variables?.length || record.content.includes("{{"))
             ? "Copy original template" : "Copy " + label;
         if (focusTitle) get("prompt-title").focus();
       }
@@ -384,15 +462,21 @@
       get("search").value = new URLSearchParams(location.search).get("q") || "";
       get("search").addEventListener("input", renderList);
       readLibrary();
+      readBookmarks();
       get("sections").hidden = false;
       window.addEventListener("hashchange", () => render());
       window.addEventListener("storage", (event) => {
         if (event.key === null || event.key?.startsWith(window.SAVED_WORKFLOW_PREFIX || "jfp:saved-workflow:v1:")) {
           readLibrary();
+          if (event.key === null) readBookmarks();
           render(false);
+        } else if (event.key?.startsWith(bookmarkPrefix)) {
+          readBookmarks();
+          if (kind === "community" || kind === "bookmarks") render(false);
         } else if ((kind === "basket" || kind === "prompt") && event.key === basketKey) render(false);
       });
-      window.addEventListener("focus", () => { readLibrary(); render(false); });
+      window.addEventListener(bookmarkEvent, () => { readBookmarks(); if (kind === "community" || kind === "bookmarks") render(false); });
+      window.addEventListener("focus", () => { readLibrary(); readBookmarks(); render(false); });
       render(false);
       fetch("/registry.json")
         .then((response) => {
@@ -409,7 +493,9 @@
           render();
         })
         .catch(() => {
-          get("status").textContent = "No saved catalog is available. My workflows can still be read and downloaded as editable JSON. Reconnect and open Jeffrey’s Prompts to save the catalog on this device.";
+          if (kind !== "community" && kind !== "bookmarks") {
+            get("status").textContent = "No saved catalog is available. My workflows can still be read and downloaded as editable JSON. Reconnect and open Jeffrey’s Prompts to save the catalog on this device.";
+          }
         });
     })();
   </script>

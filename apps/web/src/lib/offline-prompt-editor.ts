@@ -10,6 +10,17 @@ import { validatePromptDraftSize } from "./export-limits";
 import { validateWorkflowDraftSize, type ExportDocument } from "./export-request";
 import { promptTextFileIssue, readPromptTextFile } from "./prompt-text-file";
 import { readSavedWorkflowRecords, SAVED_WORKFLOW_PREFIX } from "./workflow-library-record";
+import { communityPrompts, communityPromptToPrompt, getCommunityPromptSourceUrl } from "./swap-meet/data";
+import {
+  COMMUNITY_BOOKMARK_PREFIX, COMMUNITY_BOOKMARK_CHANGE_EVENT,
+  readCommunityBookmarks, writeCommunityBookmark,
+} from "./swap-meet/bookmarks";
+
+// Public, published templates travel with the cached helper. They have their
+// own namespace and source URLs; never merge them into the curated registry.
+export const offlineCommunityPrompts = communityPrompts.map((prompt) => ({
+  ...communityPromptToPrompt(prompt), sourceUrl: getCommunityPromptSourceUrl(prompt.id),
+}));
 
 type PreparedDocuments = { md: () => ExportDocument; skill: () => ExportDocument };
 type Preview = (content: string, issue: string, documents?: PreparedDocuments | null) => void;
@@ -149,7 +160,9 @@ function createFields(fields: HTMLElement, refresh: () => void) {
   };
 }
 
-export function mountOfflinePromptEditor(fields: HTMLElement, prompt: Prompt, preview: Preview): OfflineEditor {
+export function mountOfflinePromptEditor(
+  fields: HTMLElement, prompt: Prompt, preview: Preview, options: { sourceUrl?: string } = {},
+): OfflineEditor {
   const session = createFields(fields, refresh);
   const state = session.prompt(fields, prompt);
   const definitions = getPromptVariables(prompt);
@@ -168,8 +181,8 @@ export function mountOfflinePromptEditor(fields: HTMLElement, prompt: Prompt, pr
       if (state.context.trim()) content += "\n\n---\n\n**Context:**\n" + state.context;
       const prepared = { ...prompt, content };
       preview(content, issue, issue ? null : {
-        md: () => markdownDocument(generatePromptMarkdown(prepared), filenameId(prompt.id) + ".md"),
-        skill: () => markdownDocument(generateSkillMd(prepared), filenameId(prompt.id) + ".SKILL.md"),
+        md: () => markdownDocument(generatePromptMarkdown(prepared, options), filenameId(prompt.id) + ".md"),
+        skill: () => markdownDocument(generateSkillMd(prepared, options), filenameId(prompt.id) + ".SKILL.md"),
       });
     } catch (error) { preview("", errorMessage(error)); }
   }
@@ -264,5 +277,7 @@ if (typeof window !== "undefined") {
   Object.assign(window, {
     mountOfflinePromptEditor, mountOfflineWorkflowEditor, offlineWorkflowJson,
     readSavedWorkflowRecords, SAVED_WORKFLOW_PREFIX,
+    offlineCommunityPrompts, readCommunityBookmarks, writeCommunityBookmark,
+    COMMUNITY_BOOKMARK_PREFIX, COMMUNITY_BOOKMARK_CHANGE_EVENT,
   });
 }

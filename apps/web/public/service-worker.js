@@ -1,6 +1,6 @@
 // Public prompt browsing stays available offline. Account, moderation, share,
 // and other personalized responses must always go through the network.
-const STATIC_CACHE = "jfp-static-v4";
+const STATIC_CACHE = "jfp-static-v5";
 const REGISTRY_CACHE_PREFIX = "jfp-registry-";
 const REGISTRY_URL = "/registry.json";
 const REGISTRY_MANIFEST_URL = "/registry.manifest.json";
@@ -15,6 +15,7 @@ const NETWORK_TIMEOUT_MS = 5000;
 
 let cachedSnapshotPromise;
 let refreshPromise;
+let editorRefreshPromise;
 
 async function withNetworkTimeout(operation) {
   const controller = new AbortController();
@@ -61,7 +62,7 @@ function isPublicPage(url) {
 }
 
 function isCatalogPath(path) {
-  return path === "/" || /^\/(?:prompts|bundles|workflows)(?:\/[^/]+)?\/?$/.test(path);
+  return path === "/" || /^\/(?:prompts|bundles|workflows|swap-meet)(?:\/[^/]+)?\/?$/.test(path);
 }
 
 // A registry revision is usable only when BOTH files agree. Including the
@@ -258,14 +259,28 @@ async function loadPromptEditor(refresh = false) {
     && /^(?:text|application)\/javascript(?:\s*;|$)/i.test(response.headers.get("Content-Type") || "");
   const cached = await matchPublicResponse(OFFLINE_EDITOR_URL);
   if (!refresh && isEditor(cached)) return cached;
-  try {
-    const response = await fetchWithTimeout(OFFLINE_EDITOR_URL, { cache: "reload", credentials: "omit" });
-    if (isEditor(response)) {
-      await cachePublicResponse(OFFLINE_EDITOR_URL, response);
-      return response;
-    }
-  } catch { /* A failed install-time refresh can still use the previous editor. */ }
-  return isEditor(cached) ? cached : offlineResponse();
+  if (!editorRefreshPromise) {
+    editorRefreshPromise = (async () => {
+      try {
+        const response = await withNetworkTimeout(async (signal) => {
+          const response = await fetch(OFFLINE_EDITOR_URL, { signal, cache: "reload", credentials: "omit" });
+          if (!isEditor(response)) return null;
+          // Keep the deadline through the body read so one interrupted download
+          // cannot leave every future refresh waiting on the shared promise.
+          await response.clone().arrayBuffer();
+          return response;
+        });
+        if (response) {
+          await cachePublicResponse(OFFLINE_EDITOR_URL, response);
+          return response;
+        }
+      } catch { /* A failed refresh can still use the previous editor. */ }
+      return null;
+    })().finally(() => { editorRefreshPromise = null; });
+  }
+  const response = await editorRefreshPromise;
+  // Concurrent navigations and reader loads share a download, not its body.
+  return response ? response.clone() : isEditor(cached) ? cached : offlineResponse();
 }
 
 async function publicNavigation(request, url) {
@@ -366,10 +381,15 @@ self.addEventListener("fetch", (event) => {
 
   if (url.pathname === OFFLINE_EDITOR_URL && !url.search) {
     event.respondWith(loadPromptEditor());
+    event.waitUntil(loadPromptEditor(true));
   } else if (isStaticAsset(url)) {
     event.respondWith(cacheFirstAsset(request).catch(() => offlineResponse()));
   } else if (request.mode === "navigate" && isPublicPage(url)) {
     event.respondWith(publicNavigation(request, url));
+    // Community templates are part of this public helper. Refresh them after
+    // connected visits even when a content update did not change the worker.
+    // Cached navigation never waits for this background request.
+    event.waitUntil(loadPromptEditor(true));
   }
 });
 

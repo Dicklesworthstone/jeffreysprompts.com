@@ -1,22 +1,21 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import {
+  COMMUNITY_BOOKMARK_PREFIX, COMMUNITY_BOOKMARK_CHANGE_EVENT,
+  readCommunityBookmarks, writeCommunityBookmark,
+} from "@/lib/swap-meet/bookmarks";
 
-const prefix = "jfp:swap-meet:bookmark:";
 const empty: ReadonlySet<string> = new Set();
 let savedIds = empty;
 const listeners = new Set<() => void>();
 
 function refresh() {
-  const ids = new Set<string>();
+  let ids: ReadonlySet<string>;
   try {
-    const storage = window.localStorage;
-    for (let i = 0; i < storage.length; i++) {
-      const key = storage.key(i);
-      if (key?.startsWith(prefix) && storage.getItem(key) === "1") {
-        ids.add(key.slice(prefix.length));
-      }
-    }
+    const result = readCommunityBookmarks(window.localStorage);
+    if (result.storageUnavailable) return;
+    ids = result.ids;
   } catch {
     return;
   }
@@ -26,18 +25,24 @@ function refresh() {
 }
 
 function storageChanged(event: StorageEvent) {
-  if (event.key === null || event.key.startsWith(prefix)) refresh();
+  if (event.key === null || event.key.startsWith(COMMUNITY_BOOKMARK_PREFIX)) refresh();
 }
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
   if (listeners.size === 1) {
     window.addEventListener("storage", storageChanged);
+    window.addEventListener(COMMUNITY_BOOKMARK_CHANGE_EVENT, refresh);
+    window.addEventListener("focus", refresh);
     refresh();
   }
   return () => {
     listeners.delete(listener);
-    if (!listeners.size) window.removeEventListener("storage", storageChanged);
+    if (!listeners.size) {
+      window.removeEventListener("storage", storageChanged);
+      window.removeEventListener(COMMUNITY_BOOKMARK_CHANGE_EVENT, refresh);
+      window.removeEventListener("focus", refresh);
+    }
   };
 }
 
@@ -47,7 +52,6 @@ export function useCommunityBookmarks() {
 
 // One key per prompt keeps simultaneous saves of different prompts independent.
 export function setCommunityBookmark(id: string, saved: boolean) {
-  if (saved) window.localStorage.setItem(prefix + id, "1");
-  else window.localStorage.removeItem(prefix + id);
-  refresh();
+  writeCommunityBookmark(window.localStorage, id, saved);
+  window.dispatchEvent(new Event(COMMUNITY_BOOKMARK_CHANGE_EVENT));
 }

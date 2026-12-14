@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, act , fireEvent} from "@testing-library/react";
 import { CommunityPromptCard } from "./CommunityPromptCard";
+import { COMMUNITY_BOOKMARK_CHANGE_EVENT, COMMUNITY_BOOKMARK_PREFIX, writeCommunityBookmark } from "@/lib/swap-meet/bookmarks";
 
 vi.mock("framer-motion", () => ({
   motion: {
@@ -155,7 +156,7 @@ describe("CommunityPromptCard", () => {
   });
 
   it("reports storage failure and keeps the prompt unsaved", () => {
-    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    const spy = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
       throw new DOMException("Storage full", "QuotaExceededError");
     });
     try {
@@ -166,6 +167,25 @@ describe("CommunityPromptCard", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("observes bookmarks written by the offline reader and another tab", () => {
+    render(<CommunityPromptCard prompt={mockPrompt as never} />);
+    act(() => {
+      writeCommunityBookmark(localStorage, mockPrompt.id, true);
+      window.dispatchEvent(new Event(COMMUNITY_BOOKMARK_CHANGE_EVENT));
+    });
+    expect(screen.getByRole("button", { name: "Remove from saved prompts" })).toHaveAttribute("aria-pressed", "true");
+    act(() => {
+      writeCommunityBookmark(localStorage, mockPrompt.id, false);
+      window.dispatchEvent(new StorageEvent("storage", { key: COMMUNITY_BOOKMARK_PREFIX + mockPrompt.id }));
+    });
+    expect(screen.getByRole("button", { name: "Save on this device" })).toHaveAttribute("aria-pressed", "false");
+    act(() => {
+      writeCommunityBookmark(localStorage, mockPrompt.id, true);
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(screen.getByRole("button", { name: "Remove from saved prompts" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("renders content preview", () => {
