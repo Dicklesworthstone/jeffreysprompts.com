@@ -364,6 +364,20 @@ enum Commands {
         id: String,
     },
 
+    /// Read, add, or remove private notes attached to a prompt
+    Notes {
+        /// Published or account prompt ID; a local copy is not required
+        id: String,
+
+        /// Add a personal note (up to 10,000 characters)
+        #[arg(long)]
+        add: Option<String>,
+
+        /// Delete the note with this ID
+        #[arg(long)]
+        delete: Option<String>,
+    },
+
     /// Browse, create, and export account prompt collections
     Collections {
         /// Collection name/ID, or create <name>, add <name> <prompt-id>, export <name>
@@ -628,6 +642,8 @@ fn main() -> ExitCode {
         Commands::Save { id, labels, clear_labels, rating } => commands::bookmarks::save(
             &id, commands::bookmarks::Options { labels, clear_labels, rating }, use_json),
         Commands::Unsave { id } => commands::bookmarks::unsave(&id, use_json),
+        Commands::Notes { id, add, delete } => commands::notes::run(
+            &id, commands::notes::Options { add, delete }, use_json),
         Commands::Collections { arguments, add, export, format, stdout, description } => {
             // Explicit document streams remain Markdown when redirected.
             let json_output = cli.json || (use_json && !stdout);

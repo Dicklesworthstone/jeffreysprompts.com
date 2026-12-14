@@ -16,6 +16,7 @@ pub mod impact;
 pub mod interactive;
 pub mod list;
 mod library;
+pub mod notes;
 pub mod prompt_detail;
 pub mod open;
 pub mod random;

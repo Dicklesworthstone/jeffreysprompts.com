@@ -460,6 +460,23 @@ with a cache warning; run `jfp sync` to reconcile offline use. Saving one prompt
 does not create a complete account snapshot. Public IDs select the installed
 catalog even when a scratchpad prompt shadows that ID.
 
+### Native personal notes
+
+The Rust CLI can read, add, and remove private notes on public or account prompts.
+The service checks prompt access, so notes work for personal prompts that have
+never been downloaded to this machine.
+
+```bash
+jfp notes idea-wizard
+jfp notes idea-wizard --add "Use this before reviewing the release plan."
+jfp notes idea-wizard --delete "$NOTE_ID"
+jfp notes "$PROMPT_ID" --json
+```
+
+Notes use the active account session and require an online connection. Additions
+are trimmed and limited to 10,000 characters. A changed login or an invalid server
+receipt prevents the command from reporting a successful mutation.
+
 ### Native collections
 
 Use the Rust CLI to list, inspect, create, and populate account collections.
