@@ -103,7 +103,7 @@ describe("PromptGrid", () => {
       );
 
       const grid = document.querySelector(".grid");
-      expect(grid).toHaveClass("sm:grid-cols-2", "lg:grid-cols-3");
+      expect(grid).toHaveClass("sm:grid-cols-2", "xl:grid-cols-3");
     });
   });
 
@@ -177,7 +177,7 @@ describe("PromptGrid", () => {
       );
 
       const grid = document.querySelector(".grid");
-      expect(grid).toHaveClass("gap-6", "sm:grid-cols-2", "lg:grid-cols-3");
+      expect(grid).toHaveClass("gap-6", "sm:grid-cols-2", "xl:grid-cols-3");
     });
 
     it("renders prompts in order", () => {

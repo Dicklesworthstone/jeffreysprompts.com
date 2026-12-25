@@ -43,7 +43,7 @@ export function PromptGrid({
 
   if (loading) {
     return (
-      <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
         {Array.from({ length: 6 }).map((_, i) => (
           <PromptCardSkeleton key={i} />
         ))}
@@ -68,7 +68,7 @@ export function PromptGrid({
 
   return (
     <div
-      className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 content-visibility-auto"
+      className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3 content-visibility-auto"
     >
       <AnimatePresence mode="popLayout" initial={false}>
         {prompts.map((prompt, index) => (
