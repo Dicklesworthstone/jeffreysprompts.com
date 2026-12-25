@@ -1,6 +1,12 @@
 // @vitest-environment node
-import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
+import "next/dist/server/node-environment-baseline";
+import {
+  getRedirectUrl,
+  unstable_doesMiddlewareMatch,
+  unstable_getResponseFromNextConfig,
+} from "next/experimental/testing/server";
 import { describe, expect, it, vi } from "vitest";
+import nextConfig from "../next.config";
 import { config } from "./proxy";
 
 // The matcher runs in Next before next-intl's handler is invoked.
@@ -18,4 +24,25 @@ describe("locale proxy routing", () => {
       expect(unstable_doesMiddlewareMatch({ config, url })).toBe(true);
     }
   );
+});
+
+describe("the site's Vercel address", () => {
+  const redirectOf = async (url: string) =>
+    getRedirectUrl(await unstable_getResponseFromNextConfig({ url, nextConfig }));
+
+  it.each(["/", "/help/cli/basic-usage", "/de/prompts/idea-wizard?tab=raw", "/sitemap.xml"])(
+    "sends %s to the main address", async (path) => {
+      expect(await redirectOf(`https://jeffreyspromptscom.vercel.app${path}`)).toBe(
+        `https://jeffreysprompts.com${path}`
+      );
+    }
+  );
+
+  it.each([
+    "https://jeffreysprompts.com/help",
+    "https://jeffreyspromptscom.vercel.app/api/prompts",
+    "https://jeffreyspromptscom.vercel.app/_next/static/chunks/a.js",
+  ])("leaves %s alone", async (url) => {
+    expect(await redirectOf(url)).toBeNull();
+  });
 });

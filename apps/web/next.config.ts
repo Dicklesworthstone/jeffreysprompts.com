@@ -126,6 +126,17 @@ const nextConfig: NextConfig = {
     }
     return config;
   },
+  // Search engines listed the whole site a second time under its Vercel address.
+  async redirects() {
+    return [
+      {
+        source: "/:path((?!api/|_next/).*)",
+        has: [{ type: "host", value: "jeffreyspromptscom.vercel.app" }],
+        destination: "https://jeffreysprompts.com/:path",
+        permanent: true,
+      },
+    ];
+  },
   // Security headers
   async headers() {
     return [
