@@ -23,7 +23,6 @@ import {
   Trash2,
   Twitter,
   Linkedin,
-  Globe,
   Share2,
 } from "lucide-react";
 import {
@@ -96,14 +95,10 @@ export interface ShareDialogProps {
   workflow?: Workflow;
   /** Existing share link if one already exists */
   existingShare?: ShareLink | null;
-  /** Whether the content is currently public (in Swap Meet) */
-  isPublic?: boolean;
   /** Callback when a new share link is created */
   onShareCreated?: (share: ShareLink) => void;
   /** Callback when share link is revoked */
   onShareRevoked?: () => void;
-  /** Callback when visibility is toggled */
-  onVisibilityChange?: (isPublic: boolean) => void;
 }
 
 const EXPIRATION_OPTIONS = [
@@ -167,10 +162,8 @@ export function ShareDialog({
   collection,
   workflow,
   existingShare,
-  isPublic = false,
   onShareCreated,
   onShareRevoked,
-  onVisibilityChange,
 }: ShareDialogProps) {
   const { success, error: toastError } = useToast();
   const [copied, setCopied] = useState(false);
@@ -186,7 +179,10 @@ export function ShareDialog({
   const [collectionTitle, setCollectionTitle] = useState(collection?.title ?? contentTitle);
 
   // Derived state
-  const shareUrl = existingShare?.url || null;
+  // A library prompt is public at its own address, so it can be shared without a stored link.
+  const pageUrl = contentType === "prompt" && typeof window !== "undefined"
+    ? `${window.location.origin}/prompts/${contentId}` : null;
+  const shareUrl = existingShare?.url || pageUrl;
   const hasExistingShare = !!existingShare;
   const hasPasswordProtection = Boolean(
     existingShare?.isPasswordProtected || existingShare?.password
@@ -335,28 +331,6 @@ export function ShareDialog({
     [shareUrl, displayTitle, contentType, contentId]
   );
 
-  const handleVisibilityToggle = useCallback(
-    (checked: boolean) => {
-      onVisibilityChange?.(checked);
-      if (checked) {
-        success(
-          "Published to Swap Meet",
-          "Your prompt is now visible to the community",
-          { duration: 3000 }
-        );
-        trackEvent("prompt_publish", { contentId });
-      } else {
-        success(
-          "Made private",
-          "Your prompt is no longer visible in Swap Meet",
-          { duration: 3000 }
-        );
-        trackEvent("prompt_unpublish", { contentId });
-      }
-    },
-    [contentId, onVisibilityChange, success]
-  );
-
   return (
     <Dialog open={isDialogOpen} onOpenChange={onOpenChange}>
       <DialogContent size="default">
@@ -400,79 +374,44 @@ export function ShareDialog({
               </p>
             </div>
           )}
-          {/* Make Public Section (for prompts only) */}
-          {contentType === "prompt" && (
-            <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-4 dark:border-neutral-800 dark:bg-neutral-900/50">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div
-                    className={cn(
-                      "flex h-10 w-10 items-center justify-center rounded-full",
-                      isPublic
-                        ? "bg-emerald-100 dark:bg-emerald-900/30"
-                        : "bg-neutral-200 dark:bg-neutral-800"
-                    )}
-                  >
-                    {isPublic ? (
-                      <Globe className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
-                    ) : (
-                      <Lock className="h-5 w-5 text-neutral-500" />
-                    )}
-                  </div>
-                  <div>
-                    <p className="font-medium text-neutral-900 dark:text-white">
-                      {isPublic ? "Public in Swap Meet" : "Private"}
-                    </p>
-                    <p className="text-sm text-neutral-500">
-                      {isPublic
-                        ? "Visible to all community members"
-                        : "Only you can see this prompt"}
-                    </p>
-                  </div>
-                </div>
-                <Switch
-                  checked={isPublic}
-                  onCheckedChange={handleVisibilityToggle}
-                />
-              </div>
-            </div>
-          )}
-
           {/* Share Link Section */}
           <div className="space-y-4">
             <h3 className="text-sm font-medium text-neutral-900 dark:text-white">
               Share Link
             </h3>
 
+            {shareUrl && (
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <Input
+                    value={shareUrl}
+                    readOnly
+                    aria-label="Share link"
+                    icon={<Link2 className="h-4 w-4" />}
+                    className="pr-4 font-mono text-sm"
+                  />
+                </div>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  onClick={handleCopyLink}
+                  aria-label="Copy link"
+                  className={cn(
+                    "h-11 w-11 shrink-0",
+                    copied && "text-emerald-600 dark:text-emerald-400"
+                  )}
+                >
+                  {copied ? (
+                    <Check className="h-4 w-4" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )}
+                </Button>
+              </div>
+            )}
+
             {hasExistingShare ? (
               <div className="space-y-4">
-                {/* Link display */}
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
-                    <Input
-                      value={shareUrl || ""}
-                      readOnly
-                      icon={<Link2 className="h-4 w-4" />}
-                      className="pr-4 font-mono text-sm"
-                    />
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    onClick={handleCopyLink}
-                    className={cn(
-                      "h-11 w-11 shrink-0",
-                      copied && "text-emerald-600 dark:text-emerald-400"
-                    )}
-                  >
-                    {copied ? (
-                      <Check className="h-4 w-4" />
-                    ) : (
-                      <Copy className="h-4 w-4" />
-                    )}
-                  </Button>
-                </div>
-
                 {/* Stats */}
                 <div className="flex items-center gap-4 text-sm text-neutral-500">
                   <div className="flex items-center gap-1.5">
@@ -510,6 +449,11 @@ export function ShareDialog({
               </div>
             ) : (
               <div className="space-y-4">
+                {pageUrl && (
+                  <p className="text-sm text-neutral-500">
+                    Anyone can open this address. For a link with a password or an end date, create one here:
+                  </p>
+                )}
                 {/* Password toggle */}
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -572,7 +516,7 @@ export function ShareDialog({
           </div>
 
           {/* Social Sharing */}
-          {hasExistingShare && (
+          {shareUrl && (
             <div className="space-y-3">
               <h3 className="text-sm font-medium text-neutral-900 dark:text-white">
                 Share on Social

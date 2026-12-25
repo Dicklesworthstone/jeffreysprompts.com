@@ -9,6 +9,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
+import { SUPPORT_EMAIL } from "@/lib/support/tickets";
+
+const NOT_SENT = "Your notice could not be filed from here. Your text is still in the form.";
+// The form and the email version of a notice must make the same statements.
+const GOOD_FAITH =
+  "I have a good faith belief that the disputed use is not authorized by the copyright owner, its agent, or the law.";
+const ACCURACY =
+  "The information in this notice is accurate, and I am authorized to act on behalf of the copyright owner.";
+const LIABILITY = "I understand that a false claim may result in liability for damages.";
 
 const MAX_TEXT_LENGTH = 2000;
 const MAX_NAME_LENGTH = 140;
@@ -21,6 +30,7 @@ export default function DmcaPage() {
   const [submitting, setSubmitting] = useState(false);
   const [requestId, setRequestId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [offerEmail, setOfferEmail] = useState(false);
   const [form, setForm] = useState({
     claimantName: "",
     claimantEmail: "",
@@ -38,7 +48,23 @@ export default function DmcaPage() {
   const updateField = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
     setFormError(null);
+    setOfferEmail(false);
   };
+
+  const emailNotice = () => `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent("DMCA notice")}&body=${encodeURIComponent([
+    `Name: ${form.claimantName.trim()}`,
+    `Email: ${form.claimantEmail.trim()}`,
+    `Address: ${form.claimantAddress.trim()}`,
+    `Copyrighted work: ${form.copyrightedWorkDescription.trim()}`,
+    ...(form.copyrightedWorkUrl.trim() ? [`Link to the work: ${form.copyrightedWorkUrl.trim()}`] : []),
+    `Infringing content: ${form.infringingContentUrl.trim()}`,
+    "",
+    GOOD_FAITH,
+    ACCURACY,
+    LIABILITY,
+    "",
+    `Signature: ${form.signature.trim()}${form.signatureDate ? `, ${form.signatureDate}` : ""}`,
+  ].join("\n"))}`;
 
   const validate = () => {
     if (!form.claimantName || !form.claimantEmail || !form.claimantAddress) {
@@ -78,6 +104,7 @@ export default function DmcaPage() {
 
     setSubmitting(true);
     setFormError(null);
+    setOfferEmail(false);
 
     try {
       const response = await fetch("/api/dmca", {
@@ -103,7 +130,12 @@ export default function DmcaPage() {
         | null;
 
       if (!response.ok) {
-        error(payload?.error ?? "Unable to submit DMCA request.");
+        if (response.status >= 500) {
+          setFormError(NOT_SENT);
+          setOfferEmail(true);
+        } else {
+          error(payload?.error ?? "Unable to submit DMCA request.");
+        }
         return;
       }
 
@@ -121,7 +153,8 @@ export default function DmcaPage() {
         ownershipStatement: false,
       }));
     } catch {
-      error("Unable to submit DMCA request.");
+      setFormError(NOT_SENT);
+      setOfferEmail(true);
     } finally {
       setSubmitting(false);
     }
@@ -252,8 +285,7 @@ export default function DmcaPage() {
                     onChange={(event) => updateField("goodFaithStatement", event.target.checked)}
                     className="mt-1 h-4 w-4 rounded border-neutral-300 text-amber-600 accent-amber-600"
                   />
-                  I have a good faith belief that the disputed use is not authorized by the
-                  copyright owner, its agent, or the law.
+                  {GOOD_FAITH}
                 </label>
                 <label className="flex items-start gap-3 text-sm text-neutral-600 dark:text-neutral-400">
                   <input
@@ -262,8 +294,7 @@ export default function DmcaPage() {
                     onChange={(event) => updateField("accuracyStatement", event.target.checked)}
                     className="mt-1 h-4 w-4 rounded border-neutral-300 text-amber-600 accent-amber-600"
                   />
-                  The information in this notice is accurate, and I am authorized to act on behalf
-                  of the copyright owner.
+                  {ACCURACY}
                 </label>
                 <label className="flex items-start gap-3 text-sm text-neutral-600 dark:text-neutral-400">
                   <input
@@ -272,7 +303,7 @@ export default function DmcaPage() {
                     onChange={(event) => updateField("ownershipStatement", event.target.checked)}
                     className="mt-1 h-4 w-4 rounded border-neutral-300 text-amber-600 accent-amber-600"
                   />
-                  I understand that a false claim may result in liability for damages.
+                  {LIABILITY}
                 </label>
               </div>
 
@@ -302,8 +333,17 @@ export default function DmcaPage() {
               </div>
 
               {formError && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-200">
+                <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-200">
                   {formError}
+                  {offerEmail && (
+                    <>
+                      {" "}
+                      <a href={emailNotice()} className="font-medium underline">
+                        Send it by email instead
+                      </a>
+                      .
+                    </>
+                  )}
                 </div>
               )}
 

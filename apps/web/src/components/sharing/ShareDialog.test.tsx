@@ -2,7 +2,7 @@
  * Tests for ShareDialog component.
  *
  * Covers: create flow, existing share display, copy, revoke,
- * social share, password toggle, visibility toggle.
+ * social share, password toggle, sharing a prompt's own address.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render as renderWithProviders, screen, fireEvent, waitFor } from "@testing-library/react";
@@ -251,8 +251,8 @@ describe("ShareDialog", () => {
     expect(screen.getByText("LinkedIn")).toBeInTheDocument();
   });
 
-  it("does not show social share when no existing share", () => {
-    render(<ShareDialog {...defaultProps} />);
+  it("does not show social share before a collection has a link", () => {
+    render(<ShareDialog {...collectionProps} />);
     expect(screen.queryByText("Share on Social")).not.toBeInTheDocument();
   });
 
@@ -261,15 +261,25 @@ describe("ShareDialog", () => {
   it("copies link when copy button clicked", async () => {
     render(<ShareDialog {...defaultProps} existingShare={existingShare} />);
 
-    // Find the copy button (the one with the copy icon, not the "Create" button)
-    const buttons = screen.getAllByRole("button");
-    const copyBtn = buttons.find(btn => btn.querySelector("svg"));
-    // Click the button that copies the link
-    if (copyBtn) fireEvent.click(copyBtn);
+    fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
 
     await waitFor(() => {
       expect(mockCopy).toHaveBeenCalledWith("https://jeffreysprompts.com/s/abc123");
     });
+  });
+
+  it("shares a prompt's own address without asking the server, also after creating a link failed", async () => {
+    const address = `${window.location.origin}/prompts/idea-wizard`;
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "Storage unavailable" }, { status: 503 })));
+    render(<ShareDialog {...defaultProps} />);
+    expect(screen.getByRole("textbox", { name: "Share link" })).toHaveValue(address);
+    expect(fetch).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Create Share Link" }));
+    await screen.findByText("Storage unavailable");
+    fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
+    await waitFor(() => expect(mockCopy).toHaveBeenCalledWith(address));
+    expect(screen.queryByText(/Only you can see|Private/)).not.toBeInTheDocument();
   });
 
   // --- Revoke ---
@@ -290,18 +300,6 @@ describe("ShareDialog", () => {
         expect.objectContaining({ method: "DELETE" })
       );
     });
-  });
-
-  // --- Visibility toggle ---
-
-  it("shows visibility toggle for prompts", () => {
-    render(<ShareDialog {...defaultProps} />);
-    expect(screen.getByText("Private")).toBeInTheDocument();
-  });
-
-  it("shows public label when isPublic is true", () => {
-    render(<ShareDialog {...defaultProps} isPublic={true} />);
-    expect(screen.getByText("Public in Swap Meet")).toBeInTheDocument();
   });
 
   // --- Password protection ---

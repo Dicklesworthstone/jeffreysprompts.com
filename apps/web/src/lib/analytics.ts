@@ -3,8 +3,6 @@
 export type AnalyticsEvent =
   | "prompt_view"
   | "prompt_copy"
-  | "prompt_publish"
-  | "prompt_unpublish"
   | "search"
   | "export"
   | "skill_install"
