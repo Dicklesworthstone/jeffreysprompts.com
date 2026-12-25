@@ -27,12 +27,12 @@ test.describe("Swap Meet - Prompt Detail", () => {
 
     await logger.step("verify prompt header", async () => {
       await expect(page.getByRole("heading", { level: 1, name: "Ultimate Code Review Assistant" })).toBeVisible();
-      await expect(page.getByText("Code Wizard")).toBeVisible();
+      await expect(page.getByRole("link", { name: /@jeffreysprompts/ })).toBeVisible();
     });
 
     await logger.step("verify prompt content section", async () => {
       await expect(page.getByRole("heading", { level: 2, name: "Prompt Content" })).toBeVisible();
-      await expect(page.getByText(/Review this code thoroughly/i)).toBeVisible();
+      await expect(page.getByText(/Review this code thoroughly/i).first()).toBeVisible();
     });
   });
 
@@ -47,7 +47,7 @@ test.describe("Swap Meet - Prompt Detail", () => {
     });
 
     await logger.step("verify back link", async () => {
-      await expect(page.getByRole("link", { name: "Back to Swap Meet" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Back to Swap Meet" })).toBeVisible();
     });
   });
 });

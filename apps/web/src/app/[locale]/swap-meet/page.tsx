@@ -40,8 +40,6 @@ import { useAllRatings } from "@/hooks/useAllRatings";
 import { communityPrompts } from "@/lib/swap-meet/data";
 
 const PAGE_SIZE = 12;
-const contributorCount = new Set(communityPrompts.map((prompt) => prompt.author.id)).size;
-const totalCopies = communityPrompts.reduce((total, prompt) => total + prompt.stats.copies, 0);
 
 const categories = [
   { value: "all", label: "All Categories" },
@@ -59,7 +57,6 @@ const sortOptions = [
   { value: "trending", label: "Trending", icon: TrendingUp },
   { value: "newest", label: "Newest", icon: Clock },
   { value: "top-rated", label: "Top Rated", icon: Star },
-  { value: "most-copied", label: "Most Copied", icon: Users },
 ];
 
 export default function SwapMeetPage() {
@@ -101,8 +98,7 @@ export default function SwapMeetPage() {
     // Sort
     switch (sortBy) {
       case "trending":
-        // The ranking's quality signal uses confirmed votes too. Its other
-        // engagement inputs remain the published catalog's usage statistics.
+        // Nothing counts views or copies here, so votes and age decide.
         results = sortByTrending(results, undefined, hasRatingSnapshot ? ratings : undefined);
         break;
       case "newest":
@@ -110,9 +106,6 @@ export default function SwapMeetPage() {
         break;
       case "top-rated":
         if (hasRatingSnapshot) results = sortByApproval(results, ratings);
-        break;
-      case "most-copied":
-        results.sort((a, b) => b.stats.copies - a.stats.copies);
         break;
     }
 
@@ -147,13 +140,13 @@ export default function SwapMeetPage() {
           >
             <div className="mb-4 inline-flex items-center gap-2 rounded-full bg-violet-100 px-4 py-1.5 text-sm font-medium text-violet-700 dark:bg-violet-900/30 dark:text-violet-300">
               <Users className="h-4 w-4" />
-              Community Marketplace
+              Sample templates
             </div>
             <h1 className="mb-4 text-4xl font-bold tracking-tight text-neutral-900 dark:text-white sm:text-5xl">
               Swap Meet
             </h1>
             <p className="mx-auto max-w-2xl text-lg text-neutral-600 dark:text-neutral-400">
-              Discover, share, and trade prompts with the community. Find the perfect prompt or share your own creations.
+              A place to swap prompts. It starts with these samples from us; send in your own from the Contribute page.
             </p>
           </motion.div>
 
@@ -165,7 +158,7 @@ export default function SwapMeetPage() {
             className="mx-auto mt-8 max-w-2xl"
           >
             <div className="relative">
-              <Search className="absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-neutral-400" />
+              <Search className="pointer-events-none absolute left-4 top-1/2 z-10 h-5 w-5 -translate-y-1/2 text-neutral-400" />
               <Input
                 type="search"
                 placeholder="Search community prompts..."
@@ -185,15 +178,7 @@ export default function SwapMeetPage() {
           >
             <div className="flex items-center gap-2">
               <span className="font-semibold text-neutral-900 dark:text-white">{communityPrompts.length}</span>
-              Community Prompts
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-neutral-900 dark:text-white">{contributorCount}</span>
-              Contributors
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-neutral-900 dark:text-white">{totalCopies.toLocaleString("en-US")}</span>
-              Total Copies
+              Templates
             </div>
           </motion.div>
         </div>

@@ -114,12 +114,12 @@ describe("CommunityPromptCard", () => {
     expect(screen.getByText("+1")).toBeInTheDocument();
   });
 
-  it("renders confirmed approval and vote counts without the catalog's seeded star rating", () => {
+  it("renders confirmed approval and vote counts without the catalog's own rating, views or copies", () => {
     render(<CommunityPromptCard prompt={mockPrompt as never} ratingSummary={liveSummary} />);
     expect(screen.getByRole("meter", { name: "75% approval rate from 4 votes" })).toBeInTheDocument();
     expect(screen.queryByText("4.5")).not.toBeInTheDocument();
     expect(screen.queryByText("(120)")).not.toBeInTheDocument();
-    expect(screen.getByText("2.5K")).toBeInTheDocument();
+    expect(screen.queryByText("2.5K")).not.toBeInTheDocument();
   });
 
   it("distinguishes loading, no votes, and unavailable totals while retaining a confirmed snapshot", () => {

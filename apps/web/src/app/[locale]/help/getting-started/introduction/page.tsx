@@ -32,7 +32,7 @@ export default function IntroductionPage() {
         <ul>
           <li><strong>Battle-tested</strong> - Used in real projects and refined over time</li>
           <li><strong>Well-documented</strong> - Clear descriptions of when and how to use them</li>
-          <li><strong>Model-agnostic</strong> - Work with Claude, GPT-4, and other major models</li>
+          <li><strong>Model-agnostic</strong> - Work with Claude, ChatGPT, and other major models</li>
           <li><strong>Open source</strong> - Free to use, modify, and share</li>
         </ul>
 
@@ -61,8 +61,8 @@ export default function IntroductionPage() {
             clipboard, then paste it into your AI assistant
           </li>
           <li>
-            <strong>Customize as needed</strong> - Many prompts have variables you can fill in to
-            match your specific situation
+            <strong>Customize as needed</strong> - Open a prompt to add your own context before you
+            copy it
           </li>
         </ol>
 
@@ -72,16 +72,16 @@ export default function IntroductionPage() {
         </p>
         <ul>
           <li>
-            <strong>Create an account</strong> - Save your favorite prompts and create custom
-            collections
+            <strong>Go Pro</strong> - Get the premium prompts, and keep your own prompts and
+            collections in one library, on{" "}
+            <a href="https://pro.jeffreysprompts.com">pro.jeffreysprompts.com</a>
           </li>
           <li>
             <strong>Use the CLI</strong> - Access prompts directly from your terminal with the{" "}
             <code>jfp</code> command
           </li>
           <li>
-            <strong>Export to tools</strong> - Export prompts as Claude Skills, custom instructions,
-            or markdown files
+            <strong>Export to tools</strong> - Export prompts as Claude Code skills or Markdown files
           </li>
         </ul>
 

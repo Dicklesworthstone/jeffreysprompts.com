@@ -54,9 +54,11 @@ describe("roadmap-store", () => {
       expect(roadmap.in_progress.length).toBeGreaterThan(0);
     });
 
-    it("seed includes comments", () => {
-      const comments = getFeatureComments("feat-002");
-      expect(comments.length).toBeGreaterThan(0);
+    it("starts without votes or comments, which only visitors can add", () => {
+      for (const feature of getFeatures()) {
+        expect(feature).toMatchObject({ voteCount: 0, commentCount: 0 });
+        expect(getFeatureComments(feature.id)).toEqual([]);
+      }
     });
   });
 
@@ -369,9 +371,10 @@ describe("roadmap-store", () => {
     });
 
     it("sorts comments chronologically", () => {
-      // Use seed data which has pre-set timestamps
+      for (const content of ["first", "second", "third"])
+        addComment({ featureId: "feat-002", userId: "u1", userName: "U1", content });
       const comments = getFeatureComments("feat-002");
-      expect(comments.length).toBeGreaterThan(0);
+      expect(comments).toHaveLength(3);
       for (let i = 1; i < comments.length; i++) {
         expect(new Date(comments[i - 1].createdAt).getTime()).toBeLessThanOrEqual(
           new Date(comments[i].createdAt).getTime()
@@ -437,7 +440,7 @@ describe("roadmap-store", () => {
     it("returns correct totals from seed data", () => {
       const stats = getRoadmapStats();
       expect(stats.totalFeatures).toBeGreaterThan(0);
-      expect(stats.totalVotes).toBeGreaterThan(0);
+      expect(stats.totalVotes).toBe(0);
       expect(stats.shipped + stats.planned + stats.inProgress + stats.underReview + stats.declined).toBe(
         stats.totalFeatures
       );

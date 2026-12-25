@@ -17,8 +17,6 @@ import {
   Copy,
   Check,
   Star,
-  Eye,
-  BookmarkPlus,
   Share2,
   User,
   Calendar,
@@ -50,12 +48,6 @@ import type { CommunityPrompt } from "@/lib/swap-meet/types";
 import { communityPromptToPrompt, getCommunityPrompt, getCommunityPromptSourceUrl, getRelatedCommunityPrompts } from "@/lib/swap-meet/data";
 import { generatePromptMarkdown } from "@jeffreysprompts/core/export/markdown";
 import { generateSkillMd } from "@jeffreysprompts/core/export/skill-document";
-
-function formatNumber(num: number): string {
-  if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`;
-  if (num >= 1000) return `${(num / 1000).toFixed(1)}K`;
-  return num.toString();
-}
 
 function formatDate(dateString: string): string {
   return new Date(dateString).toLocaleDateString("en-US", {
@@ -213,7 +205,7 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
                     {prompt.author.displayName}
                   </p>
                   <p className="text-xs">
-                    @{prompt.author.username} · {prompt.author.reputation} rep
+                    @{prompt.author.username}
                   </p>
                 </div>
               </Link>
@@ -224,31 +216,6 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
               </div>
               <div className="flex items-center gap-1">
                 <CommunityRatingSummary summary={ratingSummary} loading={ratingPending} error={ratingError} />
-              </div>
-            </div>
-
-            {/* Stats Bar */}
-            <div className="mt-6 flex flex-wrap items-center gap-6 rounded-xl bg-neutral-100 p-4 dark:bg-neutral-800/50">
-              <div className="flex items-center gap-2">
-                <Eye className="h-5 w-5 text-neutral-500" />
-                <span className="font-semibold text-neutral-900 dark:text-white">
-                  {formatNumber(prompt.stats.views)}
-                </span>
-                <span className="text-sm text-neutral-600 dark:text-neutral-400">views</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <Copy className="h-5 w-5 text-neutral-500" />
-                <span className="font-semibold text-neutral-900 dark:text-white">
-                  {formatNumber(prompt.stats.copies)}
-                </span>
-                <span className="text-sm text-neutral-600 dark:text-neutral-400">copies</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <BookmarkPlus className="h-5 w-5 text-neutral-500" />
-                <span className="font-semibold text-neutral-900 dark:text-white">
-                  {formatNumber(prompt.stats.saves)}
-                </span>
-                <span className="text-sm text-neutral-600 dark:text-neutral-400">saves</span>
               </div>
             </div>
 

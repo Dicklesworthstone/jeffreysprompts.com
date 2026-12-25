@@ -195,8 +195,6 @@ test.describe("Roadmap - Feature Detail Page", () => {
     await logger.step("verify vote count is displayed", async () => {
       const voteCount = getVoteCountDisplay(page);
       await expect(voteCount).toBeVisible();
-      // Seed data has 423 votes for this feature
-      await expect(voteCount).toHaveText("423");
     });
   });
 
@@ -236,10 +234,7 @@ test.describe("Roadmap - Voting", () => {
       await gotoFeatureDetail(page, SEED_FEATURES.offlineMode);
     });
 
-    await logger.step("get initial vote count", async () => {
-      const voteCount = getVoteCountDisplay(page);
-      await expect(voteCount).toHaveText("198");
-    });
+    const before = Number(await getVoteCountDisplay(page).textContent());
 
     await logger.step("click vote button", async () => {
       await voteForFeature(page);
@@ -247,8 +242,7 @@ test.describe("Roadmap - Voting", () => {
 
     await logger.step("verify vote count increased", async () => {
       const voteCount = getVoteCountDisplay(page);
-      // Vote count should increase by 1
-      await expect(voteCount).toHaveText("199");
+      await expect(voteCount).toHaveText(String(before + 1));
     });
   });
 
@@ -256,6 +250,8 @@ test.describe("Roadmap - Voting", () => {
     await logger.step("navigate to feature detail page", async () => {
       await gotoFeatureDetail(page, SEED_FEATURES.customCategories);
     });
+
+    const before = Number(await getVoteCountDisplay(page).textContent());
 
     await logger.step("focus vote button with keyboard", async () => {
       const voteButton = getVoteButton(page);
@@ -267,7 +263,7 @@ test.describe("Roadmap - Voting", () => {
       await page.keyboard.press("Enter");
       // Vote should be registered
       const voteCount = getVoteCountDisplay(page);
-      await expect(voteCount).toHaveText("157");
+      await expect(voteCount).toHaveText(String(before + 1));
     });
   });
 

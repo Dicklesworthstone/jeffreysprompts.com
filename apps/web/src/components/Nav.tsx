@@ -6,7 +6,6 @@ import { useEffect, useState, useCallback, useRef } from "react";
 import { usePathname } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { ThemeToggle } from "./theme-toggle";
-import { LanguageSwitcher } from "./LanguageSwitcher";
 import { BasketSidebar } from "./BasketSidebar";
 import { Button } from "./ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "./ui/sheet";
@@ -203,9 +202,6 @@ export function Nav() {
           </MagneticButton>
 
           <div className="flex items-center gap-1">
-            <div className="hidden sm:block mr-1">
-              <LanguageSwitcher />
-            </div>
             <button
               type="button"
               onClick={openSpotlight}
@@ -265,9 +261,6 @@ export function Nav() {
               </SheetHeader>
               <div className="flex h-full flex-col">
                 <nav className="flex flex-col px-5 py-2" aria-label="Mobile navigation">
-                  <div className="py-3 sm:hidden">
-                    <LanguageSwitcher />
-                  </div>
                   {navLinks.map((link) => {
                     const isActive = isActiveRoute(normalizedPathname, link.href);
                     return (

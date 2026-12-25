@@ -84,7 +84,8 @@ jfp list --json`}</pre>
 
         <h2>Recommendations</h2>
         <p>
-          Use <code>recommend</code> to discover prompts you may like. If you have synced
+          Use <code>recommend</code> to discover prompts you may like. It needs a Pro sign-in
+          (<code>jfp login</code>). If you have synced
           your saved prompts, the results are personalized; otherwise you&apos;ll see featured
           prompts.
         </p>
@@ -167,20 +168,20 @@ jfp categories
           <li><code>export --format md</code> — Markdown export</li>
         </ul>
         <pre>{`# JSON for scripting
-jfp show code-reviewer --json
+jfp show bug-hunter --json
 
 # Raw prompt for piping
-jfp show code-reviewer --raw | pbcopy
+jfp show bug-hunter --raw | pbcopy
 
 # Markdown for documentation
-jfp export code-reviewer --format md --stdout > prompt.md`}</pre>
+jfp export bug-hunter --format md --stdout > prompt.md`}</pre>
 
         <h2>Using with AI coding agents</h2>
         <p>
           jfp is optimized for use with AI coding agents like Claude Code:
         </p>
         <pre>{`# Get a prompt and pipe to an agent
-jfp show code-reviewer --raw | claude
+jfp show bug-hunter --raw | claude
 
 # Use JSON output for structured parsing
 jfp search "debugging" --json --limit 5 | jq -r '.results[0].id'`}</pre>

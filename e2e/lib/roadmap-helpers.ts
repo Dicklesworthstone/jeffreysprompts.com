@@ -105,11 +105,11 @@ export function getFeatureDescription(page: Page): Locator {
 }
 
 export function getVoteButton(page: Page): Locator {
-  return page.getByRole("button").filter({ has: page.locator("svg") }).filter({ hasText: "" }).first();
+  return page.getByRole("button", { name: /^(Vote for this feature|Remove vote)$/ });
 }
 
 export function getVoteCountDisplay(page: Page): Locator {
-  return page.locator("text=/^\\d+$").first();
+  return page.getByRole("main").getByText(/^\d+$/).first();
 }
 
 export function getCommentsSection(page: Page): Locator {

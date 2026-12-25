@@ -27,21 +27,13 @@ export default function InstallationPage() {
         <p>
           The fastest way to install jfp is using the install script:
         </p>
-        <pre>{`curl -fsSL https://jeffreysprompts.com/install.sh | bash`}</pre>
+        <pre>{`curl -fsSL https://jeffreysprompts.com/install-cli.sh | bash`}</pre>
         <p>
-          This downloads the appropriate binary for your platform and installs it to <code>/usr/local/bin</code>.
+          This downloads the binary for your platform, checks it against the published checksum, and
+          installs it to <code>~/.local/bin</code> or <code>/usr/local/bin</code>. To choose another
+          folder, set <code>JFP_INSTALL_DIR</code>. Later, <code>jfp update-cli</code> brings you to
+          the newest version.
         </p>
-
-        <h2>Package managers</h2>
-        <h3>Homebrew (macOS/Linux)</h3>
-        <pre>{`brew install jeffreysprompts/tap/jfp`}</pre>
-
-        <h3>npm/bun (Node.js)</h3>
-        <pre>{`# Using npm
-npm install -g @jeffreysprompts/cli
-
-# Using bun
-bun install -g @jeffreysprompts/cli`}</pre>
 
         <h2>Manual download</h2>
         <p>
@@ -88,7 +80,7 @@ sudo mv jfp /usr/local/bin/`}</pre>
           After installing, verify jfp is working:
         </p>
         <pre>{`jfp --version
-# jeffreysprompts-cli v1.0.0
+# jfp/1.1.0 darwin-arm64 ...
 
 jfp --help
 # Shows usage information`}</pre>
@@ -98,20 +90,21 @@ jfp --help
           Enable shell completion for a better experience:
         </p>
         <pre>{`# Bash
-jfp completion bash >> ~/.bashrc
+jfp completion --shell bash >> ~/.bashrc
 
 # Zsh
-jfp completion zsh >> ~/.zshrc
+jfp completion --shell zsh >> ~/.zshrc
 
 # Fish
-jfp completion fish > ~/.config/fish/completions/jfp.fish`}</pre>
+jfp completion --shell fish > ~/.config/fish/completions/jfp.fish`}</pre>
 
         <h2>Troubleshooting</h2>
         <h3>Command not found</h3>
         <p>
-          Make sure <code>/usr/local/bin</code> is in your PATH:
+          The folder that jfp was installed to must be in your PATH. For <code>~/.local/bin</code>{" "}
+          and zsh, add it with this command and open a new terminal:
         </p>
-        <pre>{`echo $PATH | grep -q /usr/local/bin || echo 'export PATH="/usr/local/bin:$PATH"' >> ~/.zshrc`}</pre>
+        <pre>{`echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc`}</pre>
 
         <h3>Permission denied</h3>
         <p>

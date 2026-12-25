@@ -23,7 +23,7 @@ test.describe("Swap Meet - Browse", () => {
 
   test("page loads with hero content", async ({ page, logger }) => {
     await logger.step("verify hero badge and title", async () => {
-      await expect(page.getByText("Community Marketplace")).toBeVisible();
+      await expect(page.getByText("Sample templates")).toBeVisible();
       await expect(page.getByRole("heading", { level: 1, name: "Swap Meet" })).toBeVisible();
     });
 
@@ -32,9 +32,9 @@ test.describe("Swap Meet - Browse", () => {
     });
 
     await logger.step("verify quick stats", async () => {
-      await expect(page.getByText("Community Prompts")).toBeVisible();
-      await expect(page.getByText("Contributors")).toBeVisible();
-      await expect(page.getByText("Total Copies")).toBeVisible();
+      await expect(page.getByText(/^\d+\s*Templates$/)).toBeVisible();
+      // Nothing counts contributors or copies, so the page must not state a number.
+      await expect(page.getByText(/Contributors|Total Copies/)).toHaveCount(0);
     });
   });
 

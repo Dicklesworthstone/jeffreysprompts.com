@@ -13,7 +13,6 @@ import {
   Copy,
   Check,
   ChevronRight,
-  Eye,
   Sparkles,
   User,
 } from "lucide-react";
@@ -38,16 +37,6 @@ interface CommunityPromptCardProps {
   ratingsError?: boolean;
   onCopy?: (prompt: CommunityPrompt) => void;
   onClick?: (prompt: CommunityPrompt) => void;
-}
-
-function formatNumber(num: number): string {
-  if (num >= 1000000) {
-    return `${(num / 1000000).toFixed(1)}M`;
-  }
-  if (num >= 1000) {
-    return `${(num / 1000).toFixed(1)}K`;
-  }
-  return num.toString();
 }
 
 /** Format as absolute date string (safe for SSR — no Date.now() dependency) */
@@ -243,14 +232,6 @@ export function CommunityPromptCard({
           <div className="flex flex-wrap items-center gap-4 text-xs text-neutral-500">
             <CommunityRatingSummary summary={ratingSummary ?? null} loading={ratingsLoading}
               error={ratingsError || ratingSummary === undefined ? "Votes unavailable" : null} />
-            <div className="flex items-center gap-1">
-              <Eye className="h-3.5 w-3.5" />
-              <span>{formatNumber(prompt.stats.views)}</span>
-            </div>
-            <div className="flex items-center gap-1">
-              <Copy className="h-3.5 w-3.5" />
-              <span>{formatNumber(prompt.stats.copies)}</span>
-            </div>
           </div>
         </CardContent>
 

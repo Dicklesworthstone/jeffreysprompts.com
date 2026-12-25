@@ -41,6 +41,7 @@ export function getStaticRoutes(): SitemapEntry[] {
     { url: buildUrl("/help/cli/installation"), lastModified: now, changeFrequency: "monthly", priority: 0.5 },
     { url: buildUrl("/help/cli/basic-usage"), lastModified: now, changeFrequency: "monthly", priority: 0.5 },
     { url: buildUrl("/help/cli/search-commands"), lastModified: now, changeFrequency: "monthly", priority: 0.5 },
+    { url: buildUrl("/docs/api"), lastModified: now, changeFrequency: "monthly", priority: 0.5 },
     { url: buildUrl("/contact"), lastModified: now, changeFrequency: "yearly", priority: 0.4 },
     { url: buildUrl("/contribute"), lastModified: now, changeFrequency: "yearly", priority: 0.4 },
     { url: buildUrl("/guidelines"), lastModified: now, changeFrequency: "yearly", priority: 0.4 },

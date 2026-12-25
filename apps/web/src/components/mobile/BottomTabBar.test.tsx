@@ -170,6 +170,17 @@ describe("BottomTabBar", () => {
     expect(pricingLink).toHaveAttribute("href", "/pricing");
   });
 
+  it("leads to help, contact and the legal pages, which phones show nowhere else", () => {
+    render(<BottomTabBar />);
+    fireEvent.click(screen.getByText("More").closest("button")!);
+    for (const [name, href] of [
+      ["Help", "/help"], ["Contact", "/contact"], ["Terms", "/terms"],
+      ["Privacy", "/privacy"], ["Guidelines", "/guidelines"], ["Copyright", "/dmca"],
+    ]) {
+      expect(screen.getByRole("link", { name })).toHaveAttribute("href", href);
+    }
+  });
+
   it("localizes tab and menu links for non-default locales", () => {
     mockLocale = "es";
 

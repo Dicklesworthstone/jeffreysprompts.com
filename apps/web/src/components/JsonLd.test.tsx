@@ -76,7 +76,7 @@ describe("softwareAppJsonLd", () => {
   });
 
   it("has a download URL", () => {
-    expect(softwareAppJsonLd.downloadUrl).toContain("install.sh");
+    expect(softwareAppJsonLd.downloadUrl).toBe("https://jeffreysprompts.com/install-cli.sh");
   });
 });
 

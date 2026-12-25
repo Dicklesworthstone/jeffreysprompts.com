@@ -46,10 +46,16 @@ describe("redirects", () => {
     expect(await redirectOf(url)).toBeNull();
   });
 
+  it("sends /prompts to the list on the home page", async () => {
+    expect(await redirectOf("https://jeffreysprompts.com/prompts")).toBe("https://jeffreysprompts.com/#prompts-section");
+  });
+
   it.each([
-    ["/prompts", "/#prompts-section"],
-    ["/zh/prompts", "/zh#prompts-section"],
-  ])("sends %s to the list on the home page", async (from, to) => {
+    ["/zh", "/"],
+    ["/zh/help/cli/installation", "/help/cli/installation"],
+    ["/fr/prompts", "/prompts"],
+    ["/de/prompts/idea-wizard?tab=raw", "/prompts/idea-wizard?tab=raw"],
+  ])("sends %s, which was never translated, to the English page", async (from, to) => {
     expect(await redirectOf(`https://jeffreysprompts.com${from}`)).toBe(`https://jeffreysprompts.com${to}`);
   });
 

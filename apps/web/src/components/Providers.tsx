@@ -13,7 +13,6 @@ import { Button } from "@/components/ui/button";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { useServiceWorker } from "@/hooks/useServiceWorker";
 import { useKeyboardShortcuts, type KeyboardShortcut } from "@/hooks/useKeyboardShortcuts";
-import { useOnboarding } from "@/hooks/useOnboarding";
 const KeyboardShortcutsModal = dynamic(
   () => import("@/components/KeyboardShortcutsModal").then((mod) => mod.KeyboardShortcutsModal),
   { ssr: false }
@@ -44,11 +43,6 @@ const SpotlightSearch = dynamic(
   { ssr: false }
 );
 
-const FirstVisitWelcome = dynamic(
-  () => import("@/components/onboarding").then((mod) => mod.FirstVisitWelcome),
-  { ssr: false }
-);
-
 interface ProvidersProps {
   children: React.ReactNode;
 }
@@ -58,7 +52,14 @@ export function Providers({ children }: ProvidersProps) {
   const router = useRouter();
   const locale = useLocale();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const { isFirstVisit, completeFirstVisit } = useOnboarding();
+
+  // Search loads after the page. Remember a request that comes first, so it isn't lost.
+  const [searchRequested, setSearchRequested] = useState(false);
+  useEffect(() => {
+    const remember = () => setSearchRequested(true);
+    window.addEventListener("jfp:open-spotlight", remember, { once: true });
+    return () => window.removeEventListener("jfp:open-spotlight", remember);
+  }, []);
 
   const openSpotlight = useCallback(() => {
     if (typeof window !== "undefined") {
@@ -179,7 +180,7 @@ export function Providers({ children }: ProvidersProps) {
             <AnalyticsProvider />
           </Suspense>
           <ErrorBoundary fallback={spotlightFallback}>
-            <SpotlightSearch />
+            <SpotlightSearch openOnLoad={searchRequested} />
           </ErrorBoundary>
           <KeyboardShortcutsModal
             isOpen={shortcutsOpen}
@@ -193,9 +194,6 @@ export function Providers({ children }: ProvidersProps) {
             isRegistered={serviceWorker.isRegistered}
             hasUpdate={serviceWorker.hasUpdate}
           />
-          {isFirstVisit ? (
-            <FirstVisitWelcome show={isFirstVisit} onDismiss={completeFirstVisit} />
-          ) : null}
         </BasketProvider>
         </RegistryProvider>
       </ToastProvider>

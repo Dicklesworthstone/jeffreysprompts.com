@@ -47,6 +47,8 @@ interface SpotlightSearchProps {
   onSelect?: (promptId: string) => void
   /** Whether to copy to clipboard on select (default: true) */
   copyOnSelect?: boolean
+  /** Start open, for someone who asked for search before this component had loaded */
+  openOnLoad?: boolean
 }
 
 // ============================================================================
@@ -164,6 +166,7 @@ function useDebouncedValue<T>(value: T, delay: number): T {
 export function SpotlightSearch({
   onSelect,
   copyOnSelect = true,
+  openOnLoad = false,
 }: SpotlightSearchProps) {
   const { bundles, workflows, featuredPrompts, categories, promptsMap, scorerIndex } = useRegistry()
   const savedWorkflows = useWorkflowLibrary()
@@ -178,7 +181,7 @@ export function SpotlightSearch({
     }
     return [...all].sort()
   }, [categories, destinations])
-  const [isOpen, setIsOpen] = React.useState(false)
+  const [isOpen, setIsOpen] = React.useState(openOnLoad)
   const [query, setQuery] = React.useState("")
   const [selectedKey, setSelectedKey] = React.useState<string | null>(null)
   const [results, setResults] = React.useState<SpotlightResult[]>([])

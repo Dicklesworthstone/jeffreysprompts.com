@@ -8,7 +8,6 @@ import {
   getPromptCardTitles,
   getSortDropdown,
   getFirstPromptCard,
-  getCardRating,
   selectCategory,
   getResultsCount,
 } from "../lib/discovery-helpers";
@@ -59,12 +58,6 @@ test.describe("Trending - Sort Functionality", () => {
 
     await logger.step("verify prompts are displayed", async () => {
       await assertPromptsDisplayed(page, 2);
-    });
-
-    await logger.step("verify prompt cards have ratings", async () => {
-      const firstCard = getFirstPromptCard(page);
-      const rating = getCardRating(firstCard);
-      await expect(rating).toBeVisible();
     });
   });
 
@@ -228,38 +221,17 @@ test.describe("Trending - Default Behavior", () => {
       // Should have a title
       const title = firstCard.locator("h3");
       await expect(title).toBeVisible();
-      // Should have a rating
-      const rating = getCardRating(firstCard);
-      await expect(rating).toBeVisible();
     });
   });
 });
 
 test.describe("Trending - Sort Comparisons", () => {
-  test("most-copied sort shows high-copy prompts first", async ({ page, logger }) => {
-    await logger.step("navigate to Swap Meet", async () => {
-      await gotoSwapMeet(page);
-    });
-
-    await logger.step("select most-copied sort", async () => {
-      await selectSortOption(page, "Most Copied");
-    });
-
-    await logger.step("verify prompts are displayed", async () => {
-      await assertPromptsDisplayed(page);
-    });
-
-    await logger.step("verify sort dropdown shows Most Copied", async () => {
-      await assertSortOptionSelected(page, "Most Copied");
-    });
-  });
-
   test("all sort options are functional", async ({ page, logger }) => {
     await logger.step("navigate to Swap Meet", async () => {
       await gotoSwapMeet(page);
     });
 
-    const sortOptions = ["Trending", "Newest", "Top Rated", "Most Copied"];
+    const sortOptions = ["Trending", "Newest", "Top Rated"];
 
     for (const option of sortOptions) {
       await logger.step(`test ${option} sort`, async () => {

@@ -78,13 +78,17 @@ function submit() {
 }
 
 describe("ReportDialog submission receipts", () => {
-  it("retains the draft after a real storage503 and submits it on retry", async () => {
+  it("keeps the draft after a real storage503, offers it as an email, and submits it on retry", async () => {
     const dialog = openReport();
     await enterDraft();
     vi.stubEnv("NODE_ENV", "production");
     submit();
 
-    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("Report storage is temporarily unavailable"));
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("your report was not sent"));
+    const email = decodeURIComponent(
+      within(dialog).getByRole("link", { name: "Send it by email instead" }).getAttribute("href")!
+    );
+    expect(email).toMatch(/^mailto:support@jeffreysprompts\.com\?subject=Content report&body=Content: /);
     expect(receipts.map((receipt) => receipt.status)).toEqual([503]);
     expectDraft();
     expect(listContentReports()).toHaveLength(0);

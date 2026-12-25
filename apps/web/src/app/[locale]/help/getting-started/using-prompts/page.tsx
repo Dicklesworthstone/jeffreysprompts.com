@@ -31,27 +31,10 @@ export default function UsingPromptsPage() {
           <li>Send the message</li>
         </ol>
 
-        <h2>Filling in variables</h2>
-        <p>
-          Many prompts contain variables marked with brackets like <code>[language]</code> or{" "}
-          <code>[file_path]</code>. Replace these with your specific values before sending.
-        </p>
-        <p>
-          For example, if a prompt says:
-        </p>
-        <pre>
-          Review this [language] code for potential bugs:
-        </pre>
-        <p>
-          You would change it to:
-        </p>
-        <pre>
-          Review this TypeScript code for potential bugs:
-        </pre>
-
         <h2>Adding context</h2>
         <p>
-          AI assistants work best with context. After the prompt, consider adding:
+          AI assistants work best with context. Click <strong>View</strong> on a prompt to add yours
+          before you copy it. Consider adding:
         </p>
         <ul>
           <li>The relevant code or file contents</li>
@@ -113,9 +96,9 @@ export default function UsingPromptsPage() {
           multi-step instructions reliably.
         </p>
 
-        <h3>ChatGPT / GPT-4</h3>
+        <h3>ChatGPT</h3>
         <p>
-          GPT-4 handles most prompts well. For complex prompts, you may want to break them into
+          ChatGPT handles most prompts well. For complex prompts, you may want to break them into
           smaller steps.
         </p>
 
@@ -128,7 +111,7 @@ export default function UsingPromptsPage() {
         <h2>Next steps</h2>
         <ul>
           <li>
-            <Link href="/help/prompts/copying-prompts">Learn about advanced copying options</Link>
+            <Link href="/help/prompts/copying-prompts">Learn more about copying prompts</Link>
           </li>
           <li>
             <Link href="/help/cli/basic-usage">Use prompts from the command line</Link>

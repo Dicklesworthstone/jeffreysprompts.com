@@ -356,15 +356,31 @@ test.describe("SpotlightSearch Semantic Toggle", () => {
   });
 });
 
-test("opens a bundle, workflow, and community prompt from localized Spotlight results", async ({ page }) => {
+test("a click on search counts even when search is still loading", async ({ page }) => {
+  await page.route("**/*SpotlightSearch*", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    await route.continue();
+  });
+  await page.goto("/bundles", { waitUntil: "domcontentloaded" });
+  const button = page.getByRole("button", { name: "Search prompts (Cmd+K)" }).first();
+  // The button works once React has attached its handlers; search itself comes later.
+  await page.waitForFunction(
+    (element) => Object.keys(element!).some((key) => key.startsWith("__reactProps")),
+    await button.elementHandle()
+  );
+  await button.click();
+  await expect(page.getByRole("combobox")).toBeVisible();
+});
+
+test("opens a bundle, workflow, and community prompt from Spotlight results", async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem("jfp-onboarding", JSON.stringify({ firstVisit: false, hints: {} }));
   });
-  await page.goto("/fr/bundles");
+  await page.goto("/bundles", { waitUntil: "networkidle" });
   for (const [query, path] of [
-    ["Getting Started", "/fr/bundles/getting-started"],
-    ["New Feature Development", "/fr/workflows/new-feature"],
-    ["Ultimate Code Review Assistant", "/fr/swap-meet/comm-1"],
+    ["Getting Started", "/bundles/getting-started"],
+    ["New Feature Development", "/workflows/new-feature"],
+    ["Ultimate Code Review Assistant", "/swap-meet/comm-1"],
   ]) {
     await page.getByRole("button", { name: "Search prompts (Cmd+K)" }).first().click();
     const search = page.getByRole("combobox");

@@ -15,68 +15,37 @@ export default function SavingToBasketPage() {
     >
       <ArticleContent>
         <p className="lead">
-          The basket is your personal collection of prompts that you can access later or export together.
+          The basket collects prompts while you browse, so you can use or export them together.
         </p>
 
-        <h2>What is the basket?</h2>
+        <h2>Adding prompts</h2>
         <p>
-          Think of the basket like a shopping cart for prompts. As you browse, you can add prompts
-          to your basket to:
+          Click the basket button on a prompt card. The number on the basket icon at the top of the
+          page shows how many prompts you have collected. On a phone, open <strong>More</strong> at
+          the bottom of the screen and choose <strong>Basket</strong>.
+        </p>
+
+        <h2>What you can do with them</h2>
+        <p>
+          Open the basket to:
         </p>
         <ul>
-          <li>Save prompts you want to use later</li>
-          <li>Collect related prompts for a project</li>
-          <li>Export multiple prompts at once</li>
-          <li>Share a curated set of prompts with your team</li>
+          <li><strong>Prepare Prompts</strong>: add your own context, then copy or download everything at once</li>
+          <li><strong>Create workflow</strong>: turn the prompts into steps that you can reorder and add notes to</li>
+          <li><strong>Copy Install Command</strong>: install them as Claude Code skills from your terminal</li>
+          <li><strong>MD Files</strong> or <strong>Skills ZIP</strong>: download one file per prompt</li>
+          <li>Remove single prompts, or use <strong>Clear All</strong> to start over</li>
         </ul>
 
-        <h2>Adding prompts to your basket</h2>
+        <h2>Where the basket is kept</h2>
         <p>
-          There are several ways to add a prompt to your basket:
+          The basket is saved in your browser and is still there when you come back. It is not sent
+          to us, so it does not follow you to another browser or device, and clearing your browsing
+          data empties it.
         </p>
-        <ul>
-          <li>Click the <strong>Save</strong> button on any prompt</li>
-          <li>Press <kbd>s</kbd> when viewing a prompt</li>
-          <li>Right-click and select &quot;Add to basket&quot;</li>
-        </ul>
         <p>
-          A badge on the basket icon shows how many prompts you&apos;ve saved.
-        </p>
-
-        <h2>Viewing your basket</h2>
-        <p>
-          Click the basket icon in the navigation bar to view your saved prompts. From here you can:
-        </p>
-        <ul>
-          <li>Review all saved prompts</li>
-          <li>Remove individual prompts</li>
-          <li>Clear the entire basket</li>
-          <li>Export all prompts</li>
-        </ul>
-
-        <h2>Basket persistence</h2>
-        <p>
-          Your basket is saved automatically:
-        </p>
-        <ul>
-          <li><strong>Without an account</strong> — Basket is saved in your browser&apos;s local storage.
-            It persists across sessions but is specific to that browser.</li>
-          <li><strong>With an account</strong> — Basket syncs to your account and is available on
-            any device where you sign in.</li>
-        </ul>
-
-        <h2>Creating collections</h2>
-        <p>
-          If you have an account, you can upgrade your basket to a named collection:
-        </p>
-        <ol>
-          <li>Open your basket</li>
-          <li>Click &quot;Save as collection&quot;</li>
-          <li>Give it a name (e.g., &quot;Code Review Toolkit&quot;)</li>
-          <li>Optionally add a description</li>
-        </ol>
-        <p>
-          Collections are permanent and can be shared with others.
+          To keep a library that is available everywhere, with your own prompts and named
+          collections, see <a href="https://pro.jeffreysprompts.com">JeffreysPrompts Pro</a>.
         </p>
 
         <h2>Next steps</h2>

@@ -28,11 +28,11 @@ export default function HelpPage() {
         <div className="flex items-center gap-3 text-sm text-neutral-600 dark:text-neutral-400">
           <Search className="h-5 w-5" />
           <span>
-            Looking for something specific? Use the search bar in the sidebar or try{" "}
+            Looking for a prompt? Press{" "}
             <kbd className="px-1.5 py-0.5 bg-neutral-100 dark:bg-neutral-800 rounded text-xs font-mono">
               Cmd+K
             </kbd>{" "}
-            to search the site.
+            to search the library.
           </span>
         </div>
       </div>

@@ -51,7 +51,7 @@ jfp i`}</pre>
           <li>Type to filter results in real-time</li>
           <li>Use arrow keys to navigate</li>
           <li>Press Enter to view a prompt</li>
-          <li>Choose actions like copy, install, or export</li>
+          <li>Choose what to do with it: copy, view, or export as Markdown</li>
           <li>Press Esc to cancel</li>
         </ul>
 
@@ -85,7 +85,7 @@ jfp search "debugging" --limit 1`}</pre>
 
         <h2>Recommendations</h2>
         <p>
-          Use <code>recommend</code> to discover prompts based on your saved library or to get
+          With a Pro sign-in, use <code>recommend</code> to discover prompts based on your saved library or to get
           related suggestions for a specific prompt.
         </p>
         <pre>{`# Personalized recommendations (uses saved prompts when available)

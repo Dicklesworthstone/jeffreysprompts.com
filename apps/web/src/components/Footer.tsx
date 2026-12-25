@@ -16,8 +16,10 @@ const productLinks = [
 
 const resourceLinks = [
   { href: "/contribute", label: "Contribute" },
+  { href: "/help", label: "Help Center" },
   { href: "/contact", label: "Contact Support" },
   { href: "/how_it_was_made", label: "How It Was Made" },
+  { href: "/docs/api", label: "API" },
   { href: "https://github.com/Dicklesworthstone/jeffreysprompts.com", label: "Documentation", external: true },
 ];
 
@@ -25,6 +27,7 @@ const legalLinks = [
   { href: "/terms", label: "Terms of Service" },
   { href: "/privacy", label: "Privacy Policy" },
   { href: "/guidelines", label: "Community Guidelines" },
+  { href: "/dmca", label: "Copyright (DMCA)" },
 ];
 
 const ecosystemLinks = [

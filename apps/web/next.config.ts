@@ -137,7 +137,9 @@ const nextConfig: NextConfig = {
       },
       // The full list of prompts is part of the home page.
       { source: "/prompts", destination: "/#prompts-section", permanent: false },
-      { source: "/:locale(es|fr|de|ja|zh)/prompts", destination: "/:locale#prompts-section", permanent: false },
+      // These addresses only ever showed the English page (see src/i18n/routing.ts).
+      { source: "/:locale(es|fr|de|ja|zh)", destination: "/", permanent: false },
+      { source: "/:locale(es|fr|de|ja|zh)/:path*", destination: "/:path*", permanent: false },
     ];
   },
   // Security headers

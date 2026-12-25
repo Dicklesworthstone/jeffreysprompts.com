@@ -63,7 +63,7 @@ export const softwareAppJsonLd = {
     priceCurrency: "USD",
   },
   description: "Command-line tool for browsing and installing AI coding prompts",
-  downloadUrl: "https://jeffreysprompts.com/install.sh",
+  downloadUrl: "https://jeffreysprompts.com/install-cli.sh",
   author: {
     "@type": "Person",
     name: "Jeffrey Emanuel",

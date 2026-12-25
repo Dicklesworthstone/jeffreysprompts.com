@@ -18,7 +18,7 @@ it("rejects production writes without shared storage and reads during outages", 
   vi.stubEnv("NODE_ENV", "production");
   const published = createRoadmapRepository({});
   expect((await published.all()).length).toBeGreaterThan(0);
-  expect(await published.detail("feat-002", "author")).toMatchObject({ hasVoted: false, feature: { id: "feat-002" }, comments: [{ isOfficial: true }] });
+  expect(await published.detail("feat-002", "author")).toMatchObject({ hasVoted: false, feature: { id: "feat-002" }, comments: [] });
   await expect(published.submit(submission)).rejects.toBeInstanceOf(RoadmapUnavailableError);
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: "unavailable" })));
   await expect(createRoadmapRepository(config).detail("feat-001", null)).rejects.toBeInstanceOf(RoadmapUnavailableError);

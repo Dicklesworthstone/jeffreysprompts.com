@@ -74,14 +74,14 @@ it("opens and searches published community prompts offline without a registry sn
   expect(page.get("prompt-title").textContent).toBe(story.title);
   expect(page.get("content").textContent).toBe(story.content);
   expect(page.get("attribution").hidden).toBe(false);
-  expect(page.get("prompt-author").textContent).toContain("Story Smith (@storysmith)");
+  expect(page.get("prompt-author").textContent).toContain("JeffreysPrompts (@jeffreysprompts)");
   expect(page.get("prompt-source").getAttribute("href")).toBe(story.sourceUrl);
   expect(page.button("basket-action").hidden).toBe(true);
   page.button("copy").click();
   expect(page.writeText).toHaveBeenCalledWith(story.content);
   page.go("#community");
   const search = page.get("search") as HTMLInputElement;
-  search.value = "storysmith setting";
+  search.value = "jeffreysprompts setting";
   search.dispatchEvent(new page.window.Event("input"));
   expect(page.document.querySelectorAll("#results li")).toHaveLength(1);
   expect(page.document.querySelector("#results a")!.getAttribute("href")).toBe("#community=comm-2");
@@ -111,7 +111,7 @@ it("prepares, copies and downloads community templates with original attribution
   for (const file of page.downloads) {
     const text = await file.blob.text();
     expect(text).toContain(prepared);
-    expect(text).toContain("Story Smith (@storysmith)");
+    expect(text).toContain("JeffreysPrompts (@jeffreysprompts)");
     expect(text).toContain(story.version);
     expect(text).toContain(story.sourceUrl);
     expect(text).not.toContain("/prompts/comm-2");

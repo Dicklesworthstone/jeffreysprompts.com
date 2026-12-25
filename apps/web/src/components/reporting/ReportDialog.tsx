@@ -26,6 +26,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/components/ui/toast";
 import { useIsSmallScreen } from "@/hooks/useIsMobile";
+import { SUPPORT_EMAIL } from "@/lib/support/tickets";
 import { cn } from "@/lib/utils";
 
 import type { ReportContentType } from "@/lib/reporting/report-store";
@@ -67,6 +68,7 @@ export function ReportDialog({
   const [reason, setReason] = useState<string>("");
   const [details, setDetails] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
+  const [offerEmail, setOfferEmail] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const submissionInFlight = useRef(false);
 
@@ -79,7 +81,14 @@ export function ReportDialog({
     setReason("");
     setDetails("");
     setFormError(null);
+    setOfferEmail(false);
   }, []);
+
+  const emailReport = () => `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent("Content report")}&body=${encodeURIComponent([
+    `Content: ${contentTitle ?? contentId} (${contentType}, ${contentId})`,
+    `Reason: ${REPORT_REASONS.find((option) => option.value === reason)?.label ?? ""}`,
+    ...(details.trim() ? ["", details.trim()] : []),
+  ].join("\n"))}`;
 
   const handleSubmit = useCallback(async () => {
     if (submissionInFlight.current) return;
@@ -95,6 +104,7 @@ export function ReportDialog({
     submissionInFlight.current = true;
     setSubmitting(true);
     setFormError(null);
+    setOfferEmail(false);
 
     try {
       const response = await fetch("/api/reports", {
@@ -116,13 +126,14 @@ export function ReportDialog({
       const alreadyReceived = response.status === 409 && payload?.error === "duplicate_report" && hasReceipt;
       if (!alreadyReceived && (!response.ok || payload?.success !== true || !hasReceipt)) {
         const message = response.status === 503
-          ? "Report storage is temporarily unavailable. Your report has not been confirmed. Please retry."
+          ? "This form can't store reports right now, so your report was not sent."
           : typeof payload?.message === "string" && payload.message.trim()
             ? payload.message
             : typeof payload?.error === "string" && payload.error.trim()
               ? payload.error
               : "Your report could not be confirmed. Please retry.";
         setFormError(message);
+        setOfferEmail(response.status === 503);
         error(message);
         return;
       }
@@ -195,6 +206,15 @@ export function ReportDialog({
       {formError && (
         <div role="alert" aria-live="assertive" className="text-sm text-destructive">
           {formError}
+          {offerEmail && (
+            <>
+              {" "}
+              <a href={emailReport()} className="font-medium underline">
+                Send it by email instead
+              </a>
+              .
+            </>
+          )}
         </div>
       )}
     </div>

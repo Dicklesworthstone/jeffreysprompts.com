@@ -63,6 +63,11 @@ describe("SpotlightSearch", () => {
     });
   });
 
+  it("starts open for someone who asked for search before it had loaded", () => {
+    render(<SpotlightSearch openOnLoad />);
+    expect(screen.getByRole("dialog", { name: /search prompts/i })).toBeInTheDocument();
+  });
+
   it("shows search input with combobox role", async () => {
     render(<SpotlightSearch />);
 

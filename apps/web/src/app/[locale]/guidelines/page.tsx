@@ -177,7 +177,7 @@ export default function GuidelinesPage() {
           <strong>GitHub</strong> - Open an issue with the &quot;report&quot; label
         </li>
         <li>
-          <strong>In-app</strong> - Use the &quot;Report&quot; button (coming soon)
+          <strong>In-app</strong> - Use the &quot;Report&quot; button on the prompt or bundle
         </li>
       </ul>
       <p>

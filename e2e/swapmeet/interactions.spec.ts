@@ -60,7 +60,7 @@ test.describe("Swap Meet - Interactions", () => {
   });
 
   test("saved prompts can be found and removed from the marketplace", async ({ page }) => {
-    await page.getByRole("button", { name: "Save on this device", exact: true }).click();
+    await page.getByRole("button", { name: "Save on this device", exact: true }).first().click();
     await page.reload();
     await expect(page.getByRole("button", { name: "Remove from saved prompts" })).toBeVisible();
     await page.goto("/swap-meet");

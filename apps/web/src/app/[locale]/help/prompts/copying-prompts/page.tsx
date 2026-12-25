@@ -15,61 +15,46 @@ export default function CopyingPromptsPage() {
     >
       <ArticleContent>
         <p className="lead">
-          JeffreysPrompts makes it easy to copy prompts to your clipboard with a single click.
+          Copy any prompt with one click, or add your own details first. No account needed.
         </p>
 
-        <h2>One-click copying</h2>
+        <h2>From the list</h2>
         <p>
-          Every prompt has a <strong>Copy</strong> button in the top-right corner. Click it to copy
-          the entire prompt to your clipboard, ready to paste into your AI assistant.
-        </p>
-        <p>
-          You&apos;ll see a brief confirmation when the copy succeeds. If copying fails (usually due
-          to browser permissions), you&apos;ll see an error message with instructions.
+          Every prompt card has a copy button (the two overlapping sheets). It puts the complete
+          prompt on your clipboard, ready to paste into your AI assistant.
         </p>
 
-        <h2>Keyboard shortcuts</h2>
+        <h2>With your own context</h2>
         <p>
-          When viewing a prompt, you can use these keyboard shortcuts:
+          Click <strong>View</strong> on a card to open the prompt. There you can:
         </p>
         <ul>
-          <li><kbd>c</kbd> — Copy the prompt to clipboard</li>
-          <li><kbd>s</kbd> — Save to your basket (requires account)</li>
-          <li><kbd>Esc</kbd> — Close the prompt detail view</li>
+          <li>Add context, such as a description of your project; it is added to the end of the prompt</li>
+          <li>Read the finished text before you use it</li>
+          <li>Click <strong>Copy Final Prompt</strong> to copy the prompt together with your context</li>
         </ul>
-
-        <h2>Copy with variables highlighted</h2>
         <p>
-          Some prompts contain variables like <code>[language]</code> or <code>[file_path]</code>.
-          When you copy a prompt:
+          Press <kbd>Esc</kbd> to close the prompt again.
         </p>
-        <ul>
-          <li>Variables are preserved exactly as written</li>
-          <li>Replace them with your specific values before sending to your AI</li>
-          <li>The variable format is designed to be easy to find and replace</li>
-        </ul>
 
-        <h2>Copy as different formats</h2>
+        <h2>From a prompt&apos;s own page</h2>
         <p>
-          Click the dropdown arrow next to the Copy button to see additional options:
+          Each prompt also has its own address, which you can bookmark or send to someone. The page
+          has buttons to copy, install, download, and share the prompt.
         </p>
-        <ul>
-          <li><strong>Copy as plain text</strong> — The default, works everywhere</li>
-          <li><strong>Copy as Markdown</strong> — Includes title and metadata</li>
-          <li><strong>Copy with context</strong> — Includes usage tips and examples</li>
-        </ul>
 
-        <h2>Browser permissions</h2>
+        <h2>If copying fails</h2>
         <p>
-          Modern browsers require permission to write to the clipboard. If prompted, allow clipboard
-          access for the best experience. If you denied permission previously:
+          Your browser may be blocking access to the clipboard:
         </p>
         <ol>
-          <li>Click the lock icon in your browser&apos;s address bar</li>
-          <li>Find &quot;Clipboard&quot; in the permissions list</li>
-          <li>Change it to &quot;Allow&quot;</li>
-          <li>Refresh the page</li>
+          <li>Click the icon to the left of the address in your browser&apos;s address bar</li>
+          <li>Find &quot;Clipboard&quot; in the list of permissions</li>
+          <li>Change it to &quot;Allow&quot; and reload the page</li>
         </ol>
+        <p>
+          You can always select the text on the prompt&apos;s own page and copy it by hand.
+        </p>
 
         <h2>Next steps</h2>
         <ul>

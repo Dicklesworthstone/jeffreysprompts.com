@@ -15,13 +15,6 @@ import {
   TEST_USERS,
 } from "../../lib/profile-helpers";
 
-test.beforeEach(async ({ page }) => {
-  const welcome = page.getByRole("dialog", { name: "Welcome to Jeffrey's Prompts" });
-  await page.addLocatorHandler(welcome, async () => {
-    await welcome.getByRole("button", { name: "Get Started" }).click();
-  });
-});
-
 /**
  * Public Profile Page E2E Tests
  *
@@ -224,9 +217,9 @@ test.describe("Profile Content Tabs", () => {
 test.describe("Profile Content Display", () => {
   test("follows a community byline to the author's own prompt", async ({ page }) => {
     await page.goto("/swap-meet/comm-1");
-    await page.getByRole("link", { name: /Code Wizard/ }).click();
-    await expect(page).toHaveURL(/\/user\/codewizard$/);
-    await expect(page.getByRole("heading", { name: "Code Wizard", exact: true })).toBeVisible();
+    await page.getByRole("link", { name: /@jeffreysprompts/ }).click();
+    await expect(page).toHaveURL(/\/user\/jeffreysprompts$/);
+    await expect(page.getByRole("heading", { name: "JeffreysPrompts", exact: true })).toBeVisible();
     await expect(page.getByRole("tabpanel").getByRole("link", { name: /Ultimate Code Review Assistant/ }))
       .toHaveAttribute("href", "/swap-meet/comm-1");
     await expect(page.getByRole("tabpanel").getByRole("link", { name: /Idea Wizard/ })).toHaveCount(0);

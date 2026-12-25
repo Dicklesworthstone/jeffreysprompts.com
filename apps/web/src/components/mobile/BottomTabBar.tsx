@@ -61,6 +61,16 @@ const moreMenuItems: MoreMenuItem[] = [
   { label: "How It's Made", icon: Info, href: "/how_it_was_made" },
 ];
 
+// Phones don't show the footer, so this menu is the only way to these pages.
+const footerLinks = [
+  { label: "Help", href: "/help" },
+  { label: "Contact", href: "/contact" },
+  { label: "Terms", href: "/terms" },
+  { label: "Privacy", href: "/privacy" },
+  { label: "Guidelines", href: "/guidelines" },
+  { label: "Copyright", href: "/dmca" },
+];
+
 function isActiveTab(pathname: string, href: string): boolean {
   if (href === "/") {
     return pathname === "/";
@@ -203,6 +213,18 @@ export function BottomTabBar({ onOpenSearch, className }: BottomTabBarProps) {
                     );
                   })}
                 </div>
+                <nav aria-label="Help and legal" className="mt-2 flex flex-wrap justify-center">
+                  {footerLinks.map((item) => (
+                    <Link
+                      key={item.href}
+                      href={localizeHref(locale, item.href)}
+                      onClick={() => setMenuOpen(false)}
+                      className="inline-flex min-h-11 items-center px-3 text-sm text-neutral-600 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white"
+                    >
+                      {item.label}
+                    </Link>
+                  ))}
+                </nav>
               </div>
             </motion.div>
           </div>

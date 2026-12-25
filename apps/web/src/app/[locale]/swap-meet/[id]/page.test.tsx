@@ -79,7 +79,7 @@ describe("community prompt preparation", () => {
     expect(originalSkill).toContain("{{MAIN_CHARACTER}}");
     for (const document of [originalMarkdown, originalSkill]) {
       expect(document).toContain(sourceUrl);
-      expect(document).toContain("Story Smith (@storysmith)");
+      expect(document).toContain("JeffreysPrompts (@jeffreysprompts)");
       expect(document).not.toContain("/prompts/comm-2");
     }
     expect(originalSkill).toContain("version: 1.1.0");
@@ -108,7 +108,7 @@ describe("community prompt preparation", () => {
       const document = await blob.text();
       expect(document).toContain(preparedContent);
       expect(document).toContain(sourceUrl);
-      expect(document).toContain("Story Smith (@storysmith)");
+      expect(document).toContain("JeffreysPrompts (@jeffreysprompts)");
       expect(document).not.toContain("/prompts/comm-2");
     }
 

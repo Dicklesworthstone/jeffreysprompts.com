@@ -1,4 +1,4 @@
-import type { CommunityPrompt } from "./types";
+import type { CommunityAuthor, CommunityPrompt, CommunityPromptStats } from "./types";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import type { RatingSummary } from "../ratings/rating-store";
 import { sortByApproval } from "../discovery/trending";
@@ -25,6 +25,16 @@ export function communityPromptToPrompt(prompt: CommunityPrompt): Prompt {
 export function getCommunityPromptSourceUrl(id: string): string {
   return `https://jeffreysprompts.com/swap-meet/${encodeURIComponent(id)}`;
 }
+
+// Nobody has contributed yet, so these are our own samples, and nothing counts their use.
+const samplePublisher: CommunityAuthor = {
+  id: "jeffreysprompts",
+  username: "jeffreysprompts",
+  displayName: "JeffreysPrompts",
+  avatarUrl: null,
+  reputation: 0,
+};
+const notCounted: CommunityPromptStats = { views: 0, copies: 0, saves: 0, rating: 0, ratingCount: 0 };
 
 export const communityPrompts: CommunityPrompt[] = [
   {
@@ -73,20 +83,8 @@ For each issue found, provide:
 - Specific code fix recommendation`,
     category: "automation",
     tags: ["code-review", "best-practices", "debugging", "security", "performance"],
-    author: {
-      id: "user-1",
-      username: "codewizard",
-      displayName: "Code Wizard",
-      avatarUrl: null,
-      reputation: 1250,
-    },
-    stats: {
-      views: 3420,
-      copies: 892,
-      saves: 234,
-      rating: 4.8,
-      ratingCount: 156,
-    },
+    author: samplePublisher,
+    stats: notCounted,
     featured: true,
     createdAt: "2026-01-10T12:00:00Z",
     updatedAt: "2026-01-11T08:30:00Z",
@@ -105,20 +103,8 @@ For each issue found, provide:
     version: "1.1.0",
     category: "ideation",
     tags: ["creative-writing", "storytelling", "fiction"],
-    author: {
-      id: "user-2",
-      username: "storysmith",
-      displayName: "Story Smith",
-      avatarUrl: null,
-      reputation: 890,
-    },
-    stats: {
-      views: 2150,
-      copies: 567,
-      saves: 189,
-      rating: 4.6,
-      ratingCount: 98,
-    },
+    author: samplePublisher,
+    stats: notCounted,
     featured: false,
     createdAt: "2026-01-09T15:30:00Z",
     updatedAt: "2026-12-12",
@@ -131,20 +117,8 @@ For each issue found, provide:
       "Create detailed API documentation for the following endpoint/function. Include: endpoint URL, HTTP method, request parameters (with types and validation), response format, error codes, authentication requirements, rate limits, and 2-3 example requests with responses.",
     category: "documentation",
     tags: ["api", "docs", "technical-writing"],
-    author: {
-      id: "user-3",
-      username: "docmaster",
-      displayName: "Doc Master",
-      avatarUrl: null,
-      reputation: 1567,
-    },
-    stats: {
-      views: 4890,
-      copies: 1234,
-      saves: 456,
-      rating: 4.9,
-      ratingCount: 234,
-    },
+    author: samplePublisher,
+    stats: notCounted,
     featured: true,
     createdAt: "2026-01-08T09:00:00Z",
     updatedAt: "2026-01-10T14:20:00Z",
@@ -157,20 +131,8 @@ For each issue found, provide:
       "Analyze this code for bugs using a systematic approach: 1) Trace all execution paths, 2) Check boundary conditions, 3) Verify null/undefined handling, 4) Look for race conditions, 5) Check resource leaks, 6) Verify error propagation. For each bug found, explain the issue and provide a fix.",
     category: "debugging",
     tags: ["debugging", "bug-fixing", "code-analysis"],
-    author: {
-      id: "user-4",
-      username: "bughunter",
-      displayName: "Bug Hunter",
-      avatarUrl: null,
-      reputation: 2100,
-    },
-    stats: {
-      views: 5670,
-      copies: 1890,
-      saves: 678,
-      rating: 4.7,
-      ratingCount: 312,
-    },
+    author: samplePublisher,
+    stats: notCounted,
     featured: false,
     createdAt: "2026-01-07T11:45:00Z",
     updatedAt: "2026-01-11T16:00:00Z",
@@ -183,20 +145,8 @@ For each issue found, provide:
       "Generate test cases for the following code/feature. Include: 1) Happy path tests, 2) Edge cases, 3) Error scenarios, 4) Boundary conditions, 5) Integration points. For each test, provide: test name, input, expected output, and assertion logic.",
     category: "testing",
     tags: ["testing", "unit-tests", "qa"],
-    author: {
-      id: "user-5",
-      username: "testguru",
-      displayName: "Test Guru",
-      avatarUrl: null,
-      reputation: 1890,
-    },
-    stats: {
-      views: 3210,
-      copies: 987,
-      saves: 345,
-      rating: 4.5,
-      ratingCount: 187,
-    },
+    author: samplePublisher,
+    stats: notCounted,
     featured: false,
     createdAt: "2026-01-06T14:20:00Z",
     updatedAt: "2026-01-06T14:20:00Z",
@@ -210,20 +160,8 @@ For each issue found, provide:
       "Analyze this code and suggest refactoring improvements. Focus on: 1) Reducing complexity, 2) Improving naming, 3) Extracting reusable functions, 4) Applying design patterns where appropriate, 5) Reducing duplication. Provide before/after examples for each suggestion.",
     category: "refactoring",
     tags: ["refactoring", "clean-code", "design-patterns"],
-    author: {
-      id: "user-6",
-      username: "cleancode",
-      displayName: "Clean Coder",
-      avatarUrl: null,
-      reputation: 1456,
-    },
-    stats: {
-      views: 2890,
-      copies: 756,
-      saves: 267,
-      rating: 4.8,
-      ratingCount: 145,
-    },
+    author: samplePublisher,
+    stats: notCounted,
     featured: true,
     createdAt: "2026-01-05T10:15:00Z",
     updatedAt: "2026-01-09T11:30:00Z",
