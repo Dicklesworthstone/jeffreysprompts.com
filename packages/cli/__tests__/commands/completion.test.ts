@@ -2,6 +2,7 @@
  * Tests for completion command — shell completion script generation
  */
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { join } from "node:path";
 import { completionCommand } from "../../src/commands/completion";
 
 let output: string[] = [];
@@ -105,18 +106,23 @@ describe("completionCommand", () => {
     expect(script).toContain("_jfp_completions");
   });
 
-  it("exits with error for unknown shell when no SHELL env", async () => {
-    const origShell = process.env.SHELL;
-    delete process.env.SHELL;
-    try {
-      await completionCommand({ shell: "powershell" });
-    } catch (e) {
-      if ((e as Error).message !== "process.exit(1)") throw e;
-    } finally {
-      if (origShell) process.env.SHELL = origShell;
-    }
+  it("refuses a shell it doesn't know instead of printing the login shell's script", async () => {
+    await expect(completionCommand({ shell: "powershell" })).rejects.toThrow("process.exit(1)");
     expect(exitCode).toBe(1);
     expect(errors.join(" ")).toContain("Unknown shell");
+    expect(output).toEqual([]);
+  });
+
+  it.each([
+    [["bash"], "complete -F _jfp_completions jfp"],
+    [["fish"], "complete -c jfp"],
+    [["--shell", "bash"], "complete -F _jfp_completions jfp"],
+  ])("jfp completion %p prints that shell's script", (args, expected) => {
+    const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../../../jfp.ts"), "completion", ...args], {
+      env: { ...process.env, SHELL: "/bin/zsh", JFP_NO_UPDATE_CHECK: "1" },
+    });
+    expect(run.stdout.toString()).toContain(expected);
+    expect(run.stdout.toString()).not.toContain("#compdef");
   });
 
   it("uses CAC context when provided", async () => {

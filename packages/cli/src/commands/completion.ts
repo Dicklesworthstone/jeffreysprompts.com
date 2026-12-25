@@ -289,7 +289,7 @@ function buildCompletion(shell: SupportedShell): string {
 }
 
 export async function completionCommand(options: CompletionOptions, context?: CompletionContext) {
-  const resolved = normalizeShell(options.shell) ?? detectShell();
+  const resolved = options.shell ? normalizeShell(options.shell) : detectShell();
 
   if (!resolved) {
     console.error(chalk.red("Error: Unknown shell."));

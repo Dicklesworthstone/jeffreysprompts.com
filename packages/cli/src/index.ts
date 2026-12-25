@@ -486,9 +486,11 @@ cli
   .action(aboutCommand);
 
 cli
-  .command("completion", "Generate shell completion script")
+  .command("completion [shell]", "Generate shell completion script")
   .option("--shell <shell>", "Shell: bash, zsh, or fish")
-  .action((options) => completionCommand(options));
+  .action((shell: string | undefined, options: { shell?: string }) =>
+    completionCommand({ shell: options.shell ?? shell })
+  );
 
 cli
   .command("serve", "Start MCP server for agent-native access")
