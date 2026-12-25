@@ -173,6 +173,41 @@ describe("premium library commands through the executable and canonical HTTP API
     }
   }, 30000);
 
+  it("says why account prompts are missing when the stored sign-in no longer works", async () => {
+    const test = fixture();
+    try {
+      delete test.env.JFP_TOKEN;
+      expect((await test.run("list")).payload.warning).toBeUndefined();
+
+      writeFileSync(join(test.config, "credentials.json"), JSON.stringify({
+        access_token: "old", refresh_token: "refused", email: "lapsed@example.com",
+        user_id: "lapsed-user", tier: "premium", expires_at: date,
+      }));
+      for (const args of [["list"], ["search", "nebula"], ["search", "matches-nothing"]]) {
+        const { exit, payload } = await test.run(...args);
+        expect(exit).toBe(0);
+        expect(payload.warning).toContain("Your sign-in has expired. Run 'jfp login'");
+      }
+      for (const args of [["list", "--mine"], ["search", "nebula", "--saved"]]) {
+        const { exit, payload } = await test.run(...args);
+        expect(exit).not.toBe(0);
+        expect(payload).toMatchObject({ code: "not_authenticated", message: expect.stringContaining("has expired") });
+      }
+      const local = await test.run("search", "nebula", "--local");
+      expect(local.payload.warning).toBeUndefined();
+
+      // An outage is not an expired sign-in: signing in again would not help.
+      test.server.stop(true);
+      for (const args of [["list"], ["search", "nebula"]]) {
+        const { payload } = await test.run(...args);
+        expect(payload.warning).toContain("the server did not answer");
+        expect(payload.warning).not.toContain("jfp login");
+      }
+    } finally {
+      test.server.stop(true);
+    }
+  }, 30000);
+
   it("preserves category and tag filters across current-account scopes and offline fallback", async () => {
     const test = fixture();
     try {

@@ -6,7 +6,7 @@ import { searchPrompts, buildScorerIndex, type ScorerIndex, type SearchOptions a
 import { type Prompt } from "@jeffreysprompts/core/prompts";
 import chalk from "chalk";
 import { shouldOutputJson, writeJsonStdout } from "../lib/utils";
-import { isLoggedIn, loadCredentials } from "../lib/credentials";
+import { getSession, loadCredentials } from "../lib/credentials";
 import { toOfflineLibraryPrompt, libraryPromptSource, type LibrarySource, type SyncedPrompt } from "../lib/offline";
 import { loadRegistry, type LoadedRegistry } from "../lib/registry-loader";
 import { loadDiscoveryLibrary, PremiumLibraryError } from "../lib/premium-library";
@@ -157,7 +157,8 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
   }
 
   const offline = options.offline === true;
-  const loggedIn = !offline && !wantsLocalOnly && await isLoggedIn();
+  const session = offline || wantsLocalOnly ? null : await getSession();
+  const loggedIn = Boolean(session?.token);
   const registry = await loadRegistry(process.env, { offline: wantsLocalOnly || offline, includeAccountCache: !loggedIn && !offline, includeDeviceHistory: wantsLocalOnly });
   const creds = loggedIn && !process.env.JFP_TOKEN ? await loadCredentials() : null;
   const isPremium = creds?.tier === "premium";
@@ -166,7 +167,9 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
   const explicitPersonal = searchMine || searchSaved || searchAllExplicit;
   if (explicitPersonal && !loggedIn && !offline) {
     if (shouldOutputJson(options)) {
-      await writeJsonError("not_authenticated", "You must be logged in to search personal prompts", { hint: "Run 'jfp login' to sign in" });
+      await writeJsonError("not_authenticated", session?.problem ?? "You must be logged in to search personal prompts", { hint: "Run 'jfp login' to sign in" });
+    } else if (session?.problem) {
+      console.log(chalk.yellow(session.problem));
     } else {
       console.log(chalk.yellow("You must be logged in to search personal prompts"));
       console.log(chalk.dim("Run 'jfp login' to sign in to JeffreysPrompts Premium"));
@@ -212,11 +215,13 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
     process.exit(1);
   }
   const results = mergeResults(local, personal.results, limit);
+  const missingAccount = session?.problem && `Prompts from your account may be missing here. ${session.problem}`;
   if (shouldOutputJson(options)) {
+    const warning = personal.message ?? missingAccount;
     await writeJson({
       results, query, authenticated: loggedIn,
       ...((offline || personal.offline) ? { offline: true } : {}),
-      ...(personal.message ? { warning: personal.message } : {}),
+      ...(warning ? { warning } : {}),
     }, true);
     return;
   }
@@ -224,6 +229,7 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
   else if (personal.message) console.log(chalk.yellow(`Warning: ${personal.message}\n`));
   if (!results.length) {
     console.log(chalk.yellow("No prompts found."));
+    if (missingAccount) console.log(chalk.yellow(missingAccount));
     return;
   }
   const sourceLabel = (source: string) => source === "mine" ? chalk.magenta("[personal]")
@@ -238,7 +244,9 @@ export async function searchCommand(query: string, options: SearchOptions): Prom
     if (result.promptSource) console.log(chalk.dim(`Open: jfp show ${result.id} --prompt-source ${result.promptSource}`));
     console.log();
   }
-  if (!loggedIn && !wantsLocalOnly && !offline) {
+  if (missingAccount) {
+    console.log(chalk.yellow(missingAccount));
+  } else if (!loggedIn && !wantsLocalOnly && !offline) {
     console.log(chalk.dim("Tip: Log in with 'jfp login' to search your personal prompts too"));
   }
 }

@@ -399,39 +399,48 @@ export async function refreshRejectedAccessToken(
   return typeof refreshed === "string" ? refreshed : null;
 }
 
+/** Access for API calls or, when a stored sign-in gives none, the reason in words for its owner. */
+export interface Session {
+  token: string | null;
+  problem?: string;
+}
+
+const SIGN_IN_EXPIRED = "Your sign-in has expired. Run 'jfp login' to sign in again.";
+const SIGN_IN_UNREACHABLE = "Your sign-in could not be renewed because the server did not answer. Try again in a moment.";
+
 /**
- * Get access token for API calls
  * Automatically refreshes if token is expired and refresh token is available
- * Returns null if not logged in or refresh fails
  * Handles environment variable override (for CI/CD)
  */
-export async function getAccessToken(env = process.env, signal?: AbortSignal): Promise<string | null> {
-  if (signal?.aborted) return null;
+export async function getSession(env = process.env, signal?: AbortSignal): Promise<Session> {
+  if (signal?.aborted) return { token: null };
   // Environment variable takes precedence (for CI/CD)
-  const envToken = env.JFP_TOKEN;
-  if (envToken) {
-    return envToken;
-  }
+  if (env.JFP_TOKEN) return { token: env.JFP_TOKEN };
 
   const creds = await loadCredentials(env);
-  if (!creds) {
-    return null;
-  }
+  if (!creds) return { token: null };
 
   if (!creds.refresh_token || !needsRefresh(creds)) {
-    return hasFutureExpiry(creds) ? creds.access_token : null;
+    return hasFutureExpiry(creds) ? { token: creds.access_token } : { token: null, problem: SIGN_IN_EXPIRED };
   }
 
   const refreshed = await refreshStoredCredentials(creds, env, signal);
-  if (refreshed !== refreshUnavailable) return refreshed;
-  if (signal?.aborted || !hasFutureExpiry(creds)) return null;
+  if (typeof refreshed === "string") return { token: refreshed };
+  if (signal?.aborted) return { token: null };
+  if (refreshed === null) return { token: null, problem: SIGN_IN_EXPIRED };
+  if (!hasFutureExpiry(creds)) return { token: null, problem: SIGN_IN_UNREACHABLE };
 
   // A temporary outage during proactive rotation leaves the old access token
   // usable until expiry. Recheck the session after waiting for the network.
   const current = await loadCredentials(env);
   if (!current || current.user_id !== creds.user_id || current.access_token !== creds.access_token
-    || current.refresh_token !== creds.refresh_token || !hasFutureExpiry(current)) return null;
-  return current.access_token;
+    || current.refresh_token !== creds.refresh_token || !hasFutureExpiry(current)) return { token: null };
+  return { token: current.access_token };
+}
+
+/** Access token for API calls, or null if not logged in or refresh fails */
+export async function getAccessToken(env = process.env, signal?: AbortSignal): Promise<string | null> {
+  return (await getSession(env, signal)).token;
 }
 
 /**

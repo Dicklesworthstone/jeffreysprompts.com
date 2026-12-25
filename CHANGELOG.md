@@ -6,6 +6,8 @@ All notable changes to **JeffreysPrompts.com** are documented here.
 
 ## Unreleased
 
+- `list` and `search` say so when your sign-in has expired or cannot be renewed. They used to show only
+  the free prompts, as if the prompts from your account were gone.
 - `--help` works after an argument (`jfp show idea-wizard --help`); it ended in a crash.
 - An unknown command is refused instead of printing the help and reporting success. Unknown options and
   missing arguments give a one-line message instead of a stack trace.

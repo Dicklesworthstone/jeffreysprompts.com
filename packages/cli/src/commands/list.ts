@@ -1,7 +1,7 @@
 import { type Prompt } from "@jeffreysprompts/core/prompts";
 import Table from "cli-table3";
 import chalk from "chalk";
-import { isLoggedIn } from "../lib/credentials";
+import { getSession } from "../lib/credentials";
 import { shouldOutputJson, writeStdout } from "../lib/utils";
 import { loadRegistry, type LoadedRegistry } from "../lib/registry-loader";
 import { loadDiscoveryLibrary, PremiumLibraryError } from "../lib/premium-library";
@@ -88,14 +88,17 @@ async function fetchPromptList(
 }
 
 export async function listCommand(options: ListOptions) {
-  const loggedIn = !options.offline && await isLoggedIn();
+  const session = options.offline ? null : await getSession();
+  const loggedIn = Boolean(session?.token);
   const registry = await loadRegistry(process.env, { offline: options.offline, includeAccountCache: !loggedIn && !options.offline });
   let results: ListedPrompt[] = registry.prompts;
   const wantsMine = options.mine === true;
   const wantsSaved = options.saved === true;
   if ((wantsMine || wantsSaved) && !loggedIn && !options.offline) {
     if (shouldOutputJson(options)) {
-      await writeJsonError("not_authenticated", "You must be logged in to list personal prompts");
+      await writeJsonError("not_authenticated", session?.problem ?? "You must be logged in to list personal prompts");
+    } else if (session?.problem) {
+      console.log(chalk.yellow(session.problem));
     } else {
       console.log(chalk.yellow("You must be logged in to list personal prompts."));
       console.log(chalk.dim("Run 'jfp login' to sign in."));
@@ -124,12 +127,14 @@ export async function listCommand(options: ListOptions) {
     process.exit(1);
   }
 
+  const missingAccount = session?.problem && `Prompts from your account may be missing here. ${session.problem}`;
+  const warning = fetched?.warning ?? missingAccount;
   if (shouldOutputJson(options)) {
     await writeJson({
       prompts: results,
       count: results.length,
       ...((options.offline || fetched?.offline) ? { offline: true, offlineAge: fetched?.offlineAge } : {}),
-      ...(fetched?.warning ? { warning: fetched.warning } : {}),
+      ...(warning ? { warning } : {}),
     });
     return;
   }
@@ -146,5 +151,6 @@ export async function listCommand(options: ListOptions) {
   }
   console.log(table.toString());
   console.log(chalk.dim(`\nFound ${results.length} prompts`));
+  if (missingAccount) console.log(chalk.yellow(missingAccount));
   if (fetched) console.log(chalk.dim("Pass a listed source as --prompt-source <source> to show, render, copy, or export the selected document."));
 }
