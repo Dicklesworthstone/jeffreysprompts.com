@@ -12,6 +12,7 @@ import {
 import { createRateLimiter, getTrustedClientIp, getAnonymousVoteFingerprint } from "@/lib/rate-limit";
 import { getOrCreateUserId, getUserIdFromRequest, withUserId } from "@/lib/user-id";
 import { checkCommunityWriteAccess } from "@/lib/moderation/moderation-http";
+import { storageRefusal } from "@/lib/redis-command";
 
 const MAX_ID_LENGTH = 200;
 
@@ -27,7 +28,7 @@ function normalizeText(value: string) {
 
 function unavailableResponse() {
   return NextResponse.json(
-    { error: new RatingStoreUnavailableError().message },
+    storageRefusal(new RatingStoreUnavailableError().message),
     { status: 503, headers: { "Retry-After": "5", "Cache-Control": "no-store" } }
   );
 }

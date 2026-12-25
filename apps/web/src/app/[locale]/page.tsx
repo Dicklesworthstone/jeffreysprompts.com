@@ -4,7 +4,7 @@ import dynamic from "next/dynamic";
 import { Suspense, useMemo, useCallback, useState, useEffect, useRef, useDeferredValue, type ComponentProps } from "react";
 import Link from "next/link";
 import { useLocale } from "next-intl";
-import { AlertTriangle, Sparkles, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, Sparkles, X } from "lucide-react";
 import { useRegistry } from "@/contexts/registry-context";
 import { searchPrompts } from "@jeffreysprompts/core/search/engine";
 import { Hero } from "@/components/Hero";
@@ -322,13 +322,15 @@ function HomeContent() {
             />
 
             <div className="flex flex-wrap items-center gap-2">
-              {/* Rating filter */}
-              <RatingFilter
-                value={filters.minRating}
-                onChange={setMinRating}
-                disabled={ratingsLoading}
-                className="w-full sm:w-[140px]"
-              />
+              {/* Rating filter: without a single rating it could only empty the list */}
+              {(filters.minRating > 0 || Object.keys(ratingSummaries).length > 0) && (
+                <RatingFilter
+                  value={filters.minRating}
+                  onChange={setMinRating}
+                  disabled={ratingsLoading}
+                  className="w-full sm:w-[140px]"
+                />
+              )}
 
               {/* Sort selector */}
               <SortSelector
@@ -431,17 +433,29 @@ function HomeContent() {
           </div>
 
           <div className="lg:pt-12 space-y-8">
-            {/* Top Rated Prompts */}
-            <div>
-              <h3 className="text-sm font-semibold text-neutral-900 dark:text-white mb-4 flex items-center gap-2">
-                <span className="text-yellow-500">🏆</span> Top Rated
+            {/* What Premium adds */}
+            <section className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-5 dark:border-indigo-800/60 dark:bg-indigo-950/30">
+              <h3 className="text-base font-semibold text-neutral-900 dark:text-white">
+                More than 80 prompts beyond these
               </h3>
-              <Leaderboard
-                limit={5}
-                minVotes={1}
-                onPromptClick={handlePromptClick}
-              />
-            </div>
+              <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">
+                Premium packs for engineering, agent workflows, data pipelines, docs, UX and search.
+                $10 a month, with a 30-day money-back guarantee.
+              </p>
+              <a
+                href="https://pro.jeffreysprompts.com"
+                className="mt-3 inline-flex items-center gap-1 text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-300"
+              >
+                See what is in the packs
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </a>
+            </section>
+
+            <Leaderboard
+              limit={5}
+              minVotes={1}
+              onPromptClick={handlePromptClick}
+            />
 
             <RecentlyViewedSidebar />
           </div>

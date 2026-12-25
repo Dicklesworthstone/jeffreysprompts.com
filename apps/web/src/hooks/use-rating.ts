@@ -132,6 +132,11 @@ export function useRating({ contentType, contentId, enabled = true }: UseRatingO
       controller.signal.throwIfAborted();
       const payload = isRecord(decoded) ? decoded : {};
       if (!response.ok) {
+        // Not an outage: the server was never given storage for votes, so a retry cannot help.
+        if (operation === undefined && payload.code === "not_configured") {
+          setState({ ...emptyState(false), targetKey });
+          return;
+        }
         const message = typeof payload.message === "string" && payload.message.trim() ? payload.message
           : typeof payload.error === "string" && payload.error.trim() ? payload.error
             : operation === undefined ? "Failed to fetch rating" : "Unable to confirm your rating. Please reload ratings.";

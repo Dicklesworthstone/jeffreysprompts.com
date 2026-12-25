@@ -562,7 +562,7 @@ export function PromptDetailModal({
           </div>
         </div>
 
-        <div className="flex items-center justify-center pt-6 mt-6 border-t border-neutral-100 dark:border-neutral-800">
+        <div className="flex items-center justify-center pt-6 mt-6 border-t border-neutral-100 dark:border-neutral-800 empty:hidden">
           <RatingButton
             contentType="prompt"
             contentId={prompt.id}
@@ -572,7 +572,7 @@ export function PromptDetailModal({
       </motion.div>
 
       {/* Reviews section */}
-      <div className="pt-6 border-t border-neutral-100 dark:border-neutral-800">
+      <div className="pt-6 border-t border-neutral-100 dark:border-neutral-800 empty:hidden">
         <ReviewList
           contentType="prompt"
           contentId={prompt.id}

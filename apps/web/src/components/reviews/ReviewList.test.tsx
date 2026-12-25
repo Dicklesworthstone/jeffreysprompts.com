@@ -87,7 +87,7 @@ describe("ReviewList", () => {
 
     hookState = {
       reviews: [],
-      summary: null,
+      summary: { totalReviews: 0, averageHelpfulness: 0, recentReviews: 0 },
       userReview: null,
       pagination: { hasMore: false, page: 0 },
       loading: false,
@@ -107,6 +107,12 @@ describe("ReviewList", () => {
     expect(screen.getByText(/be the first/i)).toBeInTheDocument();
     const buttons = screen.getAllByRole("button", { name: /write a review/i });
     expect(buttons.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("shows nothing where this deployment has no reviews", () => {
+    hookState.summary = null;
+    const { container } = render(<ReviewList contentType="prompt" contentId="idea-wizard" />);
+    expect(container).toBeEmptyDOMElement();
   });
 
   // -----------------------------------------------------------------------

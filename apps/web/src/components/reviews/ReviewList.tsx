@@ -76,6 +76,9 @@ export function ReviewList({
   const hasReviews = reviews.length > 0;
   const canWriteReview = !userReview && !showForm;
 
+  // Read finished with neither a summary nor a failure: this deployment has no reviews.
+  if (!loading && !summary && !error) return null;
+
   return (
     <div className={cn("space-y-6", className)}>
       {/* Header with Summary */}

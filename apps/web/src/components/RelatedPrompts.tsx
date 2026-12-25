@@ -71,7 +71,7 @@ export function RelatedPrompts({ promptId, limit = 4 }: RelatedPromptsProps) {
         </span>
       </div>
       
-      <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-6 sm:grid-cols-2">
         <AnimatePresence mode="popLayout">
           {related.map((prompt, index) => (
             <motion.div

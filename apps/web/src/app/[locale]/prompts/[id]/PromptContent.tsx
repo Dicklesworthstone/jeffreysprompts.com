@@ -22,8 +22,6 @@ import {
   Hash,
   User,
   Sparkles,
-  ThumbsUp,
-  ThumbsDown,
   Share2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -41,10 +39,10 @@ import { useLocalStorage } from "@/hooks/useLocalStorage";
 import { useRegistry } from "@/contexts/registry-context";
 import { RelatedPrompts } from "@/components/RelatedPrompts";
 import { ChangelogAccordion } from "@/components/ChangelogAccordion";
+import { RatingButton } from "@/components/ratings/RatingButton";
 import { ReviewList } from "@/components/reviews";
 import { trackEvent } from "@/lib/analytics";
 import { trackHistoryView } from "@/lib/history/client";
-import type { RatingSummary, RatingValue } from "@/lib/ratings/rating-store";
 import {
   renderPrompt,
   getPromptVariables,
@@ -125,9 +123,6 @@ function PromptDetails({ prompt }: { prompt: Prompt }) {
     });
   }, []);
   const readingFiles = readingFields.size > 0;
-  const [ratingSummary, setRatingSummary] = useState<RatingSummary | null>(null);
-  const [userRating, setUserRating] = useState<RatingValue | null>(null);
-  const [ratingBusy, setRatingBusy] = useState(false);
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
   const [existingShare, setExistingShare] = useState<ShareLink | null>(null);
   const copiedResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -172,49 +167,6 @@ function PromptDetails({ prompt }: { prompt: Prompt }) {
   useEffect(() => {
     trackEvent("prompt_view", { id: prompt.id, source: "prompt_page" });
     trackHistoryView({ resourceType: "prompt", resourceId: prompt.id, source: "prompt_page" });
-  }, [prompt.id]);
-
-  useEffect(() => {
-    setRatingSummary(null);
-    setUserRating(null);
-
-    const params = new URLSearchParams({
-      contentType: "prompt",
-      contentId: prompt.id,
-    });
-    const controller = new AbortController();
-    let active = true;
-
-    fetch(`/api/ratings?${params.toString()}`, {
-      cache: "no-store",
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error("Failed to fetch rating");
-        }
-        return response.json();
-      })
-      .then((payload) => {
-        if (!active) return;
-        if (payload?.summary) {
-          setRatingSummary(payload.summary);
-        }
-        setUserRating(payload?.userRating ?? null);
-      })
-      .catch((err) => {
-        if (err instanceof Error && err.name === "AbortError") {
-          return;
-        }
-        if (!active) return;
-        setRatingSummary(null);
-        setUserRating(null);
-      });
-
-    return () => {
-      active = false;
-      controller.abort();
-    };
   }, [prompt.id]);
 
   useEffect(() => {
@@ -361,38 +313,6 @@ function PromptDetails({ prompt }: { prompt: Prompt }) {
     [setVariableValues]
   );
 
-  const handleRating = useCallback(
-    async (value: RatingValue) => {
-      if (ratingBusy) return;
-      if (userRating === value) return;
-      setRatingBusy(true);
-      try {
-        const response = await fetch("/api/ratings", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contentType: "prompt",
-            contentId: prompt.id,
-            value,
-          }),
-        });
-        const payload = await response.json().catch(() => null);
-        if (!response.ok) {
-          error(payload?.error ?? "Unable to submit rating.");
-          return;
-        }
-        setRatingSummary(payload?.summary ?? null);
-        setUserRating(payload?.rating?.value ?? value);
-        trackEvent("prompt_rating", { id: prompt.id, value });
-      } catch {
-        error("Unable to submit rating.");
-      } finally {
-        setRatingBusy(false);
-      }
-    },
-    [error, prompt.id, ratingBusy, userRating]
-  );
-
   return (
     <div className="container max-w-4xl mx-auto py-8 px-4">
       {/* Back navigation */}
@@ -421,40 +341,7 @@ function PromptDetails({ prompt }: { prompt: Prompt }) {
         <h1 className="text-3xl font-bold mb-2">{prompt.title}</h1>
         <p className="text-lg text-muted-foreground mb-4">{prompt.description}</p>
 
-        <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground mb-4">
-          <span className="text-xs uppercase tracking-wide text-muted-foreground">Rating</span>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="icon-sm"
-              aria-pressed={userRating === "up"}
-              onClick={() => handleRating("up")}
-              disabled={ratingBusy}
-              className={userRating === "up" ? "border-emerald-300 text-emerald-600" : ""}
-            >
-              <ThumbsUp className="h-4 w-4" />
-            </Button>
-            <span className="min-w-[2ch] text-neutral-700 dark:text-neutral-300">
-              {ratingSummary?.upvotes ?? 0}
-            </span>
-            <Button
-              variant="outline"
-              size="icon-sm"
-              aria-pressed={userRating === "down"}
-              onClick={() => handleRating("down")}
-              disabled={ratingBusy}
-              className={userRating === "down" ? "border-rose-300 text-rose-600" : ""}
-            >
-              <ThumbsDown className="h-4 w-4" />
-            </Button>
-            <span className="min-w-[2ch] text-neutral-700 dark:text-neutral-300">
-              {ratingSummary?.downvotes ?? 0}
-            </span>
-          </div>
-          <Badge variant="secondary">
-            {ratingSummary?.total ? `${ratingSummary.approvalRate}% approval` : "No ratings yet"}
-          </Badge>
-        </div>
+        <RatingButton contentType="prompt" contentId={prompt.id} size="sm" className="mb-4" />
 
         {/* Meta info */}
         <div className="flex flex-wrap gap-4 text-sm text-muted-foreground">
@@ -682,7 +569,7 @@ function PromptDetails({ prompt }: { prompt: Prompt }) {
       <ChangelogAccordion changelog={prompt.changelog} />
 
       {/* Reviews */}
-      <Card className="mb-6">
+      <Card className="mb-6 has-[[data-slot=card-content]:empty]:hidden">
         <CardContent className="pt-6">
           <ReviewList
             contentType="prompt"

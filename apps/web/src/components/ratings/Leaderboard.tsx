@@ -72,32 +72,38 @@ export function Leaderboard({
 }: LeaderboardProps) {
   const { entries, loading, error } = useLeaderboard({ limit, minVotes });
 
+  // An extra on the page: when it cannot load there is nothing for a visitor to do about it.
+  if (error) return null;
+
+  const heading = (
+    <h3 className="text-sm font-semibold text-neutral-900 dark:text-white mb-4 flex items-center gap-2">
+      <span className="text-yellow-500">🏆</span> Top Rated
+    </h3>
+  );
+
   if (loading) {
     return (
       <div className={className}>
+        {heading}
         <LeaderboardSkeleton count={Math.min(limit, 5)} />
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className={cn("text-sm text-neutral-500 dark:text-neutral-400 py-4", className)}>
-        Failed to load leaderboard
       </div>
     );
   }
 
   if (entries.length === 0) {
     return (
-      <div className={cn("text-sm text-neutral-500 dark:text-neutral-400 py-4", className)}>
-        No rated prompts yet. Be the first to rate!
+      <div className={className}>
+        {heading}
+        <p className="text-sm text-neutral-500 dark:text-neutral-400 py-4">
+          No rated prompts yet. Be the first to rate!
+        </p>
       </div>
     );
   }
 
   return (
     <div className={cn("space-y-2", className)}>
+      {heading}
       {entries.map((entry, index) => {
         const rank = index + 1;
         return (

@@ -76,6 +76,8 @@ function writeLocalTickets(tickets: LocalSupportTicket[]) {
   window.localStorage.setItem(LOCAL_TICKETS_KEY, JSON.stringify(tickets));
 }
 
+const NOT_SENT = "Your message could not be sent from here. Your text is still in the form.";
+
 export function ContactForm() {
   const locale = useLocale();
   const { success, error } = useToast();
@@ -90,6 +92,7 @@ export function ContactForm() {
   const submitInFlight = useRef(false);
   const [storageWarning, setStorageWarning] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [offerEmail, setOfferEmail] = useState(false);
   const [ticketInfo, setTicketInfo] = useState<LocalSupportTicket | null>(null);
 
   const emailIsValid = useMemo(() => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()), [email]);
@@ -104,6 +107,7 @@ export function ContactForm() {
     setPriority("normal");
     setCompany("");
     setFormError(null);
+    setOfferEmail(false);
   }, []);
 
   const handleSubmit = useCallback(async () => {
@@ -117,6 +121,7 @@ export function ContactForm() {
     setSubmitting(true);
     setFormError(null);
     setStorageWarning(false);
+    setOfferEmail(false);
 
     try {
       const response = await fetch("/api/support/tickets", {
@@ -136,7 +141,12 @@ export function ContactForm() {
       const payload = await response.json().catch(() => null);
 
       if (!response.ok) {
-        error(typeof payload?.error === "string" ? payload.error : "Unable to submit your request.");
+        if (response.status >= 500) {
+          setFormError(NOT_SENT);
+          setOfferEmail(true);
+        } else {
+          error(typeof payload?.error === "string" ? payload.error : "Unable to submit your request.");
+        }
         return;
       }
 
@@ -190,7 +200,8 @@ export function ContactForm() {
         setStorageWarning(true);
       }
     } catch {
-      error("Unable to submit your request.");
+      setFormError(NOT_SENT);
+      setOfferEmail(true);
     } finally {
       submitInFlight.current = false;
       setSubmitting(false);
@@ -382,6 +393,18 @@ export function ContactForm() {
       {formError && (
         <div role="alert" aria-live="assertive" className="text-sm text-destructive">
           {formError}
+          {offerEmail && (
+            <>
+              {" "}
+              <a
+                href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(subject.trim())}&body=${encodeURIComponent(message.trim())}`}
+                className="font-medium underline"
+              >
+                Send it by email instead
+              </a>
+              .
+            </>
+          )}
         </div>
       )}
 

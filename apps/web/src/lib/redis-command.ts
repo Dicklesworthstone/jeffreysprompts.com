@@ -1,3 +1,14 @@
+/**
+ * Body of a 503 for a feature that needs shared storage. Tells an outage, worth
+ * retrying, from a deployment that was never given storage, where it is not.
+ */
+export function storageRefusal(message: string): { error: string; code?: "not_configured" } {
+  if (process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_REDIS_REST_TOKEN) {
+    return { error: message };
+  }
+  return { error: message, code: "not_configured" };
+}
+
 /** Execute one Upstash REST command, including a deadline for reading its body. */
 export function createRedisCommand(
   config: { url?: string; token?: string },

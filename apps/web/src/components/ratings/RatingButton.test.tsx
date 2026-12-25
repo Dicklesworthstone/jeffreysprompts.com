@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { NextRequest } from "next/server";
 import { RatingButton } from "./RatingButton";
@@ -167,6 +167,21 @@ describe("RatingButton", () => {
     expect(fetchMock.mock.calls[1][0]).toContain("/api/ratings?");
     expect(fetchMock.mock.calls[1][1].method).toBeUndefined();
   });
+
+  it("shows nothing where the real route has no storage for votes", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("UPSTASH_REDIS_REST_URL", undefined);
+    vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", undefined);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    // The store picks its storage once, when it loads.
+    vi.resetModules();
+    const production = await import("@/app/api/ratings/route");
+    setFetchMock(vi.fn(async (url: string) => production.GET(new NextRequest(new URL(url, "http://localhost")))));
+    const { container } = render(<RatingButton contentType="prompt" contentId="idea-wizard" />);
+    await waitFor(() => expect(container).toBeEmptyDOMElement());
+  }, 20_000);
 
   it("keeps separate display, button, and catalog consumers current through the real signed-cookie API lifecycle", async () => {
     (globalThis as unknown as Record<string, unknown>)["__jfp_rating_store__"] = undefined;

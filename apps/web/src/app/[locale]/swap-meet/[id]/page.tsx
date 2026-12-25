@@ -422,7 +422,7 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
             </CardContent>
           </Card>
 
-          <section aria-label="Community prompt reviews" className="mb-8">
+          <section aria-label="Community prompt reviews" className="mb-8 empty:hidden">
             <ReviewList contentType="community-prompt" contentId={prompt.id} />
           </section>
 

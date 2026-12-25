@@ -228,7 +228,7 @@ export function BundleDetails({
             </section>
 
             {/* Reviews */}
-            <section>
+            <section className="empty:hidden">
               <ReviewList
                 contentType="bundle"
                 contentId={bundle.id}

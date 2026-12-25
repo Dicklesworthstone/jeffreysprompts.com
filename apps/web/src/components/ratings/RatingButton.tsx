@@ -68,6 +68,9 @@ export function RatingButton({
   const buttonSize = size === "sm" ? "h-8 w-8" : "h-10 w-10";
   const iconSize = size === "sm" ? "w-4 h-4" : "w-5 h-5";
 
+  // Read finished with neither a count nor a failure: this deployment has no ratings.
+  if (!loading && !summary && !error) return null;
+
   return (
     <div role="group" aria-label="Rate this content" aria-busy={loading}
       className={cn("flex flex-wrap items-center gap-1", className)}>

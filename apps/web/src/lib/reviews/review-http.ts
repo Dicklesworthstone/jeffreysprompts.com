@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createRateLimiter, getTrustedClientIp, type RateLimitResult } from "@/lib/rate-limit";
 import { withUserId } from "@/lib/user-id";
+import { storageRefusal } from "@/lib/redis-command";
 import { ReviewStoreUnavailableError } from "./review-repository";
 
 // Submitting through POST and editing/deleting through the detail route share
@@ -38,7 +39,7 @@ export function withReviewStore<Args extends unknown[]>(
     } catch (error) {
       if (!(error instanceof ReviewStoreUnavailableError)) throw error;
       response = NextResponse.json(
-        { error: error.message },
+        storageRefusal(error.message),
         { status: 503, headers: { "Retry-After": "5" } }
       );
     }

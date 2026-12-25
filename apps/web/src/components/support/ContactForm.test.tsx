@@ -187,7 +187,8 @@ describe("ContactForm", () => {
     const user = userEvent.setup();
     const mockFetch = vi.fn().mockResolvedValue({
       ok: false,
-      json: () => Promise.resolve({ error: "Server error" }),
+      status: 400,
+      json: () => Promise.resolve({ error: "Enter a valid email address." }),
     });
     vi.stubGlobal("fetch", mockFetch);
 
@@ -197,23 +198,26 @@ describe("ContactForm", () => {
     fireEvent.click(screen.getByText("Submit request"));
 
     await waitFor(() => {
-      expect(mockError).toHaveBeenCalledWith("Server error");
+      expect(mockError).toHaveBeenCalledWith("Enter a valid email address.");
     });
+    expect(screen.queryByRole("link", { name: "Send it by email instead" })).not.toBeInTheDocument();
   });
 
-  it("shows error toast on network failure", async () => {
+  it.each([
+    ["the server cannot take it", () => Promise.resolve({ ok: false, status: 503, json: async () => ({ error: "Support requests are temporarily unavailable." }) })],
+    ["the network fails", () => Promise.reject(new Error("Network error"))],
+  ])("keeps the message and offers to send it by email when %s", async (_case, reply) => {
     const user = userEvent.setup();
-    const mockFetch = vi.fn().mockRejectedValue(new Error("Network error"));
-    vi.stubGlobal("fetch", mockFetch);
+    vi.stubGlobal("fetch", vi.fn(reply));
 
     render(<ContactForm />);
 
     await fillForm(user);
     fireEvent.click(screen.getByText("Submit request"));
 
-    await waitFor(() => {
-      expect(mockError).toHaveBeenCalledWith("Unable to submit your request.");
-    });
+    const link = await screen.findByRole("link", { name: "Send it by email instead" });
+    expect(link).toHaveAttribute("href", "mailto:support@jeffreysprompts.com?subject=Help%20needed&body=I%20need%20help%20with%20my%20account.");
+    expect(screen.getByLabelText("Message")).toHaveValue("I need help with my account.");
   });
 
   it("can submit another request after success", async () => {

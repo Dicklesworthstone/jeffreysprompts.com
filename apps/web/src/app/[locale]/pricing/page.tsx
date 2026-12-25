@@ -18,12 +18,15 @@ interface PricingPageProps {
 }
 
 const PRO_URL = process.env.NEXT_PUBLIC_PRO_URL ?? "https://pro.jeffreysprompts.com";
+/** Shows the packs and the subscribe button; someone on this page has already chosen to look at prices. */
+const PRO_PRICING_URL = `${PRO_URL}/pricing`;
 
 const plans = [
   {
     id: "free",
     name: "Free",
     price: "$0",
+    priceNote: null,
     description: "Explore the library and build your workflow.",
     ctaLabel: "Browse prompts",
     ctaHref: "/",
@@ -39,16 +42,17 @@ const plans = [
     id: "pro",
     name: "Pro",
     price: "$10",
-    description: "Everything you need for deep prompt work.",
+    priceNote: "or $96 a year (save 20%)",
+    description: "More than 80 premium prompts, and a private library of your own.",
     ctaLabel: "Go Pro",
-    ctaHref: PRO_URL,
+    ctaHref: PRO_PRICING_URL,
     highlight: true,
     features: [
-      "Unlimited prompt creation",
-      "Prompt packs + skills",
-      "Swap Meet access",
-      "Collections + advanced filters",
-      "Analytics dashboard",
+      "80+ premium prompts in ready-made packs",
+      "Packs for engineering, agent workflows, data pipelines, docs, UX and search",
+      "Unlimited prompts, collections and notes of your own",
+      "Your private library in the CLI, online and offline",
+      "Private share links and usage analytics",
       "Priority support",
     ],
   },
@@ -58,11 +62,12 @@ const comparisonRows = [
   { feature: "Official prompt library", free: true, pro: true },
   { feature: "Basic search + filters", free: true, pro: true },
   { feature: "CLI read-only access", free: true, pro: true },
-  { feature: "Unlimited prompt creation", free: false, pro: true },
-  { feature: "Prompt packs + skills", free: false, pro: true },
-  { feature: "Swap Meet access", free: false, pro: true },
-  { feature: "Collections + advanced filters", free: false, pro: true },
-  { feature: "Analytics dashboard", free: false, pro: true },
+  { feature: "80+ premium prompts in packs", free: false, pro: true },
+  { feature: "Unlimited prompts of your own", free: false, pro: true },
+  { feature: "Collections + notes", free: false, pro: true },
+  { feature: "Private library in the CLI", free: false, pro: true },
+  { feature: "Private share links", free: false, pro: true },
+  { feature: "Usage analytics", free: false, pro: true },
   { feature: "Priority support", free: false, pro: true },
 ];
 
@@ -75,11 +80,12 @@ const faqs = [
   {
     question: "Is there a free trial?",
     answer:
-      "The free tier stays available, and Pro upgrades unlock premium features immediately.",
+      "No, but there is a 30-day money-back guarantee, and the free tier stays available.",
   },
   {
     question: "What payment methods do you accept?",
-    answer: "All major cards via Stripe. Billing is monthly with a receipt every cycle.",
+    answer:
+      "All major cards via Stripe. Pay monthly or yearly, with a receipt for every payment.",
   },
   {
     question: "Do you offer team plans?",
@@ -96,7 +102,7 @@ const trustSignals = [
   },
   {
     title: "Cancel anytime",
-    description: "No lock-in. Keep using the free tier after canceling.",
+    description: "No lock-in, and your money back in the first 30 days if it is not for you.",
     icon: Shield,
   },
   {
@@ -121,12 +127,12 @@ export default async function PricingPage({ params }: PricingPageProps) {
               Pricing that scales with your workflow
             </h1>
             <p className="mt-4 text-lg text-neutral-600 dark:text-neutral-400">
-              Start for free, upgrade when you want deeper tooling. Pro unlocks everything
-              you need for serious prompt engineering.
+              Start for free with the prompts on this site. Pro adds more than 80 premium
+              prompts and a private library that syncs to your terminal.
             </p>
             <div className="mt-6 flex flex-wrap items-center gap-3">
               <Button asChild size="lg">
-                <a href={PRO_URL} rel="noopener noreferrer">
+                <a href={PRO_PRICING_URL} rel="noopener noreferrer">
                   Go Pro
                 </a>
               </Button>
@@ -168,12 +174,17 @@ export default async function PricingPage({ params }: PricingPageProps) {
                     / month
                   </span>
                 </div>
+                {plan.priceNote && (
+                  <p className="text-sm text-neutral-500 dark:text-neutral-400">
+                    {plan.priceNote}
+                  </p>
+                )}
               </CardHeader>
               <CardContent className="space-y-6">
                 <ul className="space-y-2 text-sm text-neutral-600 dark:text-neutral-400">
                   {plan.features.map((feature) => (
                     <li key={feature} className="flex items-start gap-2">
-                      <Check className="mt-0.5 h-4 w-4 text-emerald-500" />
+                      <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
                       <span>{feature}</span>
                     </li>
                   ))}
@@ -263,7 +274,7 @@ export default async function PricingPage({ params }: PricingPageProps) {
             {trustSignals.map((signal) => (
               <Card key={signal.title} className="border-neutral-200/70 dark:border-neutral-800/70">
                 <CardContent className="flex gap-4 p-5">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-100 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-100 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300">
                     <signal.icon className="h-5 w-5" />
                   </div>
                   <div>

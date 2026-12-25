@@ -58,15 +58,15 @@ describe("Leaderboard", () => {
     expect(screen.getAllByTestId("skeleton").length).toBeGreaterThan(0);
   });
 
-  it("shows error message on error", () => {
+  it("leaves the page alone, heading included, when it cannot load", () => {
     vi.mocked(useLeaderboard).mockReturnValue({
       entries: [],
       loading: false,
       error: "fail",
       refresh: vi.fn(),
     });
-    render(<Leaderboard />);
-    expect(screen.getByText("Failed to load leaderboard")).toBeInTheDocument();
+    const { container } = render(<Leaderboard />);
+    expect(container).toBeEmptyDOMElement();
   });
 
   it("shows empty state when no entries", () => {

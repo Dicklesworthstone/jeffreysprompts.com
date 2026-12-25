@@ -65,6 +65,12 @@ export function useReviews({
       try {
         const res = await fetch(`/api/reviews?${params.toString()}`, { signal });
         if (!res.ok) {
+          const refusal = (await res.json().catch(() => null)) as { code?: unknown } | null;
+          // Not an outage: the server was never given storage for reviews, so a retry cannot help.
+          if (refusal?.code === "not_configured") {
+            if (mountedRef.current) setState((prev) => ({ ...prev, loading: false, error: null }));
+            return;
+          }
           throw new Error("Failed to fetch reviews");
         }
         const data = await res.json();
