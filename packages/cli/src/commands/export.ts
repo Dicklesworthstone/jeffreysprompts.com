@@ -3,7 +3,7 @@ import { mkdirSync } from "fs";
 import { generateBundleMarkdown, generatePromptMarkdown, generateWorkflowMarkdown } from "@jeffreysprompts/core/export/markdown";
 import chalk from "chalk";
 import {
-  exitWithDeprecatedSkillCommand,
+  exitWithError,
   writeJsonStdout,
   writeStdout,
   atomicWriteFileSync,
@@ -43,8 +43,9 @@ export async function exportCommand(
   };
 
   if (format === "skill") {
-    exitWithDeprecatedSkillCommand(
+    exitWithError(
       options,
+      "deprecated_command",
       "Skill export moved to jsm. Run: jsm --help"
     );
   }

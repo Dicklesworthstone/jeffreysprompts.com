@@ -18,7 +18,7 @@ import { exportCommand } from "./commands/export";
 import { renderCommand } from "./commands/render";
 import { copyCommand } from "./commands/copy";
 import { parseVariables } from "./lib/variables";
-import { readStdinQuery, shouldOutputJson, StdinQueryError, writeJsonStdout } from "./lib/utils";
+import { exitWithError, readStdinQuery, shouldOutputJson, StdinQueryError, writeJsonStdout } from "./lib/utils";
 import { suggestCommand } from "./commands/suggest";
 import { interactiveCommand } from "./commands/interactive";
 import { bundlesCommand, bundleShowCommand } from "./commands/bundles";
@@ -551,31 +551,6 @@ cli
   .option("--json", "Output JSON")
   .action(helpCommand);
 
-cli.on("command:*", (commands) => {
-  const command = commands[0];
-  if (!command) {
-    return;
-  }
-
-  if (deprecatedSkillCommands.has(command)) {
-    const message =
-      command === "install"
-        ? "This command moved to jsm. Run: jsm install <skill>"
-        : "Skill management moved to jsm. Run: jsm --help";
-    const wantsJson = process.argv.includes("--json") || !process.stdout.isTTY;
-    if (wantsJson) {
-      console.log(JSON.stringify({ error: true, code: "deprecated_command", message }));
-    } else {
-      console.error(message);
-    }
-    process.exit(1);
-  }
-
-  console.error(`Unknown command: ${command}`);
-  cli.outputHelp();
-  process.exit(1);
-});
-
 cli.help();
 cli.version(version);
 
@@ -595,6 +570,14 @@ for (const command of [renderCli, copyCli, costCli]) {
 // Only a bare invocation treats stdin as a query. Explicit commands, flags,
 // --help, render --stdin and MCP keep their existing parsing/input ownership.
 cli.command("").action(async () => {
+  const [unknown] = cli.args;
+  if (unknown) {
+    exitWithError(
+      {},
+      "unknown_command",
+      `Unknown command: ${unknown}. Run 'jfp --help' to list the commands.`
+    );
+  }
   if (process.argv.length > 2) {
     cli.outputHelp();
     return;

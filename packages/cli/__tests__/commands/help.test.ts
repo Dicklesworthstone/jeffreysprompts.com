@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { spawnJfp } from "@jeffreysprompts/core/testing";
 import { helpCommand } from "../../src/commands/help";
 
 let output: string[] = [];
@@ -45,7 +46,7 @@ describe("helpCommand", () => {
     it("includes documentation URL", async () => {
       await helpCommand({ json: true });
       const json = JSON.parse(output.join(""));
-      expect(json.documentation).toBe("https://jeffreysprompts.com/docs");
+      expect(json.documentation).toBe("https://jeffreysprompts.com/help/cli");
     });
 
     it("includes categorized commands", async () => {
@@ -116,4 +117,35 @@ describe("helpCommand", () => {
       }
     });
   });
+});
+
+describe("the program itself", () => {
+  const run = (...args: string[]) => spawnJfp(args, { timeout: 15000 });
+
+  it("shows a command's help even after an argument", async () => {
+    for (const args of [["show", "idea-wizard"], ["packs", "update"]]) {
+      const result = await run(...args, "--help");
+      expect(result.stderr).toBe("");
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain(`$ jfp ${args[0]} `);
+      expect(result.stdout).not.toContain("$ jfp doctor --help");
+    }
+  }, 20_000);
+
+  it("answers a mistake with one sentence, not a stack trace", async () => {
+    for (const [args, code, message] of [
+      [["serach", "wizard"], "unknown_command", /^Unknown command: serach\. Run 'jfp --help'/],
+      [["list", "--minee"], "invalid_usage", /^Unknown option `--minee`$/],
+      [["show"], "invalid_usage", /^missing required args for command `show <id>`$/],
+    ] as const) {
+      const result = await run(...args);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toBe("");
+      expect(JSON.parse(result.stdout)).toEqual({
+        error: true,
+        code,
+        message: expect.stringMatching(message),
+      });
+    }
+  }, 30_000);
 });

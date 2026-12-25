@@ -601,6 +601,11 @@ describe("prompt compilation through the CLI parser", () => {
   it("still rejects unrecognized flags instead of silently ignoring them", async () => {
     const result = await invoke(["render", "cli-template", "--TARGET=world", "--misspelled"]);
     expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain("Unknown option");
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toEqual({
+      error: true,
+      code: "invalid_usage",
+      message: "Unknown option `--misspelled`",
+    });
   }, 15000);
 });

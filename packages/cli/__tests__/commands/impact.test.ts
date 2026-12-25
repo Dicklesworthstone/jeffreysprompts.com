@@ -40,8 +40,8 @@ describe("impactCommand", () => {
     expect(payload.impact).toHaveProperty("workflows");
   });
 
-  it("returns error payload and exits for unknown prompt", () => {
-    expect(() => impactCommand("unknown-prompt", { json: true })).toThrow();
+  it("returns error payload and exits for unknown prompt", async () => {
+    await expect(impactCommand("unknown-prompt", { json: true })).rejects.toThrow("process.exit");
     const payload = JSON.parse(output.join(""));
     expect(payload.code).toBe("prompt_not_found");
     expect(exitCode).toBe(1);

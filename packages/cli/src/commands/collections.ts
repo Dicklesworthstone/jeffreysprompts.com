@@ -7,7 +7,7 @@
  * - jfp collections <name> --add <prompt-id>: Add prompt to collection
  */
 
-import { atomicWriteFileSync, exitWithDeprecatedSkillCommand, isSafeSkillId, shouldOutputJson } from "../lib/utils";
+import { atomicWriteFileSync, exitWithError, isSafeSkillId, shouldOutputJson } from "../lib/utils";
 import Table from "cli-table3";
 import boxen from "boxen";
 import chalk from "chalk";
@@ -651,8 +651,9 @@ export async function exportCollectionCommand(
   }
 
   if (options.format === "skill") {
-    exitWithDeprecatedSkillCommand(
+    exitWithError(
       options,
+      "deprecated_command",
       "Skill export moved to jsm. Run: jsm --help"
     );
   }

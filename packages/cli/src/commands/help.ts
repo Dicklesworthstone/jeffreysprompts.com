@@ -37,7 +37,7 @@ function getHelpData() {
     name: "jfp",
     version,
     description: "JeffreysPrompts CLI - A curated collection of AI prompts",
-    documentation: "https://jeffreysprompts.com/docs",
+    documentation: "https://jeffreysprompts.com/help/cli",
     premium_notice:
       "Pro unlocks personal prompts and private vault features (list/search --mine/--saved/--all, save, sync, notes, collections). The CLI is free to build and use with public prompts: https://pro.jeffreysprompts.com/pricing",
     commands: {
@@ -272,7 +272,7 @@ JeffreysPrompts CLI v${version}
 
   // Documentation
   sections.push(chalk.bold.white("DOCUMENTATION\n"));
-  sections.push(`  ${chalk.underline("https://jeffreysprompts.com/docs")}`);
+  sections.push(`  ${chalk.underline("https://jeffreysprompts.com/help/cli")}`);
   sections.push(`  ${chalk.underline("https://github.com/Dicklesworthstone/jeffreysprompts.com")}`);
   sections.push("");
 

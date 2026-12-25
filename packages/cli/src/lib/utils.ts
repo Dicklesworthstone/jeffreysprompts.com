@@ -147,10 +147,10 @@ export function resolveSafeChildPath(root: string, child: string): string {
   return resolvedChild;
 }
 
-export function exitWithDeprecatedSkillCommand(
+export function exitWithError(
   options: { json?: boolean },
-  message: string,
-  code = "deprecated_command"
+  code: string,
+  message: string
 ): never {
   if (shouldOutputJson(options)) {
     console.log(JSON.stringify({ error: true, code, message }));

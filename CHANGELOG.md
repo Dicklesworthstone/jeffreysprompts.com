@@ -4,6 +4,15 @@ All notable changes to **JeffreysPrompts.com** are documented here.
 
 ---
 
+## Unreleased
+
+- `--help` works after an argument (`jfp show idea-wizard --help`); it ended in a crash.
+- An unknown command is refused instead of printing the help and reporting success. Unknown options and
+  missing arguments give a one-line message instead of a stack trace.
+- `jfp help` points to the CLI help page. The address it named does not exist.
+
+---
+
 ## 2026-12-24: jfp v1.1.0 -- Premium Library Commands Work Again, Workflows, Offline Search
 
 **Premium subscribers should update.** In v1.0.4 `list --mine`, `list --saved`, `save` and adding to a
