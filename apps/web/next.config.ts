@@ -135,6 +135,9 @@ const nextConfig: NextConfig = {
         destination: "https://jeffreysprompts.com/:path",
         permanent: true,
       },
+      // The full list of prompts is part of the home page.
+      { source: "/prompts", destination: "/#prompts-section", permanent: false },
+      { source: "/:locale(es|fr|de|ja|zh)/prompts", destination: "/:locale#prompts-section", permanent: false },
     ];
   },
   // Security headers

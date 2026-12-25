@@ -26,7 +26,7 @@ describe("locale proxy routing", () => {
   );
 });
 
-describe("the site's Vercel address", () => {
+describe("redirects", () => {
   const redirectOf = async (url: string) =>
     getRedirectUrl(await unstable_getResponseFromNextConfig({ url, nextConfig }));
 
@@ -44,5 +44,16 @@ describe("the site's Vercel address", () => {
     "https://jeffreyspromptscom.vercel.app/_next/static/chunks/a.js",
   ])("leaves %s alone", async (url) => {
     expect(await redirectOf(url)).toBeNull();
+  });
+
+  it.each([
+    ["/prompts", "/#prompts-section"],
+    ["/zh/prompts", "/zh#prompts-section"],
+  ])("sends %s to the list on the home page", async (from, to) => {
+    expect(await redirectOf(`https://jeffreysprompts.com${from}`)).toBe(`https://jeffreysprompts.com${to}`);
+  });
+
+  it("keeps a prompt's own page", async () => {
+    expect(await redirectOf("https://jeffreysprompts.com/prompts/idea-wizard")).toBeNull();
   });
 });
