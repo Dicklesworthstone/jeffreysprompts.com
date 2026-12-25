@@ -13,7 +13,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
 import { TestLogger } from "@jeffreysprompts/core/testing";
 import { spawnCli } from "@jeffreysprompts/core/testing";
-import { mkdirSync } from "fs";
+import { mkdirSync, readFileSync } from "fs";
 import { join } from "path";
 
 const TEST_LOG_DIR = "/tmp/jfp-e2e-tests";
@@ -317,7 +317,7 @@ describe("CLI Discovery Flow E2E", () => {
   });
 
   describe("copy command", () => {
-    it("should output prompt content for copying", async () => {
+    it("should put the prompt's text on the clipboard", async () => {
       logger = new TestLogger({
         testName: "copy-output",
         outputFile: join(TEST_LOG_DIR, "copy-output.log"),
@@ -331,29 +331,11 @@ describe("CLI Discovery Flow E2E", () => {
         logger,
       });
 
-      // In headless environments, clipboard fails but content is in fallback
-      // Either success with raw content, or JSON with fallback field
-      logger.step("Verifying content includes prompt text");
-
-      if (result.success) {
-        // Clipboard worked - raw content output
-        expect(result.stdout).toContain("Come up with your very best ideas");
-        expect(result.stdout).toContain("systematically and critically evaluate");
-      } else {
-        // Headless environment - JSON with fallback
-        try {
-          const output = JSON.parse(result.stdout);
-          expect(output.fallback).toContain("Come up with your very best ideas");
-          expect(output.fallback).toContain("systematically and critically evaluate");
-          logger.info("Running in headless mode - using fallback content");
-        } catch {
-          // If not JSON, check raw stdout for expected content
-          expect(result.stdout).toContain("Come up with your very best ideas");
-          expect(result.stdout).toContain("systematically and critically evaluate");
-        }
-      }
-
-      logger.info("Content available", { length: result.stdout.length });
+      logger.step("Verifying the copied text");
+      expect(JSON.parse(result.stdout)).toMatchObject({ success: true, id: "idea-wizard" });
+      const copied = readFileSync(join(process.env.HOME!, "clipboard.txt"), "utf-8");
+      expect(copied).toContain("Come up with your very best ideas");
+      expect(copied).toContain("systematically and critically evaluate");
 
       logger.summary();
     });

@@ -42,6 +42,8 @@ beforeEach(() => {
   errors = [];
   exitCode = undefined;
   originalEnv = { ...process.env };
+  // One test is served an empty prompt list; it must not become the next test's cache.
+  process.env.JFP_HOME = mkdtempSync(join(testDir, "home-"));
   console.log = (...args: unknown[]) => {
     output.push(args.join(" "));
   };

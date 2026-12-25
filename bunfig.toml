@@ -1,0 +1,2 @@
+[test]
+preload = ["./packages/cli/__tests__/setup.ts"]
