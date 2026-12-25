@@ -390,8 +390,8 @@ describe("prompt compilation through the CLI parser", () => {
     env = {
       ...process.env, JFP_HOME: testDir, XDG_CONFIG_HOME: configHome,
       XDG_DATA_HOME: join(testDir, "cli-data"), JFP_TOKEN: "", NO_COLOR: "1",
-      // The child uses an absolute Bun path; empty PATH prevents clipboard writes.
-      PATH: "",
+      // The child uses an absolute Bun path; this PATH holds no clipboard tool. An empty one would not do: macOS then searches /usr/bin.
+      PATH: "/nonexistent",
     };
   });
 

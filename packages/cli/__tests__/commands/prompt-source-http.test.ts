@@ -101,7 +101,7 @@ describe("Bun source selection through actual CLI and HTTP boundaries", () => {
       expect(rendered.exit).toBe(0);
       expect(rendered.payload.rendered).toBe("Current nebula release for Atlas.");
       const originalPath = test.env.PATH;
-      test.env.PATH = "";
+      test.env.PATH = "/nonexistent";
       const copied = await test.run("copy", ...select, "--PROJECT=Atlas");
       test.env.PATH = originalPath;
       expect(copied.payload.error).toBe("clipboard_failed");
@@ -133,7 +133,7 @@ describe("Bun source selection through actual CLI and HTTP boundaries", () => {
       expect((await test.run("show", hit.id)).payload.content).toBe(test.shadow.content);
       for (const command of ["render", "copy"]) {
         const originalPath = test.env.PATH;
-        if (command === "copy") test.env.PATH = "";
+        if (command === "copy") test.env.PATH = "/nonexistent";
         const result = await test.run(command, hit.id, "--prompt-source", "registry", "--PROJECT=Atlas");
         test.env.PATH = originalPath;
         expect(result.payload.rendered ?? result.payload.fallback).toBe("Published nebula review for Atlas.");

@@ -4,6 +4,52 @@ All notable changes to **JeffreysPrompts.com** are documented here.
 
 ---
 
+## 2026-12-24: jfp v1.1.0 -- Premium Library Commands Work Again, Workflows, Offline Search
+
+**Premium subscribers should update.** In v1.0.4 `list --mine`, `list --saved`, `save` and adding to a
+collection fail, `search --mine` and `search --saved` find nothing, and `logout --revoke` reports success
+without ending the session, because v1.0.4 calls addresses the Premium site does not have.
+
+### Premium library
+
+- `list`, `search`, `save`, `notes` and `collections` use the Premium site's real addresses.
+- `logout --revoke` ends the session on the server and says so only when the server confirms it.
+  `whoami` can check the account online.
+- New `unsave`, plus personal labels and ratings on saved prompts.
+- `packs update` fetches the current contents of a pack that is already installed.
+- Several `jfp` commands can renew the same session at once without signing each other out, and a
+  refused session is renewed and retried once.
+
+### Offline and local use
+
+- `list` and `search` read synced prompts with `--offline`; `search --local` never uses the network.
+- `sync` keeps the previous library when a download is incomplete, and no longer overwrites a save made
+  at the same moment. Variables, defaults and dates survive a sync.
+- Local prompts can be Markdown files or YAML templates.
+
+### Workflows, templates and pipes
+
+- New `workflows` and `workflow <id>`: list, show, fill in and export ordered prompt chains.
+- `export` can fill in variables first, from a JSON file (`--inputs`) or by asking (`--fill`).
+- `--VAR=value` works as documented; v1.0.4 could reject it as an unknown option.
+- `render --raw` prints only the prompt, `show --raw` does so when piped, and search words can be piped in.
+- `cost` can price a prompt with its variables filled in.
+
+### MCP server
+
+- Workflows, bundles and templates are available to connected clients, which are told when the catalog
+  changes.
+
+### Updates and configuration
+
+- `update-cli` tries out the downloaded program before it replaces the running one, not after.
+- A malformed or newer configuration file is kept instead of being overwritten.
+- `registry.url` now decides where prompts are fetched from.
+
+No command or option from v1.0.4 was removed.
+
+---
+
 ## 2026-11-22: jfp v1.0.4 -- Pipe-Safe Stdout Across Commands, Sync Deletion Reporting & Security Dependency Upgrades
 
 Completes full OS-pipe backpressure safety across CLI output commands, fixes incremental sync deletion reporting, hardens macOS release binary signing, and upgrades runtime and web dependencies to clear critical and high security advisories.
