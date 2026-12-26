@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommunityPrompt } from "@/lib/swap-meet/types";
 import * as communityData from "@/lib/swap-meet/data";
 import CommunityPromptDetailPage from "./page";
+import { generateMetadata } from "./layout";
 
 const navigation = vi.hoisted(() => ({ id: "comm-2" }));
 const copy = vi.hoisted(() => vi.fn().mockResolvedValue({ success: true }));
@@ -176,5 +177,12 @@ describe("community prompt preparation", () => {
     expect(screen.queryByRole("region", { name: "Prepare this prompt" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Download original SKILL.md" })).not.toBeInTheDocument();
     expect(downloads).toHaveLength(0);
+  });
+
+  it("names the prompt in the page title, and keeps an unknown address out of search results", async () => {
+    const about = (id: string) => generateMetadata({ children: null, params: Promise.resolve({ id }) });
+    expect(await about("comm-2")).toMatchObject({ title: publishedStory.title });
+    expect((await about("comm-2")).robots).toBeUndefined();
+    expect((await about("missing")).robots).toEqual({ index: false, follow: true });
   });
 });

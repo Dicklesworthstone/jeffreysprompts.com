@@ -11,6 +11,8 @@ All notable changes to **JeffreysPrompts.com** are documented here.
   page visit made several failing requests. They stay off the pages until the database is set up.
 - Contact and "Report this content" open a ready-made email instead of a form that could not be sent.
 - The referral pages are gone. They promised free Premium months that nothing granted.
+- Each Swap Meet sample has its own page title. Share links and Swap Meet addresses that do not exist ask
+  search engines not to list them.
 
 ---
 
