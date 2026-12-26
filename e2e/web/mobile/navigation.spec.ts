@@ -75,17 +75,14 @@ test.describe("Hamburger Menu", () => {
 
     await logger.step("open mobile menu and navigate", async () => {
       await openMobileMenu(page);
-      await page.getByRole("link", { name: "Workflows" }).click();
-      await page.waitForLoadState("load");
+      await page.getByRole("dialog").getByRole("link", { name: "Pricing" }).click();
+      await expect(page).toHaveURL(/\/pricing/);
     });
 
     await logger.step("verify menu is closed after navigation", async () => {
       // The menu should close after clicking a link
       await waitForTransitions(page);
-      const navSheet = page.locator("[role='dialog'][data-state='open']");
-      await expect(navSheet).not.toBeVisible({ timeout: 2000 }).catch(() => {
-        // It's OK if the sheet doesn't exist
-      });
+      await expect(page.getByRole("dialog")).not.toBeVisible();
     });
   });
 
@@ -200,8 +197,8 @@ test.describe("Bottom Tab Bar", () => {
 
     await logger.step("verify more menu appears", async () => {
       // The more menu should show additional options
-      await expect(page.getByText("Basket")).toBeVisible({ timeout: 5000 });
-      await expect(page.getByText("Pricing")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Basket", exact: true })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Pricing" }).filter({ visible: true })).toBeVisible();
     });
   });
 
@@ -260,7 +257,7 @@ test.describe("Sticky Header", () => {
     await logger.step("verify logo is visible", async () => {
       // On mobile, logo should show abbreviated text
       const header = page.locator("header");
-      await expect(header.getByText(/JFP|Jeffrey/i).first()).toBeVisible();
+      await expect(header.getByText("JFP", { exact: true })).toBeVisible();
     });
   });
 });

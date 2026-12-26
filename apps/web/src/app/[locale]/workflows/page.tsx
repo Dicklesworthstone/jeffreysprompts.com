@@ -114,7 +114,7 @@ export default function WorkflowsPage() {
   }
 
   return (
-    <main className="min-h-screen py-16 px-4">
+    <div className="min-h-screen py-16 px-4">
       <div className="max-w-4xl mx-auto">
         {/* Header */}
         <div className="animate-fade-in-up text-center mb-12">
@@ -257,7 +257,7 @@ export default function WorkflowsPage() {
           </motion.div>
         )}
       </div>
-    </main>
+    </div>
   );
 }
 

@@ -78,7 +78,7 @@ export default async function UserProfilePage({ params }: PageProps) {
   }
 
   return (
-    <main className="container max-w-4xl mx-auto px-4 py-8">
+    <div className="container max-w-4xl mx-auto px-4 py-8">
       {/* Profile Header */}
       <section className="mb-8">
         <Card>
@@ -242,7 +242,7 @@ export default async function UserProfilePage({ params }: PageProps) {
           ))}
         </Tabs>
       </section>
-    </main>
+    </div>
   );
 }
 

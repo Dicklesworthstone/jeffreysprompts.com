@@ -248,7 +248,8 @@ export function BottomTabBar({ onOpenSearch, className }: BottomTabBarProps) {
         )}
         data-tab-bar
       >
-        <div className="flex items-center justify-around h-16 px-2">
+        {/* Each tab takes the bar's full height, so a thumb can't miss it. */}
+        <div className="flex items-stretch justify-around h-16 px-2">
           {tabs.map((tab) => {
             const active = isActive(tab);
             const Icon = tab.id === "more" && menuOpen ? X : tab.icon;

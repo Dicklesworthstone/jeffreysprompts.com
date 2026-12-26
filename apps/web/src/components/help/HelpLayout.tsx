@@ -154,7 +154,7 @@ export function HelpLayout({
           </aside>
 
           {/* Main Content */}
-          <main className="min-w-0">
+          <div className="min-w-0">
             {/* Mobile category nav */}
             <div className="lg:hidden mb-6 flex flex-wrap gap-2">
               {helpCategories.map((cat) => {
@@ -202,7 +202,7 @@ export function HelpLayout({
                 </a>
               </div>
             </div>
-          </main>
+          </div>
         </div>
       </div>
     </div>

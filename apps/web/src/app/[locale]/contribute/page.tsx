@@ -53,10 +53,10 @@ const fieldHints: Record<string, string> = {
 export default function ContributePage() {
   return (
     <Suspense fallback={
-      <main className="container-wide py-12" aria-busy="true">
+      <div className="container-wide py-12" aria-busy="true">
         <h1 className="text-2xl font-bold">Contribute a prompt</h1>
         <p role="status">Loading prompt editor…</p>
-      </main>
+      </div>
     }>
       <ContributionBySource />
     </Suspense>
@@ -69,10 +69,10 @@ function ContributionBySource() {
   if (sourceId == null) return <ContributionEditor key="new" />;
   const source = getCommunityPrompt(sourceId);
   if (!source) return (
-    <main className="container-wide py-12">
+    <div className="container-wide py-12">
       <h1 className="text-2xl font-bold">Community prompt unavailable</h1>
       <Link className="underline" href={pathname || "/contribute"}>Start a new contribution</Link>
-    </main>
+    </div>
   );
   return <ContributionEditor key={source.id} source={source} />;
 }

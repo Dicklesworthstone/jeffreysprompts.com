@@ -11,11 +11,14 @@ test.describe("Screen Reader Support", () => {
     await page.waitForLoadState("networkidle");
   });
 
-  test("page has proper ARIA landmarks", async ({ page }) => {
-    // Check for main landmark
-    const main = await page.locator('main, [role="main"]').count();
-    expect(main).toBeGreaterThanOrEqual(1);
+  test("every kind of page has exactly one main region", async ({ page }) => {
+    for (const path of ["/", "/prompts/idea-wizard", "/workflows", "/contribute", "/help", "/privacy", "/bundles/not-a-bundle"]) {
+      await page.goto(path);
+      await expect(page.locator("main"), path).toHaveCount(1);
+    }
+  });
 
+  test("page has proper ARIA landmarks", async ({ page }) => {
     // Check for navigation landmark
     const nav = await page.locator('nav, [role="navigation"]').count();
     expect(nav).toBeGreaterThanOrEqual(1);

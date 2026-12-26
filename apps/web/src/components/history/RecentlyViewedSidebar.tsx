@@ -149,7 +149,7 @@ export function RecentlyViewedSidebar() {
 
         <Link
           href={localizeHref(locale, "/history")}
-          className="inline-flex items-center gap-1 text-xs text-violet-600 dark:text-violet-400 hover:text-violet-500"
+          className="-my-3 inline-flex min-h-11 items-center gap-1 text-xs text-violet-600 dark:text-violet-400 hover:text-violet-500"
         >
           View full history
           <ArrowRight className="h-3 w-3" />

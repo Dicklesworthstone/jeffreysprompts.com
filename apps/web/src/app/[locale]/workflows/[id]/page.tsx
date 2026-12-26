@@ -31,12 +31,12 @@ export default async function WorkflowPage({ params }: PageProps) {
   const workflow = getWorkflow(id);
 
   return (
-    <main className="mx-auto max-w-3xl space-y-8 px-4 py-16">
+    <div className="mx-auto max-w-3xl space-y-8 px-4 py-16">
       <HistoryTracker resourceType="workflow" resourceId={id} source="workflow_page" />
       <Link href={localizeHref(locale, "/workflows")} className="text-sm text-muted-foreground underline">
         Workflow builder
       </Link>
       <WorkflowDetails workflow={workflow} workflowId={id} showOverview />
-    </main>
+    </div>
   );
 }

@@ -453,8 +453,10 @@ export function SpotlightSearch({
                 "shadow-[0_25px_80px_-12px_rgba(0,0,0,0.4)]",
               ]
             )}
-            initial={isMobile ? { opacity: 0, y: 30 } : { opacity: 0, scale: 0.95, x: "-50%", y: -20 }}
-            animate={isMobile ? { opacity: 1, y: 0 } : { opacity: 1, scale: 1, x: "-50%", y: 0 }}
+            // Both layouts set every value: one left out keeps what the other
+            // layout gave it when the screen changes size, half off the screen.
+            initial={isMobile ? { opacity: 0, scale: 1, x: 0, y: 30 } : { opacity: 0, scale: 0.95, x: "-50%", y: -20 }}
+            animate={isMobile ? { opacity: 1, scale: 1, x: 0, y: 0 } : { opacity: 1, scale: 1, x: "-50%", y: 0 }}
             exit={isMobile ? { opacity: 0, y: 30 } : { opacity: 0, scale: 0.95, x: "-50%", y: -20 }}
             transition={{ type: "spring", stiffness: 400, damping: 35 }}
           >

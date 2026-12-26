@@ -89,26 +89,26 @@ export function useIsMobile(options: UseIsMobileOptions = {}): boolean {
   return isMobile;
 }
 
+function subscribeToWidth(onChange: () => void) {
+  window.addEventListener("resize", onChange);
+  return () => window.removeEventListener("resize", onChange);
+}
+
 /**
  * Simple hook that just checks viewport width.
  * Use this when you only care about screen size, not device type.
+ *
+ * A component that first renders in the browser gets the real answer at once;
+ * one that hydrates gets `false` first, like the server.
  */
 export function useIsSmallScreen(
   breakpoint: number = MOBILE_BREAKPOINT
 ): boolean {
-  const [isSmall, setIsSmall] = React.useState(false);
-
-  React.useEffect(() => {
-    const checkWidth = () => {
-      setIsSmall(window.innerWidth < breakpoint);
-    };
-
-    checkWidth();
-    window.addEventListener("resize", checkWidth);
-    return () => window.removeEventListener("resize", checkWidth);
-  }, [breakpoint]);
-
-  return isSmall;
+  return React.useSyncExternalStore(
+    subscribeToWidth,
+    () => window.innerWidth < breakpoint,
+    () => false,
+  );
 }
 
 export default useIsMobile;

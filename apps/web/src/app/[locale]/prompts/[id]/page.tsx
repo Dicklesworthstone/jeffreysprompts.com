@@ -61,8 +61,8 @@ export default async function PromptPage({ params }: PageProps) {
   const prompt = getPrompt(id);
 
   return (
-    <main className="min-h-screen bg-background">
+    <div className="min-h-screen bg-background">
       <PromptContent prompt={prompt} promptId={id} />
-    </main>
+    </div>
   );
 }

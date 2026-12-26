@@ -33,6 +33,13 @@ test.describe("Mobile Interactions", () => {
 
     await logger.step("verify sheet can be closed by dragging handle", async () => {
       const dialog = page.getByRole("dialog");
+      // It slides in from below: wait until the handle has stopped moving.
+      let top = Number.NaN;
+      await expect.poll(async () => {
+        const before = top;
+        top = (await dialog.boundingBox())?.y ?? Number.NaN;
+        return top - before;
+      }, { intervals: [200] }).toBe(0);
       const box = await dialog.boundingBox();
       if (!box) throw new Error("Dialog not found");
 

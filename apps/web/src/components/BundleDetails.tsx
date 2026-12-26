@@ -45,10 +45,10 @@ export function BundleDetails({
 
   if (!bundle) {
     return (
-      <main className="container mx-auto space-y-4 px-4 py-12">
+      <div className="container mx-auto space-y-4 px-4 py-12">
         <Link href={localizeHref(locale, "/bundles")} className="text-sm underline">Back to Bundles</Link>
         <p role="status">{initialized ? "This bundle is unavailable in the current catalog." : "Loading bundle…"}</p>
-      </main>
+      </div>
     );
   }
 

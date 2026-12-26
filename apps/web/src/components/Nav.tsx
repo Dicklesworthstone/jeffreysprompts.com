@@ -209,14 +209,14 @@ export function Nav() {
               type="button"
               onClick={openSpotlight}
               aria-label="Search prompts (Cmd+K)"
-              className="mr-1 size-10 p-0 border-none bg-transparent hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full flex items-center justify-center text-muted-foreground transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="size-11 md:mr-1 md:size-10 p-0 border-none bg-transparent hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full flex items-center justify-center text-muted-foreground transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Search className="size-5" aria-hidden="true" />
             </button>
             <Button
               variant="ghost"
               size="icon"
-              className="h-10 w-10 relative overflow-visible rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
+              className="size-11 md:size-10 relative overflow-visible rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
               onClick={() => setBasketOpen(true)}
               aria-label={`Open basket (${items.length} items)`}
             >

@@ -41,7 +41,7 @@ export async function hasAdequateTouchTarget(
   page: Page,
   selector: string
 ): Promise<{ adequate: boolean; width: number; height: number }> {
-  const element = page.locator(selector).first();
+  const element = page.locator(selector).filter({ visible: true }).first();
   const box = await element.boundingBox();
 
   if (!box) {

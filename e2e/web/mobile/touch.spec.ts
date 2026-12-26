@@ -221,18 +221,10 @@ test.describe("Scroll Behavior", () => {
 
     await logger.step("scroll to bottom and back", async () => {
       await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-      await page.waitForTimeout(500);
-
-      const atBottom = await page.evaluate(() => {
-        return window.scrollY > 100;
-      });
-      expect(atBottom).toBe(true);
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100);
 
       await page.evaluate(() => window.scrollTo(0, 0));
-      await page.waitForTimeout(500);
-
-      const atTop = await page.evaluate(() => window.scrollY < 10);
-      expect(atTop).toBe(true);
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThan(10);
     });
   });
 
@@ -326,34 +318,59 @@ test.describe("Prompt Card Interactions", () => {
   });
 });
 
+test.describe("Search asked for before it has loaded", () => {
+  test.use({ serviceWorkers: "block", viewport: VIEWPORTS.mobilePortrait });
+
+  test("opens in the right place on a slow phone", async ({ page, logger }) => {
+    await logger.step("hold back the search code", async () => {
+      await page.route("**/*.js*", async (route) => {
+        const response = await route.fetch();
+        const body = await response.text();
+        if (body.includes("spotlight-results")) await new Promise((done) => setTimeout(done, 3000));
+        await route.fulfill({ response, body });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+    });
+
+    await logger.step("tap Search until it is heard", async () => {
+      const dialog = page.getByRole("dialog", { name: "Search prompts" });
+      await expect(async () => {
+        if (!(await dialog.isVisible())) {
+          await page.locator("[data-tab-bar]").getByText("Search").click({ timeout: 1000 });
+        }
+        await expect(dialog).toBeVisible({ timeout: 4000 });
+      }).toPass();
+      await expect.poll(() => dialog.boundingBox()).toEqual({ x: 0, y: 0, ...VIEWPORTS.mobilePortrait });
+    });
+  });
+});
+
 test.describe("Form Interactions on Mobile", () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize(VIEWPORTS.mobilePortrait);
   });
 
-  test("search input is full width on mobile", async ({ page, logger }) => {
+  test("search fills the screen on mobile", async ({ page, logger }) => {
     await logger.step("open spotlight search", async () => {
       await page.goto("/");
       await page.waitForLoadState("load");
 
       // Open search via keyboard shortcut or tab bar
-      await page.keyboard.press("Control+k");
-      await waitForTransitions(page);
+      await page.keyboard.press("ControlOrMeta+k");
     });
 
-    await logger.step("check search input width", async () => {
-      const searchInput = page.getByPlaceholder(/search/i).first();
+    await logger.step("check search width", async () => {
+      const dialog = page.getByRole("dialog", { name: "Search prompts" });
+      await expect(dialog.getByRole("combobox")).toBeVisible();
+      await expect.poll(() => dialog.boundingBox()).toEqual({ x: 0, y: 0, ...page.viewportSize() });
+    });
 
-      if (await searchInput.isVisible()) {
-        const box = await searchInput.boundingBox();
-        const viewport = page.viewportSize();
-
-        if (box && viewport) {
-          // Input should take most of the width
-          const widthRatio = box.width / viewport.width;
-          expect(widthRatio).toBeGreaterThan(0.7);
-        }
-      }
+    await logger.step("turn the phone to its side and back", async () => {
+      const dialog = page.getByRole("dialog", { name: "Search prompts" });
+      await page.setViewportSize(VIEWPORTS.mobileLandscape);
+      await expect.poll(async () => Math.round((await dialog.boundingBox())?.width ?? 0)).toBe(576);
+      await page.setViewportSize(VIEWPORTS.mobilePortrait);
+      await expect.poll(() => dialog.boundingBox()).toEqual({ x: 0, y: 0, ...VIEWPORTS.mobilePortrait });
     });
   });
 });

@@ -40,7 +40,7 @@ export function ThemeToggle({ className }: ThemeToggleProps) {
       variant="ghost"
       size="icon"
       onClick={handleClick}
-      className={cn("relative h-10 w-10 touch-manipulation rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors", className)}
+      className={cn("relative size-11 md:size-10 touch-manipulation rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors", className)}
       aria-label={`Current: ${getThemeLabel(theme)}. Click to change.`}
       title={getThemeLabel(theme)}
     >

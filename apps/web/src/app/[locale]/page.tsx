@@ -303,7 +303,7 @@ function HomeContent({ address }: { address: URLSearchParams | null }) {
       )}
 
       {/* Browse All Prompts Section */}
-      <main id="prompts-section" className="container-wide px-4 sm:px-6 lg:px-8 py-12 overflow-x-hidden">
+      <div id="prompts-section" className="container-wide px-4 sm:px-6 lg:px-8 py-12 overflow-x-hidden">
         {/* Section Header */}
         <AnimatedSection variant="fadeUp" delay={0.1} className="mb-8">
           <h2 className="text-xl font-semibold text-neutral-900 dark:text-white mb-2">
@@ -448,7 +448,7 @@ function HomeContent({ address }: { address: URLSearchParams | null }) {
               </p>
               <a
                 href="https://pro.jeffreysprompts.com"
-                className="mt-3 inline-flex items-center gap-1 text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-300"
+                className="-mb-3 inline-flex min-h-11 items-center gap-1 text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-300"
               >
                 See what is in the packs
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -462,14 +462,14 @@ function HomeContent({ address }: { address: URLSearchParams | null }) {
             <RecentlyViewedSidebar />
           </div>
         </div>
-      </main>
+      </div>
 
       {/* Minimal Footer */}
       <footer className="border-t border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 overflow-x-hidden">
         <div className="container-wide px-4 sm:px-6 lg:px-8 py-8">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-6">
             {/* Brand & Links */}
-            <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-6 text-sm text-neutral-600 dark:text-neutral-400">
+            <div className="flex flex-col sm:flex-row items-center gap-1 sm:gap-6 text-sm text-neutral-600 dark:text-neutral-400 [&>a]:py-2.5">
               <span className="font-medium text-neutral-900 dark:text-white">Jeffrey&apos;s Prompts</span>
               <a
                 href="https://github.com/Dicklesworthstone/jeffreysprompts.com"

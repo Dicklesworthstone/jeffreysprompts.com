@@ -83,7 +83,7 @@ export default async function AdminLayout({
       </aside>
 
       {/* Main content */}
-      <main className="flex-1 lg:pl-64">
+      <div className="flex-1 lg:pl-64">
         {/* Mobile header */}
         <header className="sticky top-0 z-40 flex h-16 items-center gap-4 border-b border-neutral-200 bg-white px-4 dark:border-neutral-800 dark:bg-neutral-900 lg:hidden">
           <Shield className="h-6 w-6 text-violet-600 dark:text-violet-400" />
@@ -113,7 +113,7 @@ export default async function AdminLayout({
 
         {/* Page content */}
         <div className="p-6">{children}</div>
-      </main>
+      </div>
     </div>
   );
 }

@@ -88,8 +88,7 @@ test.describe("Reconnection - Content Behavior", () => {
     });
 
     await logger.step("count initial prompts", async () => {
-      const promptCards = page.locator("article").filter({ has: page.locator("h3") });
-      const initialCount = await promptCards.count();
+      const initialCount = await page.getByTestId("prompt-card").count();
       logger.info("Initial prompt count", { initialCount });
       expect(initialCount).toBeGreaterThan(0);
     });
@@ -164,7 +163,7 @@ test.describe("Reconnection - User Actions", () => {
       const basketButton = page.getByRole("button", { name: /add to basket/i }).first();
       if (await basketButton.isVisible().catch(() => false)) {
         await basketButton.click();
-        await expect(page.getByRole("button", { name: /already in basket/i }).first()).toBeVisible();
+        await expect(page.getByRole("button", { name: "Added to basket" }).first()).toBeVisible();
       }
     });
 
@@ -177,7 +176,7 @@ test.describe("Reconnection - User Actions", () => {
 
     await logger.step("verify basket state persisted through reconnection", async () => {
       // First item should still show as in basket
-      await expect(page.getByRole("button", { name: /already in basket/i }).first()).toBeVisible();
+      await expect(page.getByRole("button", { name: "Added to basket" }).first()).toBeVisible();
     });
 
     await logger.step("add another item after reconnection", async () => {

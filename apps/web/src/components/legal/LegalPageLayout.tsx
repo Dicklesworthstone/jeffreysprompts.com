@@ -114,7 +114,7 @@ export function LegalPageLayout({
           </aside>
 
           {/* Main Content */}
-          <main className="min-w-0">
+          <div className="min-w-0">
             {/* Mobile TOC */}
             <details className="lg:hidden mb-8 bg-white dark:bg-neutral-900 rounded-lg border border-border/60 print:hidden">
               <summary className="flex items-center justify-between px-4 py-3 cursor-pointer text-sm font-medium text-neutral-900 dark:text-white">
@@ -171,7 +171,7 @@ export function LegalPageLayout({
                 </button>
               </div>
             </footer>
-          </main>
+          </div>
         </div>
       </div>
     </div>
