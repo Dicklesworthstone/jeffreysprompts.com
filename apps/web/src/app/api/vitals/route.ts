@@ -43,8 +43,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       value: body.value,
       rating: body.rating,
       delta: typeof body.delta === "number" ? body.delta : 0,
-      id: typeof body.id === "string" ? body.id : "",
-      navigationType: typeof body.navigationType === "string" ? body.navigationType : "unknown",
+      id: typeof body.id === "string" ? body.id.slice(0, 64) : "",
+      navigationType: typeof body.navigationType === "string" ? body.navigationType.slice(0, 64) : "unknown",
     };
 
     // Log to stdout for Vercel's log drain integration
