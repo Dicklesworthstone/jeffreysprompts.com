@@ -7,9 +7,16 @@ import { randomBytes } from "crypto";
 // This prevents "-flag" or empty strings or "--"
 const SAFE_SKILL_ID = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
+let jsonPreferred = false;
+
+/** Apply the saved output.json setting, so a terminal gets JSON as a pipe does. */
+export function preferJsonOutput(preferred: boolean): void {
+  jsonPreferred = preferred;
+}
+
 /** Explicit JSON wins; raw document streams opt out of automatic JSON. */
 export function shouldOutputJson(options: { json?: boolean; raw?: boolean }): boolean {
-  return options.json === true || (options.raw !== true && !process.stdout.isTTY);
+  return options.json === true || (options.raw !== true && (jsonPreferred || !process.stdout.isTTY));
 }
 
 export const MAX_STDIN_QUERY_BYTES = 16_384;

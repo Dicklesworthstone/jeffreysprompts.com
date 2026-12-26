@@ -9,6 +9,7 @@ import {
   atomicWriteFileSync,
   isSafeSkillId,
   resolveSafeChildPath,
+  shouldOutputJson,
 } from "../lib/utils";
 import { loadRegistry } from "../lib/registry-loader";
 import { createPromptResolver, isPromptSource } from "../lib/prompt-resolution";
@@ -36,7 +37,7 @@ export async function exportCommand(
 ) {
   const format = (options.format || "md").toLowerCase();
   const outputDir = options.outputDir || process.cwd();
-  const jsonOutput = options.json === true || (!process.stdout.isTTY && !options.stdout);
+  const jsonOutput = shouldOutputJson({ json: options.json, raw: options.stdout });
 
   const writeJsonError = (code: string, message: string, extra: Record<string, unknown> = {}) => {
     return writeJsonStdout({ error: true, code, message, ...extra }, true);

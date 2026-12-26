@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from "bun:test";
 import { join } from "path";
-import { mkdtempSync, rmSync, existsSync, readFileSync, mkdirSync, writeFileSync } from "fs";
+import { mkdtempSync, realpathSync, rmSync, existsSync, readFileSync, mkdirSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { exportCommand } from "../../src/commands/export";
 
@@ -65,7 +65,7 @@ function createOfflineLibraryPrompt(
 }
 
 beforeAll(() => {
-  testDir = mkdtempSync(join(tmpdir(), "jfp-export-test-"));
+  testDir = realpathSync(mkdtempSync(join(tmpdir(), "jfp-export-test-")));
   originalCwd = process.cwd();
 });
 

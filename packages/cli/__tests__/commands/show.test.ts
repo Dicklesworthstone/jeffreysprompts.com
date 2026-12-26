@@ -1,5 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { mkdtempSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import { showCommand } from "../../src/commands/show";
+
+const sharedJfpHome = process.env.JFP_HOME;
 
 let output: string[] = [];
 let errors: string[] = [];
@@ -12,6 +17,9 @@ const originalExit = process.exit;
 const originalFetch = globalThis.fetch;
 
 beforeEach(() => {
+  // Some tests serve an empty catalog. Kept in the shared home, it would hide
+  // every prompt from the test files that run after this one.
+  process.env.JFP_HOME = mkdtempSync(join(tmpdir(), "jfp-show-test-"));
   output = [];
   errors = [];
   exitCode = undefined;
@@ -43,6 +51,8 @@ afterEach(() => {
   console.error = originalError;
   process.exit = originalExit;
   globalThis.fetch = originalFetch;
+  if (sharedJfpHome === undefined) delete process.env.JFP_HOME;
+  else process.env.JFP_HOME = sharedJfpHome;
 });
 
 describe("showCommand", () => {

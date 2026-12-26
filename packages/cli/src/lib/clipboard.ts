@@ -59,6 +59,9 @@ async function trySpawn(cmd: string[], input: string): Promise<boolean> {
       stdin: "pipe",
       stdout: "ignore", // We don't need output
       stderr: "ignore", // Silence errors (e.g. missing tool)
+      // Bun otherwise searches the PATH the process started with, so tests that
+      // put a stand-in first still replaced the real clipboard.
+      env: process.env,
     });
 
     const writeAndWait = async () => {

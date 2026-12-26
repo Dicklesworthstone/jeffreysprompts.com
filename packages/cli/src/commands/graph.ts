@@ -365,7 +365,7 @@ export async function graphExportCommand(options: GraphOptions, env = process.en
     process.exit(1);
   }
 
-  const wantsJson = options.json === true || (format === "json" && !process.stdout.isTTY);
+  const wantsJson = shouldOutputJson({ json: options.json, raw: format !== "json" });
   const warnings: string[] = [];
   const includeCollections = options.includeCollections === true;
   const account = includeCollections ? await getLibraryAccount(env) : null;

@@ -12,6 +12,18 @@ All notable changes to **JeffreysPrompts.com** are documented here.
 - An unknown command is refused instead of printing the help and reporting success. Unknown options and
   missing arguments give a one-line message instead of a stack trace.
 - `jfp help` points to the CLI help page. The address it named does not exist.
+- `jfp completion bash` (or `zsh`, `fish`) prints the script for the shell you name. It printed the one for
+  your current shell.
+- `NO_COLOR` turns colors off, and so does `jfp config set output.color false`. Both were accepted and had
+  no effect. `jfp config set output.json true` now gives JSON in a terminal too.
+
+### Web App
+
+- Clearing a search on the home page keeps it cleared. The old search came back by itself.
+- The search box shows the search in a shared link, and picking a category no longer removes it.
+- The "semantic" search switch is gone. No language model runs in the browser, so it only reordered results.
+- The changelog page lists the `jfp` releases since January and is linked from every page.
+- The budget page no longer offers a hard stop, which nothing enforced. The roadmap has no past quarters.
 
 ---
 

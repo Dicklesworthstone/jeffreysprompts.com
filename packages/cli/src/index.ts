@@ -1,16 +1,6 @@
+import "./lib/output-settings";
 import cac from "cac";
 import { version } from "../package.json";
-
-// Handle --no-color flag early (before chalk is imported)
-// Check both the standard NO_COLOR env and JFP_NO_COLOR
-if (
-  process.argv.includes("--no-color") ||
-  process.env.NO_COLOR ||
-  process.env.JFP_NO_COLOR
-) {
-  process.env.NO_COLOR = "1";
-}
-
 import { listCommand } from "./commands/list";
 import { searchCommand } from "./commands/search";
 import { showCommand } from "./commands/show";
@@ -86,7 +76,7 @@ if (deprecatedCommand) {
     deprecatedCommand === "install"
       ? "This command moved to jsm. Run: jsm install <skill>"
       : "Skill management moved to jsm. Run: jsm --help";
-  const wantsJson = process.argv.includes("--json") || !process.stdout.isTTY;
+  const wantsJson = shouldOutputJson({ json: process.argv.includes("--json") });
   if (wantsJson) {
     console.log(JSON.stringify({ error: true, code: "deprecated_command", message }));
   } else {

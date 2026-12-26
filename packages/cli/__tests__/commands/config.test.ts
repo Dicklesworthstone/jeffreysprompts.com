@@ -193,3 +193,36 @@ describe("config commands", () => {
     expect(config.skills.projectDir).toBe("true"); 
   });
 });
+
+describe("output settings in a terminal", () => {
+  const home = mkdtempSync(join(tmpdir(), "jfp-output-settings-"));
+
+  async function runInTerminal(args: string[], env: Record<string, string> = {}): Promise<string> {
+    const decoder = new TextDecoder();
+    let text = "";
+    const inherited = { ...process.env };
+    for (const name of ["NO_COLOR", "JFP_NO_COLOR", "FORCE_COLOR"]) delete inherited[name];
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "../../../../jfp.ts"), ...args], {
+      env: { ...inherited, HOME: home, JFP_HOME: home, JFP_NO_UPDATE_CHECK: "1", TERM: "xterm-256color", ...env },
+      terminal: { cols: 100, rows: 40, data: (_terminal, chunk) => { text += decoder.decode(chunk, { stream: true }); } },
+    });
+    expect(await child.exited).toBe(0);
+    return text;
+  }
+
+  it("obeys NO_COLOR, output.color and output.json", async () => {
+    const color = "\u001b[";
+    expect(await runInTerminal(["bundles"])).toContain(color);
+    expect(await runInTerminal(["bundles"], { NO_COLOR: "1" })).not.toContain(color);
+    expect(await runInTerminal(["bundles"], { JFP_NO_COLOR: "1" })).not.toContain(color);
+
+    await runInTerminal(["config", "set", "output.color", "false"]);
+    const plain = await runInTerminal(["bundles"]);
+    expect(plain).not.toContain(color);
+    expect(plain.trimStart()).not.toStartWith("[");
+
+    await runInTerminal(["config", "set", "output.json", "true"]);
+    expect(Array.isArray(JSON.parse(await runInTerminal(["bundles"])))).toBe(true);
+    expect((await runInTerminal(["show", "idea-wizard", "--raw"])).trimStart()).not.toStartWith("{");
+  }, 30_000);
+});
