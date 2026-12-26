@@ -80,7 +80,7 @@ sudo mv jfp /usr/local/bin/`}</pre>
           After installing, verify jfp is working:
         </p>
         <pre>{`jfp --version
-# jfp/1.1.0 darwin-arm64 ...
+# jfp/1.1.1 darwin-arm64 ...
 
 jfp --help
 # Shows usage information`}</pre>

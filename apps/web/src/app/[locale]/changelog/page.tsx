@@ -25,6 +25,17 @@ interface ChangelogEntry {
 
 const changelog: ChangelogEntry[] = [
   {
+    version: "1.1.1",
+    date: "December 2026",
+    title: "Clearer Answers in the Terminal",
+    changes: [
+      { type: "fixed", text: "jfp list and search say when your sign-in has expired instead of showing only the free prompts" },
+      { type: "fixed", text: "--help works after an argument, and a mistyped command or option gets a one-line answer" },
+      { type: "fixed", text: "NO_COLOR and the output.color and output.json settings take effect" },
+      { type: "fixed", text: "jfp completion bash, zsh or fish prints the script for the shell you name" },
+    ],
+  },
+  {
     version: "1.1.0",
     date: "December 2026",
     title: "Premium Library in the Terminal",

@@ -4,7 +4,7 @@ All notable changes to **JeffreysPrompts.com** are documented here.
 
 ---
 
-## Unreleased
+## 2026-12-25: jfp v1.1.1 -- Says When Your Sign-In Has Expired, Obeys Its Output Settings
 
 - `list` and `search` say so when your sign-in has expired or cannot be renewed. They used to show only
   the free prompts, as if the prompts from your account were gone.
@@ -20,6 +20,8 @@ All notable changes to **JeffreysPrompts.com** are documented here.
 ### Web App
 
 - Clearing a search on the home page keeps it cleared. The old search came back by itself.
+- The home page arrives with its prompts in the HTML. Search engines and link previews got an empty page.
+- 29 pages named the site twice in their title; Swap Meet, Contribute and DMCA had the home page's title.
 - The search box shows the search in a shared link, and picking a category no longer removes it.
 - The "semantic" search switch is gone. No language model runs in the browser, so it only reordered results.
 - The changelog page lists the `jfp` releases since January and is linked from every page.

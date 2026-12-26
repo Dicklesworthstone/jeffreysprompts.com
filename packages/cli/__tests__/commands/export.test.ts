@@ -9,6 +9,8 @@ import { mkdtempSync, realpathSync, rmSync, existsSync, readFileSync, mkdirSync,
 import { tmpdir } from "os";
 import { exportCommand } from "../../src/commands/export";
 
+const sharedJfpHome = process.env.JFP_HOME;
+
 // Test helpers
 let testDir: string;
 let originalCwd: string;
@@ -83,6 +85,10 @@ beforeEach(() => {
   errors = [];
   exitCode = undefined;
 
+  // Some tests serve an empty catalog. Kept in the shared home, it would hide
+  // every prompt from the test files that run after this one.
+  process.env.JFP_HOME = mkdtempSync(join(testDir, "home-"));
+
   // Change to temp directory for file writes
   process.chdir(testDir);
 
@@ -115,6 +121,8 @@ afterEach(() => {
   process.exit = originalExit;
   globalThis.fetch = originalFetch;
   process.chdir(originalCwd);
+  if (sharedJfpHome === undefined) delete process.env.JFP_HOME;
+  else process.env.JFP_HOME = sharedJfpHome;
 });
 
 describe("exportCommand", () => {
@@ -218,6 +226,7 @@ describe("exportCommand", () => {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       HOME: fakeHome,
+      JFP_HOME: undefined,
       XDG_CONFIG_HOME: undefined,
       JFP_TOKEN: undefined,
     };
