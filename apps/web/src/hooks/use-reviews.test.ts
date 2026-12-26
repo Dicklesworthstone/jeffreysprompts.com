@@ -1,5 +1,4 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useReviews, useReviewVote } from "./use-reviews";
 import {
@@ -79,26 +78,21 @@ describe("useReviews", () => {
     expect(result.current.reviews).toHaveLength(0);
   });
 
-  it("reports no error where the real route has no storage for reviews", async () => {
-    vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("UPSTASH_REDIS_REST_URL", undefined);
-    vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", undefined);
+  it("asks for nothing and reports no error on a site without storage", () => {
+    vi.stubEnv("JFP_NO_STORAGE", "1");
     onTestFinished(() => {
       vi.unstubAllEnvs();
     });
-    // The store picks its storage once, when it loads.
-    vi.resetModules();
-    const { GET } = await import("@/app/api/reviews/route");
-    setFetchMock(vi.fn(async (url: string) => GET(new NextRequest(new URL(url, "http://localhost")))));
+    const fetchMock = vi.fn();
+    setFetchMock(fetchMock);
 
     const { result } = renderHook(() =>
       useReviews({ contentType: "prompt", contentId: "idea-wizard" })
     );
 
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.error).toBeNull();
-    expect(result.current.summary).toBeNull();
-  }, 20_000);
+    expect(result.current).toMatchObject({ loading: false, error: null, summary: null });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 
   it("submits a new review", async () => {
     let callCount = 0;

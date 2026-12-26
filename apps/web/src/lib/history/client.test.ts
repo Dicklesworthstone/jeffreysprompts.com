@@ -417,4 +417,17 @@ describe("history client", () => {
       );
     });
   });
+
+  it("keeps, lists and clears history in the browser alone on a site without storage", async () => {
+    vi.stubEnv("JFP_NO_STORAGE", "1");
+    try {
+      await trackHistoryView({ resourceType: "prompt", resourceId: "p1" });
+      expect((await listHistory("reader")).map((entry) => entry.resourceId)).toEqual(["p1"]);
+      expect(await clearHistoryForUser()).toBe(true);
+      expect(await listHistory("reader")).toEqual([]);
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

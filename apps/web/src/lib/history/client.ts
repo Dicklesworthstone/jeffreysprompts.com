@@ -1,5 +1,6 @@
 "use client";
 
+import { siteHasStorage } from "@/lib/redis-command";
 import { isHistoryResourceType, type HistoryResourceType, type ViewHistoryEntry } from "./types";
 
 const LOCAL_USER_ID_KEY = "jfpUserId";
@@ -121,7 +122,7 @@ async function fetchRemoteHistory(options: {
   resourceType?: HistoryResourceType | null;
   limit?: number;
 }): Promise<ViewHistoryEntry[]> {
-  if (typeof window === "undefined" || typeof fetch !== "function") return [];
+  if (typeof window === "undefined" || typeof fetch !== "function" || !siteHasStorage()) return [];
 
   const searchParams = new URLSearchParams();
   if (options.resourceType) {
@@ -170,6 +171,8 @@ function serializeMutation<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 async function sendMutation(method: "POST" | "DELETE", payload?: Record<string, string>) {
+  // This browser holds the only copy, so there is nothing to change anywhere else.
+  if (!siteHasStorage()) return true;
   try {
     const response = await fetch(HISTORY_API_PATH, {
       method, cache: "no-store", credentials: "same-origin",

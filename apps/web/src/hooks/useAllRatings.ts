@@ -4,6 +4,7 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import type { RatingContentType, RatingSummary } from "@/lib/ratings/rating-store";
 import { subscribeToRatingUpdates } from "@/lib/ratings/rating-events";
 import { isRatingSummary } from "@/lib/ratings/rating-response";
+import { siteHasStorage } from "@/lib/redis-command";
 
 interface AllRatingsState {
   summaries: Record<string, RatingSummary>;
@@ -25,7 +26,7 @@ interface UseAllRatingsOptions {
 }
 
 function emptyState(): AllRatingsState {
-  return { summaries: {}, loading: true, error: null, lastUpdated: null };
+  return { summaries: {}, loading: siteHasStorage(), error: null, lastUpdated: null };
 }
 
 function readSummaries(value: unknown, contentType: RatingContentType): Record<string, RatingSummary> {
@@ -59,7 +60,7 @@ export function useAllRatings({ contentType = "prompt", fresh = false }: UseAllR
   const confirmedUpdates = useRef(new Map<string, { summary: RatingSummary; revision: number }>());
 
   const fetchRatings = useCallback(async () => {
-    if (!mountedRef.current || activeScope.current !== scopeKey) return;
+    if (!siteHasStorage() || !mountedRef.current || activeScope.current !== scopeKey) return;
     activeRequest.current?.abort();
     const controller = new AbortController();
     activeRequest.current = controller;

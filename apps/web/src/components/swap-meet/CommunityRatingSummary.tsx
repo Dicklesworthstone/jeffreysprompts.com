@@ -1,5 +1,6 @@
 import { RatingDisplay } from "@/components/ratings/RatingDisplay";
 import type { RatingSummary } from "@/lib/ratings/rating-store";
+import { siteHasStorage } from "@/lib/redis-command";
 
 export interface CommunityRatingState {
   summary: RatingSummary | null;
@@ -11,6 +12,7 @@ export interface CommunityRatingState {
 export function CommunityRatingSummary({
   summary, loading, error, detailed = false,
 }: CommunityRatingState & { detailed?: boolean }) {
+  if (!siteHasStorage()) return null;
   if (!summary) {
     return <span className="text-sm text-neutral-500" role="status">
       {loading ? "Loading votes…" : error ? "Votes unavailable" : "No votes yet"}

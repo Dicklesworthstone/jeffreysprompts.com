@@ -78,6 +78,20 @@ describe("ShareDialog", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it("offers a prompt's own address, and no stored link, on a site without storage", () => {
+    vi.stubEnv("JFP_NO_STORAGE", "1");
+    try {
+      render(<ShareDialog {...defaultProps} />);
+      expect(screen.getByRole("textbox", { name: "Share link" })).toHaveValue(
+        `${window.location.origin}/prompts/idea-wizard`
+      );
+      expect(screen.queryByText("Password protection")).not.toBeInTheDocument();
+      expect(screen.queryByText("Create Share Link")).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   // --- Create flow (no existing share) ---
 
   it.each(["private-inputs", "duplicate-steps", "oversized-note"])("blocks invalid workflow definitions (%s) before creating a link", (invalid) => {

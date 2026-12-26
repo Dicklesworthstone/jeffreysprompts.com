@@ -1,12 +1,9 @@
 /**
- * Body of a 503 for a feature that needs shared storage. Tells an outage, worth
- * retrying, from a deployment that was never given storage, where it is not.
+ * False on a production site that was built without the Redis settings (next.config.ts).
+ * Pages then leave out what cannot work: votes, reviews, tickets and stored share links.
  */
-export function storageRefusal(message: string): { error: string; code?: "not_configured" } {
-  if (process.env.UPSTASH_REDIS_REST_URL || process.env.UPSTASH_REDIS_REST_TOKEN) {
-    return { error: message };
-  }
-  return { error: message, code: "not_configured" };
+export function siteHasStorage(): boolean {
+  return process.env.JFP_NO_STORAGE !== "1";
 }
 
 /** Execute one Upstash REST command, including a deadline for reading its body. */

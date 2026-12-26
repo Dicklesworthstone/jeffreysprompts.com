@@ -168,20 +168,23 @@ describe("RatingButton", () => {
     expect(fetchMock.mock.calls[1][1].method).toBeUndefined();
   });
 
-  it("shows nothing where the real route has no storage for votes", async () => {
-    vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("UPSTASH_REDIS_REST_URL", undefined);
-    vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", undefined);
+  it("shows nothing and asks for nothing on a site without storage", () => {
+    vi.stubEnv("JFP_NO_STORAGE", "1");
     onTestFinished(() => {
       vi.unstubAllEnvs();
     });
-    // The store picks its storage once, when it loads.
-    vi.resetModules();
-    const production = await import("@/app/api/ratings/route");
-    setFetchMock(vi.fn(async (url: string) => production.GET(new NextRequest(new URL(url, "http://localhost")))));
+    const fetchMock = vi.fn();
+    setFetchMock(fetchMock);
+    function CatalogState() {
+      const { loading, error } = useAllRatings();
+      return <output>{loading ? "loading" : error ?? "settled"}</output>;
+    }
     const { container } = render(<RatingButton contentType="prompt" contentId="idea-wizard" />);
-    await waitFor(() => expect(container).toBeEmptyDOMElement());
-  }, 20_000);
+    render(<CatalogState />);
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.getByRole("status")).toHaveTextContent("settled");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 
   it("keeps separate display, button, and catalog consumers current through the real signed-cookie API lifecycle", async () => {
     (globalThis as unknown as Record<string, unknown>)["__jfp_rating_store__"] = undefined;

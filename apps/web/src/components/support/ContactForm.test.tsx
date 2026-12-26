@@ -50,6 +50,20 @@ describe("ContactForm", () => {
     vi.unstubAllGlobals();
   });
 
+  it("offers email instead of a form that cannot be sent on a site without storage", () => {
+    vi.stubEnv("JFP_NO_STORAGE", "1");
+    try {
+      render(<ContactForm />);
+      expect(screen.getByRole("link", { name: "Write an email" })).toHaveAttribute(
+        "href",
+        "mailto:support@jeffreysprompts.com"
+      );
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   // --- Rendering ---
 
   it("renders all required form fields", () => {

@@ -121,6 +121,17 @@ describe("community feedback across discovery and detail", () => {
     expect(within(returnedStory).getByText("No votes yet")).toBeInTheDocument();
   });
 
+  it("mentions no votes and asks for none on a site without storage", () => {
+    vi.stubEnv("JFP_NO_STORAGE", "1");
+    render(<SwapMeetPage />);
+    expect(cards().length).toBeGreaterThan(0);
+    const detail = within(render(<CommunityPromptDetailPage />).container);
+    expect(detail.getByRole("button", { name: "Report this content" })).toBeInTheDocument();
+    expect(detail.queryByRole("button", { name: "Yes, helpful" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/votes/i)).not.toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("shows unavailable feedback without inventing zero votes, then recovers on retry", async () => {
     unavailable = true;
     render(<SwapMeetPage />);

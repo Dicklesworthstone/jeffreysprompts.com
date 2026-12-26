@@ -61,6 +61,7 @@ vi.mock("@/components/featured/staff-pick-badge", () => ({
   ),
 }));
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }), notFound: vi.fn() }));
 vi.mock("@/components/reviews", () => ({ ReviewList: () => null }));
 vi.mock("@/components/reporting/ReportDialog", () => ({ ReportDialog: () => null }));
 vi.mock("@/components/history/HistoryTracker", () => ({ HistoryTracker: () => null }));

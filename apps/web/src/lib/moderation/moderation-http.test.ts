@@ -327,8 +327,10 @@ describe("moderation enforced by real community routes", () => {
     expect((await app.ratings.POST(request("/api/ratings", "POST", body))).status).toBe(200);
 
     await restrict("ban");
-    expect((await app.ratings.POST(request("/api/ratings", "POST", body, OTHER_VISITOR))).status).toBe(200);
-    expect(await app.ratingStore.getUserRating({ contentType: "prompt", contentId: PROMPT_ID, userId: OTHER_VISITOR })).toBe("up");
+    // One network has one vote per prompt, so the other visitor rates another prompt.
+    const other = { ...body, contentId: "robot-mode-maker" };
+    expect((await app.ratings.POST(request("/api/ratings", "POST", other, OTHER_VISITOR))).status).toBe(200);
+    expect(await app.ratingStore.getUserRating({ contentType: "prompt", contentId: other.contentId, userId: OTHER_VISITOR })).toBe("up");
   });
 
   it("keeps existing content readable and lets a restricted owner remove their contributions", async () => {

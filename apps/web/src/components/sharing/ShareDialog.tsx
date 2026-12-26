@@ -50,6 +50,7 @@ import { ClientDate } from "@/components/ClientDate";
 import { cn } from "@/lib/utils";
 import { copyToClipboard } from "@/lib/clipboard";
 import { trackEvent } from "@/lib/analytics";
+import { siteHasStorage } from "@/lib/redis-command";
 import { communityMutationError, ModerationRestrictionError } from "@/lib/moderation/moderation-client";
 import { RestrictionDetailsLink } from "@/components/moderation/RestrictionDetailsLink";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
@@ -410,7 +411,9 @@ export function ShareDialog({
               </div>
             )}
 
-            {hasExistingShare ? (
+            {!siteHasStorage() ? (
+              <p className="text-sm text-neutral-500">Anyone can open this address.</p>
+            ) : hasExistingShare ? (
               <div className="space-y-4">
                 {/* Stats */}
                 <div className="flex items-center gap-4 text-sm text-neutral-500">

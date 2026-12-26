@@ -358,7 +358,6 @@ describe("/api/referral/apply POST", () => {
     delete process.env.JFP_ANON_ID_SECRET;
     process.env.VERCEL_PROJECT_PRODUCTION_URL = "jeffreysprompts.com";
     process.env.VERCEL_DEPLOYMENT_ID = "dpl_before";
-    vi.stubEnv("NODE_ENV", "production");
     vi.resetModules();
 
     const firstDeploymentStore = await import("@/lib/referral/referral-store");

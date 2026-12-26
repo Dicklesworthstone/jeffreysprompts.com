@@ -100,8 +100,13 @@ const buildManifest = existsSync(manifestPath)
   ? JSON.parse(readFileSync(manifestPath, "utf8"))
   : null;
 
+// Adding the Redis settings and deploying again brings everything that needs storage back.
+const noStorage =
+  isProd && !(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN);
+
 const nextConfig: NextConfig = {
   env: {
+    JFP_NO_STORAGE: noStorage ? "1" : "",
     JFP_REGISTRY_VERSION: buildManifest?.version ?? process.env.JFP_REGISTRY_VERSION ?? "1.0.0",
     JFP_REGISTRY_GENERATED_AT: buildManifest?.generatedAt ?? new Date().toISOString(),
   },
@@ -137,6 +142,17 @@ const nextConfig: NextConfig = {
       },
       // The full list of prompts is part of the home page.
       { source: "/prompts", destination: "/#prompts-section", permanent: false },
+      // Nothing grants the Premium months that the referral pages promise.
+      { source: "/referrals", destination: "/pricing", permanent: false },
+      { source: "/r/:code", destination: "/", permanent: false },
+      ...(noStorage
+        ? [
+            { source: "/roadmap/:path*", destination: "/contact", permanent: false },
+            { source: "/status/:path*", destination: "/contact", permanent: false },
+            { source: "/settings/tickets", destination: "/contact", permanent: false },
+            { source: "/settings/shared", destination: "/settings", permanent: false },
+          ]
+        : []),
       // These addresses only ever showed the English page (see src/i18n/routing.ts).
       { source: "/:locale(es|fr|de|ja|zh)", destination: "/", permanent: false },
       { source: "/:locale(es|fr|de|ja|zh)/:path*", destination: "/:path*", permanent: false },

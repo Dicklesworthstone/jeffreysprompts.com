@@ -36,6 +36,7 @@ import { ReviewList } from "@/components/reviews/ReviewList";
 import { ReportDialog } from "@/components/reporting/ReportDialog";
 import { CommunityBookmarkButton } from "@/components/swap-meet/CommunityBookmarkButton";
 import { useToast } from "@/components/ui/toast";
+import { siteHasStorage } from "@/lib/redis-command";
 import { cn } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 import { trackHistoryView } from "@/lib/history/client";
@@ -343,38 +344,42 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
           <Card className="mb-8">
             <CardContent className="p-6">
               <h3 className="mb-4 text-lg font-semibold text-neutral-900 dark:text-white">
-                Was this prompt helpful?
+                {siteHasStorage() ? "Was this prompt helpful?" : "Something wrong with this prompt?"}
               </h3>
-              <div className="mb-4">
+              <div className="mb-4 empty:hidden">
                 <CommunityRatingSummary summary={ratingSummary} loading={ratingPending} error={ratingError} detailed />
               </div>
               <div className="flex items-center gap-4">
-                <Button
-                  variant={userRating === "up" ? "default" : "outline"}
-                  size="lg"
-                  disabled={ratingPending}
-                  aria-pressed={userRating === "up"}
-                  onClick={() => void (userRating === "up" ? remove() : rate("up"))}
-                  className={cn(
-                    userRating === "up" && "bg-emerald-600 hover:bg-emerald-700"
-                  )}
-                >
-                  <ThumbsUp className="mr-2 h-5 w-5" />
-                  Yes, helpful
-                </Button>
-                <Button
-                  variant={userRating === "down" ? "default" : "outline"}
-                  size="lg"
-                  disabled={ratingPending}
-                  aria-pressed={userRating === "down"}
-                  onClick={() => void (userRating === "down" ? remove() : rate("down"))}
-                  className={cn(
-                    userRating === "down" && "bg-red-600 hover:bg-red-700"
-                  )}
-                >
-                  <ThumbsDown className="mr-2 h-5 w-5" />
-                  Not helpful
-                </Button>
+                {siteHasStorage() && (
+                  <>
+                    <Button
+                      variant={userRating === "up" ? "default" : "outline"}
+                      size="lg"
+                      disabled={ratingPending}
+                      aria-pressed={userRating === "up"}
+                      onClick={() => void (userRating === "up" ? remove() : rate("up"))}
+                      className={cn(
+                        userRating === "up" && "bg-emerald-600 hover:bg-emerald-700"
+                      )}
+                    >
+                      <ThumbsUp className="mr-2 h-5 w-5" />
+                      Yes, helpful
+                    </Button>
+                    <Button
+                      variant={userRating === "down" ? "default" : "outline"}
+                      size="lg"
+                      disabled={ratingPending}
+                      aria-pressed={userRating === "down"}
+                      onClick={() => void (userRating === "down" ? remove() : rate("down"))}
+                      className={cn(
+                        userRating === "down" && "bg-red-600 hover:bg-red-700"
+                      )}
+                    >
+                      <ThumbsDown className="mr-2 h-5 w-5" />
+                      Not helpful
+                    </Button>
+                  </>
+                )}
                 <div className="ml-auto">
                   <ReportDialog contentType="community-prompt" contentId={prompt.id}
                     contentTitle={prompt.title} triggerSize="sm" showLabel />

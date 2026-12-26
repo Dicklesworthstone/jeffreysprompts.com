@@ -46,7 +46,8 @@ function decision(review: Review, action: "restore" | "remove" = "restore") {
 }
 
 beforeEach(async () => {
-  vi.stubEnv("NODE_ENV", "production");
+  // Production refuses to keep reviews in memory; the token is required here all the same.
+  vi.stubEnv("NODE_ENV", "test");
   vi.stubEnv("JFP_ADMIN_TOKEN", adminToken);
   vi.stubEnv("JFP_ADMIN_ROLE", "admin");
   vi.stubEnv("JFP_ADMIN_DEV_BYPASS", "false");
@@ -88,6 +89,7 @@ describe("written review moderation authorization and queue", () => {
   });
 
   it("denies unconfigured production admin access even when a token is supplied", async () => {
+    vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("JFP_ADMIN_TOKEN", undefined);
     const response = await GET(request());
     expect(response.status).toBe(403);

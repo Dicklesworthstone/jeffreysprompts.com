@@ -18,6 +18,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
 import { localizeHref } from "@/i18n/config";
+import { siteHasStorage } from "@/lib/redis-command";
 import {
   SUPPORT_CATEGORIES,
   SUPPORT_PRIORITIES,
@@ -78,7 +79,25 @@ function writeLocalTickets(tickets: LocalSupportTicket[]) {
 
 const NOT_SENT = "Your message could not be sent from here. Your text is still in the form.";
 
+/** Tickets need storage; without it, email is the way that works. */
 export function ContactForm() {
+  return siteHasStorage() ? <TicketForm /> : (
+    <div className="space-y-4 text-sm text-muted-foreground">
+      <p>
+        Write to <span className="font-medium text-foreground">{SUPPORT_EMAIL}</span> and tell me what
+        happened. I reply to the address you write from.
+      </p>
+      <Button asChild>
+        <a href={`mailto:${SUPPORT_EMAIL}`}>
+          <Mail className="h-4 w-4" />
+          Write an email
+        </a>
+      </Button>
+    </div>
+  );
+}
+
+function TicketForm() {
   const locale = useLocale();
   const { success, error } = useToast();
   const [name, setName] = useState("");

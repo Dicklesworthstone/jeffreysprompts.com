@@ -24,7 +24,7 @@ export default function ContactPage() {
               How can I help?
             </h1>
             <p className="text-lg text-neutral-600 dark:text-neutral-400 max-w-2xl">
-              I respond to support requests within one business day. Share the details below and I&apos;ll
+              I respond to support requests within one business day. Tell me what happened and I&apos;ll
               follow up with next steps.
             </p>
             <div className="flex flex-wrap items-center gap-4 text-sm text-neutral-500 dark:text-neutral-400">
@@ -43,7 +43,7 @@ export default function ContactPage() {
 
       <div className="container-wide py-12">
         <div className="grid gap-8 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
-          <Card>
+          <Card className="self-start">
             <CardHeader>
               <CardTitle>Support request</CardTitle>
             </CardHeader>

@@ -176,7 +176,7 @@ Claude Code skills are managed in **Jeffrey's Skills.md** (`jsm`). Use JFP for p
 | **Ratings & Reviews** | Community scoring, summaries, and leaderboard views |
 | **Sharing & History** | Share prompts/bundles/workflows and track recently viewed content |
 | **Discovery Surfaces** | Featured, trending, and personalized "For You" views |
-| **Roadmap, Referrals, Status** | Public product roadmap, referral program, and status pages |
+| **Roadmap, Status** | Public product roadmap and status pages (need Redis storage) |
 | **Category Filters** | Filter by ideation, documentation, automation, etc. |
 | **Tag Filters** | Multi-select tags for precise filtering |
 | **Dark Mode** | Automatic theme detection with manual toggle |
@@ -939,6 +939,10 @@ Ratings, written reviews, share links, and request quotas use shared Redis stora
 one vote per visitor and content item, and update votes and totals atomically
 across server instances. Summary and leaderboard reads batch their requests;
 prompt, bundle, and workflow summaries use the corresponding catalog.
+
+A production build without those two settings leaves these features, support tickets,
+the roadmap and the status page off the site (`siteHasStorage()` and the redirects in
+`next.config.ts`). Add the settings and deploy again to bring them back.
 
 Written reviews retain their text, helpful votes, author responses, and report
 state across server instances. Edits apply only submitted fields; atomic ownership

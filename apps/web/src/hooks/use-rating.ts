@@ -4,6 +4,7 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import type { RatingValue, RatingSummary, RatingContentType } from "@/lib/ratings/rating-store";
 import { publishRatingUpdate, subscribeToRatingUpdates } from "@/lib/ratings/rating-events";
 import { isRatingSummary } from "@/lib/ratings/rating-response";
+import { siteHasStorage } from "@/lib/redis-command";
 
 interface RatingState {
   summary: RatingSummary | null;
@@ -65,7 +66,8 @@ function readResponse(
   return { summary, userRating };
 }
 
-export function useRating({ contentType, contentId, enabled = true }: UseRatingOptions): UseRatingReturn {
+export function useRating({ contentType, contentId, enabled: wanted = true }: UseRatingOptions): UseRatingReturn {
+  const enabled = wanted && siteHasStorage();
   const targetKey = JSON.stringify([contentType, contentId]);
   const scopeKey = JSON.stringify([contentType, contentId, enabled]);
   const [state, setState] = useState<RatingState & { targetKey: string }>({
@@ -132,11 +134,6 @@ export function useRating({ contentType, contentId, enabled = true }: UseRatingO
       controller.signal.throwIfAborted();
       const payload = isRecord(decoded) ? decoded : {};
       if (!response.ok) {
-        // Not an outage: the server was never given storage for votes, so a retry cannot help.
-        if (operation === undefined && payload.code === "not_configured") {
-          setState({ ...emptyState(false), targetKey });
-          return;
-        }
         const message = typeof payload.message === "string" && payload.message.trim() ? payload.message
           : typeof payload.error === "string" && payload.error.trim() ? payload.error
             : operation === undefined ? "Failed to fetch rating" : "Unable to confirm your rating. Please reload ratings.";

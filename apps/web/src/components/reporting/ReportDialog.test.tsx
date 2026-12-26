@@ -77,6 +77,27 @@ function submit() {
   fireEvent.click(screen.getByRole("button", { name: "Submit Report" }));
 }
 
+describe("ReportDialog on a site without storage", () => {
+  it("puts the report in an email once a reason is chosen, and never calls the server", async () => {
+    vi.stubEnv("JFP_NO_STORAGE", "1");
+    const dialog = openReport();
+    expect(dialog).toHaveTextContent("goes by email to support@jeffreysprompts.com");
+    const email = () => within(dialog).getByRole("link", { name: "Write the email" });
+
+    expect(fireEvent.click(email())).toBe(false);
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Please select a reason.");
+
+    await enterDraft();
+    expect(decodeURIComponent(email().getAttribute("href")!)).toBe(
+      "mailto:support@jeffreysprompts.com?subject=Content report&body=" +
+        "Content: Review template (prompt, review-template)\nReason: Copyright violation\n\n" +
+        "Please review the copied attribution."
+    );
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    expect(transport).not.toHaveBeenCalled();
+  });
+});
+
 describe("ReportDialog submission receipts", () => {
   it("keeps the draft after a real storage503, offers it as an email, and submits it on retry", async () => {
     const dialog = openReport();

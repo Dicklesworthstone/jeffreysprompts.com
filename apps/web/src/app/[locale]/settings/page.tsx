@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Ticket, User, ChevronRight, Link2, Clock, DollarSign, Sparkles } from "lucide-react";
 import { localizeHref } from "@/i18n/config";
+import { siteHasStorage } from "@/lib/redis-command";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 
@@ -62,7 +63,9 @@ export default async function SettingsPage({ params }: SettingsPageProps) {
         <div className="container-wide py-10">
           <h1 className="text-3xl font-semibold text-neutral-900 dark:text-white">Settings</h1>
           <p className="mt-2 text-neutral-600 dark:text-neutral-400">
-            Your prompts, shared links, support tickets and preferences on this device.
+            {siteHasStorage()
+              ? "Your prompts, shared links, support tickets and preferences on this device."
+              : "Your prompts and preferences on this device."}
           </p>
         </div>
       </div>
@@ -80,37 +83,41 @@ export default async function SettingsPage({ params }: SettingsPageProps) {
             />
           </div>
         </div>
-        {/* Sharing Section */}
-        <div className="mb-8">
-          <h3 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-4">
-            Sharing
-          </h3>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <SettingCard
-              href={localizeHref(locale, "/settings/shared")}
-              icon={<Link2 className="h-6 w-6 text-violet-600 dark:text-violet-400" />}
-              iconBg="bg-violet-100 dark:bg-violet-900/30"
-              title="My Shared Links"
-              description="Manage your active share links for prompts and packs."
-            />
-          </div>
-        </div>
+        {siteHasStorage() && (
+          <>
+            {/* Sharing Section */}
+            <div className="mb-8">
+              <h3 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-4">
+                Sharing
+              </h3>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <SettingCard
+                  href={localizeHref(locale, "/settings/shared")}
+                  icon={<Link2 className="h-6 w-6 text-violet-600 dark:text-violet-400" />}
+                  iconBg="bg-violet-100 dark:bg-violet-900/30"
+                  title="My Shared Links"
+                  description="Manage your active share links for prompts and packs."
+                />
+              </div>
+            </div>
 
-        {/* Support Section */}
-        <div className="mb-8">
-          <h3 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-4">
-            Support
-          </h3>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <SettingCard
-              href={localizeHref(locale, "/settings/tickets")}
-              icon={<Ticket className="h-6 w-6 text-indigo-600 dark:text-indigo-400" />}
-              iconBg="bg-indigo-100 dark:bg-indigo-900/30"
-              title="My Tickets"
-              description="View support requests submitted from this device."
-            />
-          </div>
-        </div>
+            {/* Support Section */}
+            <div className="mb-8">
+              <h3 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-4">
+                Support
+              </h3>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <SettingCard
+                  href={localizeHref(locale, "/settings/tickets")}
+                  icon={<Ticket className="h-6 w-6 text-indigo-600 dark:text-indigo-400" />}
+                  iconBg="bg-indigo-100 dark:bg-indigo-900/30"
+                  title="My Tickets"
+                  description="View support requests submitted from this device."
+                />
+              </div>
+            </div>
+          </>
+        )}
 
         {/* Preferences Section */}
         <div>

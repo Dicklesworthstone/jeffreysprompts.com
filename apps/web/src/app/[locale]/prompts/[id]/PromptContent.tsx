@@ -43,6 +43,7 @@ import { RatingButton } from "@/components/ratings/RatingButton";
 import { ReviewList } from "@/components/reviews";
 import { trackEvent } from "@/lib/analytics";
 import { trackHistoryView } from "@/lib/history/client";
+import { siteHasStorage } from "@/lib/redis-command";
 import {
   renderPrompt,
   getPromptVariables,
@@ -174,7 +175,7 @@ function PromptDetails({ prompt }: { prompt: Prompt }) {
   }, [prompt.id]);
 
   useEffect(() => {
-    if (!shareDialogOpen) return;
+    if (!shareDialogOpen || !siteHasStorage()) return;
 
     const controller = new AbortController();
 

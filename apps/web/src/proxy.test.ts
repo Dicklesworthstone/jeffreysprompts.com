@@ -30,6 +30,28 @@ describe("redirects", () => {
   const redirectOf = async (url: string) =>
     getRedirectUrl(await unstable_getResponseFromNextConfig({ url, nextConfig }));
 
+  it.each([
+    ["without", undefined, { "/roadmap/feat-001": "/contact", "/status": "/contact", "/settings/shared": "/settings" }],
+    ["with", "set", { "/roadmap/feat-001": null, "/status": null, "/settings/shared": null }],
+  ] as const)("sends pages that need storage elsewhere only on a production site %s it", async (_, redis, expected) => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("UPSTASH_REDIS_REST_URL", redis);
+    vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", redis);
+    vi.resetModules();
+    try {
+      const { default: production } = await import("../next.config");
+      expect(production.env?.JFP_NO_STORAGE).toBe(redis ? "" : "1");
+      const pages = { ...expected, "/referrals": "/pricing", "/r/abc": "/" };
+      for (const [path, target] of Object.entries(pages)) {
+        const url = `https://jeffreysprompts.com${path}`;
+        const response = await unstable_getResponseFromNextConfig({ url, nextConfig: production });
+        expect(getRedirectUrl(response)).toBe(target && `https://jeffreysprompts.com${target}`);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each(["/", "/help/cli/basic-usage", "/de/prompts/idea-wizard?tab=raw", "/sitemap.xml"])(
     "sends %s to the main address", async (path) => {
       expect(await redirectOf(`https://jeffreyspromptscom.vercel.app${path}`)).toBe(

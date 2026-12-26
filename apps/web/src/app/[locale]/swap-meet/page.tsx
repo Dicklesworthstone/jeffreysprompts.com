@@ -37,6 +37,7 @@ import { sortByApproval, sortByTrending } from "@/lib/discovery/trending";
 import { localizeHref } from "@/i18n/config";
 import { useCommunityBookmarks } from "@/hooks/use-community-bookmarks";
 import { useAllRatings } from "@/hooks/useAllRatings";
+import { siteHasStorage } from "@/lib/redis-command";
 import { communityPrompts } from "@/lib/swap-meet/data";
 
 const PAGE_SIZE = 12;
@@ -56,7 +57,7 @@ const categories = [
 const sortOptions = [
   { value: "trending", label: "Trending", icon: TrendingUp },
   { value: "newest", label: "Newest", icon: Clock },
-  { value: "top-rated", label: "Top Rated", icon: Star },
+  ...(siteHasStorage() ? [{ value: "top-rated", label: "Top Rated", icon: Star }] : []),
 ];
 
 export default function SwapMeetPage() {

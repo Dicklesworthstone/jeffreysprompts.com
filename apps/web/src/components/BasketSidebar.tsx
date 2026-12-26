@@ -31,6 +31,7 @@ import { generateInstallScript } from "@jeffreysprompts/core/export/skill-docume
 import { exportPromptCollection } from "@/lib/prompt-export";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { ShareDialog, type ShareLink } from "./sharing/ShareDialog";
+import { siteHasStorage } from "@/lib/redis-command";
 import { MAX_COLLECTION_PROMPTS } from "@/lib/share-links/share-content";
 import { MAX_EXPORT_IDS } from "@/lib/export-request";
 import { PromptCollectionPreparation } from "./PromptCollectionPreparation";
@@ -457,16 +458,18 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
                     </Button>
                   </div>
 
-                  <Button
-                    variant="outline"
-                    className="w-full h-11 rounded-xl font-bold border-2"
-                    onClick={() => setSharing(true)}
-                    disabled={hasUnavailableItems || items.length > MAX_COLLECTION_PROMPTS}
-                  >
-                    <Share2 className="h-4 w-4 mr-2" />
-                    Share Collection
-                  </Button>
-                  {items.length > MAX_COLLECTION_PROMPTS && (
+                  {siteHasStorage() && (
+                    <Button
+                      variant="outline"
+                      className="w-full h-11 rounded-xl font-bold border-2"
+                      onClick={() => setSharing(true)}
+                      disabled={hasUnavailableItems || items.length > MAX_COLLECTION_PROMPTS}
+                    >
+                      <Share2 className="h-4 w-4 mr-2" />
+                      Share Collection
+                    </Button>
+                  )}
+                  {siteHasStorage() && items.length > MAX_COLLECTION_PROMPTS && (
                     <p className="text-xs text-neutral-500">
                       Choose up to {MAX_COLLECTION_PROMPTS} prompts to share as one collection.
                     </p>

@@ -22,7 +22,7 @@ import { useAllRatings } from "@/hooks/useAllRatings";
 import { useFeaturedPrompts } from "@/hooks/useFeaturedPrompts";
 import { FeaturedPromptsSection, ForYouPromptsSection } from "@/components/landing";
 import { AnimatedSection } from "@/components/AnimatedSection";
-import { ReferralQueryProcessor } from "@/components/referral/ReferralQueryProcessor";
+import { siteHasStorage } from "@/lib/redis-command";
 import { localizeHref } from "@/i18n/config";
 import { trackEvent } from "@/lib/analytics";
 import { trackHistoryView } from "@/lib/history/client";
@@ -455,11 +455,9 @@ function HomeContent({ address }: { address: URLSearchParams | null }) {
               </a>
             </section>
 
-            <Leaderboard
-              limit={5}
-              minVotes={1}
-              onPromptClick={handlePromptClick}
-            />
+            {siteHasStorage() && (
+              <Leaderboard limit={5} minVotes={1} onPromptClick={handlePromptClick} />
+            )}
 
             <RecentlyViewedSidebar />
           </div>
@@ -542,7 +540,6 @@ export default function Home() {
       <HomeContent address={address} />
       <Suspense fallback={null}>
         <AddressReader onChange={setAddress} />
-        <ReferralQueryProcessor />
       </Suspense>
     </>
   );

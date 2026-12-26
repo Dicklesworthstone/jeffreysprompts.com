@@ -4,6 +4,16 @@ All notable changes to **JeffreysPrompts.com** are documented here.
 
 ---
 
+## 2026-12-26: Web App
+
+- Votes, reviews, the leaderboard, stored share links, support tickets, the roadmap and the status page need
+  a database that the live site does not have. They answered with an error or stayed empty, and every home
+  page visit made several failing requests. They stay off the pages until the database is set up.
+- Contact and "Report this content" open a ready-made email instead of a form that could not be sent.
+- The referral pages are gone. They promised free Premium months that nothing granted.
+
+---
+
 ## 2026-12-25: jfp v1.1.1 -- Says When Your Sign-In Has Expired, Obeys Its Output Settings
 
 - `list` and `search` say so when your sign-in has expired or cannot be renewed. They used to show only

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
+import { siteHasStorage } from "@/lib/redis-command";
 
 const HOME_FEATURE_TYPES = ["staff_pick", "featured"] as const;
 const HOME_FEATURE_LIMIT = 6;
@@ -34,6 +35,7 @@ export function useFeaturedPrompts(prompts: Prompt[]): Prompt[] {
   const [selectionIds, setSelectionIds] = useState<string[]>([]);
 
   useEffect(() => {
+    if (!siteHasStorage()) return;
     const controller = new AbortController();
     void Promise.all(HOME_FEATURE_TYPES.map(type => fetchPromptSelections(type, controller.signal)))
       .then(groups => {

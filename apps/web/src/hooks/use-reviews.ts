@@ -3,6 +3,7 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import type { Review, ReviewSummary, RatingContentType, ReviewSortBy } from "@/lib/reviews/review-store";
 import { communityMutationError, ModerationRestrictionError } from "@/lib/moderation/moderation-client";
+import { siteHasStorage } from "@/lib/redis-command";
 
 interface ReviewsState {
   reviews: Review[];
@@ -44,7 +45,7 @@ export function useReviews({
     summary: null,
     userReview: null,
     pagination: { total: 0, limit, offset: 0, hasMore: false },
-    loading: true,
+    loading: siteHasStorage(),
     error: null,
     moderationRestricted: false,
   });
@@ -54,6 +55,7 @@ export function useReviews({
 
   const fetchReviews = useCallback(
     async (offset = 0, append = false, signal?: AbortSignal) => {
+      if (!siteHasStorage()) return;
       const params = new URLSearchParams({
         contentType,
         contentId,
@@ -64,16 +66,9 @@ export function useReviews({
 
       try {
         const res = await fetch(`/api/reviews?${params.toString()}`, { signal });
-        if (!res.ok) {
-          const refusal = (await res.json().catch(() => null)) as { code?: unknown } | null;
-          // Not an outage: the server was never given storage for reviews, so a retry cannot help.
-          if (refusal?.code === "not_configured") {
-            if (mountedRef.current) setState((prev) => ({ ...prev, loading: false, error: null }));
-            return;
-          }
-          throw new Error("Failed to fetch reviews");
-        }
-        const data = await res.json();
+        // Read error replies too: one that is never read keeps its request open.
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data) throw new Error("Failed to fetch reviews");
         // Only update state if component is still mounted
         if (mountedRef.current) {
           setState((prev) => ({

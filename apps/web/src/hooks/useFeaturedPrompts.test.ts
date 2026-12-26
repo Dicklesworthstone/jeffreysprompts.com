@@ -107,6 +107,14 @@ describe("homepage curation from the published API", () => {
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
+  it("uses the defaults without asking on a site without storage", () => {
+    vi.stubEnv("JFP_NO_STORAGE", "1");
+    const transport = vi.fn();
+    vi.stubGlobal("fetch", transport);
+    expect(renderHook(() => useFeaturedPrompts(catalog)).result.current).toEqual(defaults);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
   it.each(["empty", "unavailable", "malformed"] as const)(
     "uses embedded discovery defaults when curation is %s",
     async mode => {

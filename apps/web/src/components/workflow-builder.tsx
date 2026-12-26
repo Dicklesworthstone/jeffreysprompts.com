@@ -29,6 +29,7 @@ import { compileExport } from "@/lib/export-request";
 import { downloadWorkflow, readWorkflowDefinition, type WorkflowExportFormat } from "@/lib/workflow-export";
 import { WorkflowStepInputs, useWorkflowPreparation } from "@/components/workflow-step-inputs";
 import { ShareDialog, type ShareLink } from "@/components/sharing/ShareDialog";
+import { siteHasStorage } from "@/lib/redis-command";
 import { shareWorkflowSchema } from "@/lib/share-links/share-content";
 import { getSavedWorkflow, saveWorkflow, useWorkflowLibrary, type SavedWorkflowReference } from "@/lib/workflow-library";
 
@@ -549,10 +550,12 @@ export function WorkflowBuilder({ ref, className, onExport, initialWorkflow, dra
           {draft.savedWorkflow && (
             <Button variant="outline" onClick={() => handleSave(true)} disabled={saving || !shareValidation.success}>Save as copy</Button>
           )}
-          <Button variant="outline" onClick={() => setSharing(true)} disabled={hasUnavailableSteps || !shareValidation.success}>
-            <Share2 className="w-4 h-4 mr-2" />
-            Share Workflow
-          </Button>
+          {siteHasStorage() && (
+            <Button variant="outline" onClick={() => setSharing(true)} disabled={hasUnavailableSteps || !shareValidation.success}>
+              <Share2 className="w-4 h-4 mr-2" />
+              Share Workflow
+            </Button>
+          )}
           <Button variant="outline" onClick={() => handleDownload("json")} disabled={exporting}>
             <Download className="w-4 h-4 mr-2" />
             Download editable JSON
@@ -573,13 +576,13 @@ export function WorkflowBuilder({ ref, className, onExport, initialWorkflow, dra
       )}
       {draft.steps.length > 0 && (
         <p className="text-xs text-muted-foreground">
-          Filled values are used for copy and document downloads in this session. My workflows, editable JSON and share links save the reusable steps and notes.
+          Filled values are used for copy and document downloads in this session. My workflows{siteHasStorage() ? ", editable JSON and share links" : " and editable JSON"} save the reusable steps and notes.
           My workflows stays in this browser; download editable JSON for a backup or another device.
         </p>
       )}
       {draft.steps.length > 0 && !shareValidation.success && (
         <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
-          Before saving or sharing: {shareValidation.error.issues[0]?.message}
+          {siteHasStorage() ? "Before saving or sharing" : "Before saving"}: {shareValidation.error.issues[0]?.message}
         </p>
       )}
       <ShareDialog

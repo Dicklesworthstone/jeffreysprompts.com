@@ -26,6 +26,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/components/ui/toast";
 import { useIsSmallScreen } from "@/hooks/useIsMobile";
+import { siteHasStorage } from "@/lib/redis-command";
 import { SUPPORT_EMAIL } from "@/lib/support/tickets";
 import { cn } from "@/lib/utils";
 
@@ -159,7 +160,9 @@ export function ReportDialog({
   const form = (
     <div className="space-y-5">
       <div className="rounded-xl border border-border/60 bg-muted/40 p-4 text-sm text-muted-foreground">
-        Reports are reviewed by a human moderator. Include the details that will help them assess this content.
+        {siteHasStorage()
+          ? "Reports are reviewed by a human moderator. Include the details that will help them assess this content."
+          : `Your report goes by email to ${SUPPORT_EMAIL}. Include the details that help me assess this content.`}
       </div>
 
       <div className="space-y-2">
@@ -232,14 +235,30 @@ export function ReportDialog({
       >
         Cancel
       </Button>
-      <Button
-        onClick={handleSubmit}
-        loading={submitting}
-        disabled={submitting}
-      >
-        <ShieldAlert className="h-4 w-4" />
-        Submit Report
-      </Button>
+      {siteHasStorage() ? (
+        <Button
+          onClick={handleSubmit}
+          loading={submitting}
+          disabled={submitting}
+        >
+          <ShieldAlert className="h-4 w-4" />
+          Submit Report
+        </Button>
+      ) : (
+        <Button asChild>
+          <a
+            href={emailReport()}
+            onClick={(event) => {
+              if (reason) return;
+              event.preventDefault();
+              setFormError("Please select a reason.");
+            }}
+          >
+            <ShieldAlert className="h-4 w-4" />
+            Write the email
+          </a>
+        </Button>
+      )}
     </DialogFooter>
   );
 
