@@ -12,7 +12,7 @@ import { test, expect } from "../lib/playwright-logger";
  *
  * Note: The PromptCard uses icon-only buttons with aria-labels:
  * - "Add to basket" - when not in basket
- * - "Already in basket" - when in basket (button is disabled)
+ * - "Added to basket" - when in basket (button is disabled)
  */
 
 test.describe("Basket - Add/Remove Prompts", () => {
@@ -40,9 +40,9 @@ test.describe("Basket - Add/Remove Prompts", () => {
       await basketButton.click();
     });
 
-    await logger.step("verify button changed to 'Already in basket' state", async () => {
-      // Button should now show "Already in basket" state (disabled)
-      await expect(page.getByRole("button", { name: /already in basket/i }).first()).toBeVisible({ timeout: 2000 });
+    await logger.step("verify button changed to 'Added to basket' state", async () => {
+      // Button should now show "Added to basket" state (disabled)
+      await expect(page.getByRole("button", { name: /added to basket/i }).first()).toBeVisible({ timeout: 2000 });
     });
 
     await logger.step("verify success toast appeared", async () => {
@@ -58,11 +58,11 @@ test.describe("Basket - Add/Remove Prompts", () => {
     await logger.step("add prompt to basket", async () => {
       const basketButton = page.getByRole("button", { name: /add to basket/i }).first();
       await basketButton.click();
-      await expect(page.getByRole("button", { name: /already in basket/i }).first()).toBeVisible();
+      await expect(page.getByRole("button", { name: /added to basket/i }).first()).toBeVisible();
     });
 
     await logger.step("verify button is disabled", async () => {
-      const alreadyInBasketButton = page.getByRole("button", { name: /already in basket/i }).first();
+      const alreadyInBasketButton = page.getByRole("button", { name: /added to basket/i }).first();
       await expect(alreadyInBasketButton).toBeDisabled();
     });
   });
@@ -85,8 +85,8 @@ test.describe("Basket - Add/Remove Prompts", () => {
     });
 
     await logger.step("verify two prompts are in basket", async () => {
-      // Should have at least 2 "Already in basket" buttons
-      const inBasketButtons = page.getByRole("button", { name: /already in basket/i });
+      // Should have at least 2 "Added to basket" buttons
+      const inBasketButtons = page.getByRole("button", { name: /added to basket/i });
       const count = await inBasketButtons.count();
       expect(count).toBeGreaterThanOrEqual(2);
     });
@@ -109,7 +109,7 @@ test.describe("Basket - Persistence", () => {
       await expect(page.getByRole("heading", { name: "The Idea Wizard" }).first()).toBeVisible({ timeout: 10000 });
       const basketButton = page.getByRole("button", { name: /add to basket/i }).first();
       await basketButton.click();
-      await expect(page.getByRole("button", { name: /already in basket/i }).first()).toBeVisible();
+      await expect(page.getByRole("button", { name: /added to basket/i }).first()).toBeVisible();
     });
 
     await logger.step("wait for localStorage to persist", async () => {
@@ -127,8 +127,8 @@ test.describe("Basket - Persistence", () => {
       await expect(page.getByRole("heading", { name: "The Idea Wizard" }).first()).toBeVisible({ timeout: 10000 });
       // Wait for localStorage to be read and state to update
       await page.waitForTimeout(300);
-      // First card should still show "Already in basket"
-      await expect(page.getByRole("button", { name: /already in basket/i }).first()).toBeVisible({ timeout: 5000 });
+      // First card should still show "Added to basket"
+      await expect(page.getByRole("button", { name: /added to basket/i }).first()).toBeVisible({ timeout: 5000 });
     });
   });
 
@@ -147,7 +147,7 @@ test.describe("Basket - Persistence", () => {
       await expect(page.getByRole("heading", { name: "The Idea Wizard" }).first()).toBeVisible({ timeout: 10000 });
       const basketButton = page.getByRole("button", { name: /add to basket/i }).first();
       await basketButton.click();
-      await expect(page.getByRole("button", { name: /already in basket/i }).first()).toBeVisible();
+      await expect(page.getByRole("button", { name: /added to basket/i }).first()).toBeVisible();
     });
 
     await logger.step("wait for localStorage debounce", async () => {
@@ -188,12 +188,12 @@ test.describe("Basket - Card Visual State", () => {
     await logger.step("add to basket", async () => {
       const basketButton = page.getByRole("button", { name: /add to basket/i }).first();
       await basketButton.click();
-      await expect(page.getByRole("button", { name: /already in basket/i }).first()).toBeVisible();
+      await expect(page.getByRole("button", { name: /added to basket/i }).first()).toBeVisible();
     });
 
-    await logger.step("verify 'Already in basket' button has distinct styling", async () => {
-      // The "Already in basket" button should have emerald/green color indicating success
-      const inBasketButton = page.getByRole("button", { name: /already in basket/i }).first();
+    await logger.step("verify 'Added to basket' button has distinct styling", async () => {
+      // The "Added to basket" button should have emerald/green color indicating success
+      const inBasketButton = page.getByRole("button", { name: /added to basket/i }).first();
       await expect(inBasketButton).toBeVisible();
       // Button should be styled with emerald color class
       const hasDistinctStyle = await inBasketButton.evaluate((el) => {
@@ -230,7 +230,7 @@ test.describe("Basket - Card Visual State", () => {
     });
 
     await logger.step("verify button shows check icon", async () => {
-      const inBasketButton = page.getByRole("button", { name: /already in basket/i }).first();
+      const inBasketButton = page.getByRole("button", { name: /added to basket/i }).first();
       await expect(inBasketButton).toBeVisible();
       // Button should contain an SVG (check icon)
       const hasSvg = await inBasketButton.locator("svg").count();
@@ -260,7 +260,7 @@ test.describe("Basket - Multiple Operations", () => {
     await logger.step("add prompt to basket", async () => {
       const basketButton = page.getByRole("button", { name: /add to basket/i }).first();
       await basketButton.click();
-      await expect(page.getByRole("button", { name: /already in basket/i }).first()).toBeVisible();
+      await expect(page.getByRole("button", { name: /added to basket/i }).first()).toBeVisible();
     });
 
     await logger.step("wait for localStorage to persist", async () => {
@@ -277,9 +277,9 @@ test.describe("Basket - Multiple Operations", () => {
     });
 
     await logger.step("verify button is disabled after adding", async () => {
-      // The button is now disabled with "Already in basket" state
+      // The button is now disabled with "Added to basket" state
       // This prevents duplicates at the UI level
-      const inBasketButton = page.getByRole("button", { name: /already in basket/i }).first();
+      const inBasketButton = page.getByRole("button", { name: /added to basket/i }).first();
       await expect(inBasketButton).toBeDisabled();
     });
   });
@@ -299,7 +299,7 @@ test.describe("Basket - Multiple Operations", () => {
     });
 
     await logger.step("verify three are in basket", async () => {
-      const inBasketButtons = page.getByRole("button", { name: /already in basket/i });
+      const inBasketButtons = page.getByRole("button", { name: /added to basket/i });
       const count = await inBasketButtons.count();
       expect(count).toBeGreaterThanOrEqual(3);
     });
@@ -334,8 +334,8 @@ test.describe("Basket - Feedback", () => {
       await basketButton.click();
     });
 
-    await logger.step("verify button now has 'Already in basket' aria-label", async () => {
-      await expect(page.getByRole("button", { name: /already in basket/i }).first()).toBeVisible({ timeout: 2000 });
+    await logger.step("verify button now has 'Added to basket' aria-label", async () => {
+      await expect(page.getByRole("button", { name: /added to basket/i }).first()).toBeVisible({ timeout: 2000 });
     });
   });
 
@@ -385,7 +385,7 @@ test.describe("Basket - Keyboard Accessibility", () => {
     });
 
     await logger.step("verify item was added via keyboard", async () => {
-      await expect(page.getByRole("button", { name: /already in basket/i }).first()).toBeVisible({ timeout: 2000 });
+      await expect(page.getByRole("button", { name: /added to basket/i }).first()).toBeVisible({ timeout: 2000 });
     });
 
     await logger.step("verify success toast appeared", async () => {

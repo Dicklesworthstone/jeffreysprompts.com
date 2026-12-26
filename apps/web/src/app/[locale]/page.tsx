@@ -1,8 +1,9 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { Suspense, useMemo, useCallback, useState, useEffect, useRef, useDeferredValue, type ComponentProps } from "react";
+import { Suspense, useMemo, useCallback, useState, useEffect, useLayoutEffect, useRef, useDeferredValue, type ComponentProps } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useLocale } from "next-intl";
 import { AlertTriangle, ArrowRight, Sparkles, X } from "lucide-react";
 import { useRegistry } from "@/contexts/registry-context";
@@ -79,11 +80,13 @@ function BrowsePromptGrid({ prompts, ...props }: ComponentProps<typeof PromptGri
   );
 }
 
-function HomeContent() {
+const NO_ADDRESS = new URLSearchParams();
+
+function HomeContent({ address }: { address: URLSearchParams | null }) {
   const locale = useLocale();
   const { prompts, categories, tags, promptsMap, scorerIndex } = useRegistry();
   const { filters, setQuery, setCategory, setTags, setSortBy, setMinRating, clearFilters, hasActiveFilters } =
-    useFilterState();
+    useFilterState(address ?? NO_ADDRESS);
   const { summaries: ratingSummaries, loading: ratingsLoading } = useAllRatings();
   const deferredQuery = useDeferredValue(filters.query);
 
@@ -193,6 +196,8 @@ function HomeContent() {
   }, []);
 
   useEffect(() => {
+    // Filters that came with the address are not a change the visitor made.
+    if (!address) return;
     if (!previousFiltersRef.current) {
       previousFiltersRef.current = filters;
       return;
@@ -216,7 +221,7 @@ function HomeContent() {
     }
 
     previousFiltersRef.current = filters;
-  }, [filters]);
+  }, [address, filters]);
 
   const lastSearch = useRef("");
   useEffect(() => {
@@ -258,8 +263,6 @@ function HomeContent() {
 
   return (
     <div className="min-h-screen bg-neutral-50 dark:bg-neutral-950">
-      <ReferralQueryProcessor />
-
       {/* Hero Section */}
       <Hero
         promptCount={prompts.length}
@@ -523,10 +526,24 @@ function HomeContent() {
   );
 }
 
+function AddressReader({ onChange }: { onChange: (address: URLSearchParams) => void }) {
+  const address = useSearchParams();
+  useLayoutEffect(() => onChange(address), [address, onChange]);
+  return null;
+}
+
 export default function Home() {
+  // The page is built before anyone's address is known, and whatever reads the address is
+  // left out of the HTML. So only parts that draw nothing do that, and the prompts are there
+  // for everyone, search engines included, before any script runs.
+  const [address, setAddress] = useState<URLSearchParams | null>(null);
   return (
-    <Suspense fallback={<div className="min-h-screen bg-neutral-50 dark:bg-neutral-950" />}>
-      <HomeContent />
-    </Suspense>
+    <>
+      <HomeContent address={address} />
+      <Suspense fallback={null}>
+        <AddressReader onChange={setAddress} />
+        <ReferralQueryProcessor />
+      </Suspense>
+    </>
   );
 }

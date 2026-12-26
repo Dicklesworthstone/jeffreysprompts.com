@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useMemo } from "react";
-import { useSearchParams, useRouter, usePathname } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import { categories as validCategories } from "@jeffreysprompts/core/prompts/registry";
 import type { PromptCategory } from "@jeffreysprompts/core/prompts/types";
 
@@ -46,10 +46,12 @@ export interface UseFilterStateReturn {
 }
 
 /**
- * Hook for managing filter state with URL synchronization
+ * Hook for managing filter state with URL synchronization.
+ *
+ * The caller passes the address: reading it here with useSearchParams would leave
+ * everything that uses this hook out of the page's prebuilt HTML.
  */
-export function useFilterState(): UseFilterStateReturn {
-  const searchParams = useSearchParams();
+export function useFilterState(searchParams: URLSearchParams): UseFilterStateReturn {
   const router = useRouter();
   const pathname = usePathname();
 

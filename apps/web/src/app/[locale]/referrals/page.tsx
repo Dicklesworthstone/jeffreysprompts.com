@@ -4,7 +4,7 @@ import { ReferralCard } from "@/components/referral/referral-card";
 import { ReferralStats } from "@/components/referral/referral-stats";
 
 export const metadata: Metadata = {
-  title: "Referrals - JeffreysPrompts",
+  title: "Referrals",
   description: "Invite friends to JeffreysPrompts and earn rewards! Get 1 month free Premium for each friend who subscribes.",
 };
 

@@ -12,7 +12,7 @@
  * - Uses DOM presence checks for prompt cards (framer-motion GridTransition renders at opacity:0)
  */
 
-import { type Page, type Locator, type TestInfo } from "@playwright/test";
+import { expect, type Page, type Locator, type TestInfo } from "@playwright/test";
 import { BasePage } from "./BasePage";
 import { type ConsoleMonitor } from "../utils/console-monitor";
 
@@ -21,6 +21,14 @@ import { type ConsoleMonitor } from "../utils/console-monitor";
  */
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * The prompts are part of the page's HTML, so seeing them does not mean that a click or
+ * typing works yet. The search form fades in once the scripts run.
+ */
+export async function waitUntilUsable(page: Page) {
+  await expect(page.locator("#main-content form").first()).toHaveCSS("opacity", "1", { timeout: 15000 });
 }
 
 export class HomePage extends BasePage {

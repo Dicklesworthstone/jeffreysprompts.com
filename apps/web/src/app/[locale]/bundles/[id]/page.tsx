@@ -22,13 +22,13 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 
   if (!bundle) {
     return {
-      title: "Prompt Bundle | JeffreysPrompts",
+      title: "Prompt Bundle",
       robots: { index: false, follow: true },
     };
   }
 
   return {
-    title: `${bundle.title} | JeffreysPrompts`,
+    title: bundle.title,
     description: bundle.description,
     openGraph: {
       title: bundle.title,

@@ -19,7 +19,6 @@ const mockSearchParams = new URLSearchParams();
 let mockPathname = "/";
 
 vi.mock("next/navigation", () => ({
-  useSearchParams: () => mockSearchParams,
   useRouter: () => ({
     push: mockPush,
     replace: mockReplace,
@@ -48,7 +47,7 @@ describe("useFilterState", () => {
 
   describe("initialization", () => {
     it("returns empty filters when URL has no query params", () => {
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.filters).toEqual({
         query: "",
@@ -61,21 +60,21 @@ describe("useFilterState", () => {
 
     it("parses query param from URL", () => {
       mockSearchParams.set("q", "wizard");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.filters.query).toBe("wizard");
     });
 
     it("parses category param from URL", () => {
       mockSearchParams.set("category", "ideation");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.filters.category).toBe("ideation");
     });
 
     it("parses tags param from URL (comma-separated)", () => {
       mockSearchParams.set("tags", "brainstorming,ultrathink,ai");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.filters.tags).toEqual(["brainstorming", "ultrathink", "ai"]);
     });
@@ -84,7 +83,7 @@ describe("useFilterState", () => {
       mockSearchParams.set("q", "test query");
       mockSearchParams.set("category", "automation");
       mockSearchParams.set("tags", "cli,agent");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.filters).toEqual({
         query: "test query",
@@ -97,42 +96,42 @@ describe("useFilterState", () => {
 
     it("parses sort param from URL", () => {
       mockSearchParams.set("sort", "rating");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.filters.sortBy).toBe("rating");
     });
 
     it("defaults to 'default' for invalid sort param", () => {
       mockSearchParams.set("sort", "invalid");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.filters.sortBy).toBe("default");
     });
 
     it("parses minRating param from URL", () => {
       mockSearchParams.set("minRating", "70");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.filters.minRating).toBe(70);
     });
 
     it("defaults to 0 for invalid minRating param", () => {
       mockSearchParams.set("minRating", "invalid");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.filters.minRating).toBe(0);
     });
 
     it("defaults to 0 for out-of-range minRating param", () => {
       mockSearchParams.set("minRating", "75");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.filters.minRating).toBe(0);
     });
 
     it("handles empty tags param gracefully", () => {
       mockSearchParams.set("tags", "");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.filters.tags).toEqual([]);
     });
@@ -140,7 +139,7 @@ describe("useFilterState", () => {
 
   describe("setQuery", () => {
     it("updates URL with query param", () => {
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setQuery("wizard");
@@ -151,7 +150,7 @@ describe("useFilterState", () => {
 
     it("removes q param when query is empty", () => {
       mockSearchParams.set("q", "existing");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setQuery("");
@@ -162,7 +161,7 @@ describe("useFilterState", () => {
 
     it("preserves other params when setting query", () => {
       mockSearchParams.set("category", "ideation");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setQuery("test");
@@ -173,7 +172,7 @@ describe("useFilterState", () => {
     });
 
     it("encodes special characters in query", () => {
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setQuery("test & demo");
@@ -185,7 +184,7 @@ describe("useFilterState", () => {
 
   describe("setCategory", () => {
     it("updates URL with category param", () => {
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setCategory("automation" as PromptCategory);
@@ -196,7 +195,7 @@ describe("useFilterState", () => {
 
     it("removes category param when null", () => {
       mockSearchParams.set("category", "existing");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setCategory(null);
@@ -207,7 +206,7 @@ describe("useFilterState", () => {
 
     it("preserves other params when setting category", () => {
       mockSearchParams.set("q", "wizard");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setCategory("ideation" as PromptCategory);
@@ -220,7 +219,7 @@ describe("useFilterState", () => {
 
   describe("setTags", () => {
     it("updates URL with tags param (comma-separated)", () => {
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setTags(["brainstorming", "ai"]);
@@ -231,7 +230,7 @@ describe("useFilterState", () => {
 
     it("removes tags param when array is empty", () => {
       mockSearchParams.set("tags", "existing");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setTags([]);
@@ -241,7 +240,7 @@ describe("useFilterState", () => {
     });
 
     it("handles single tag", () => {
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setTags(["solo"]);
@@ -253,7 +252,7 @@ describe("useFilterState", () => {
 
   describe("toggleTag", () => {
     it("adds tag when not present", () => {
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.toggleTag("new-tag");
@@ -264,7 +263,7 @@ describe("useFilterState", () => {
 
     it("removes tag when already present", () => {
       mockSearchParams.set("tags", "existing-tag");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.toggleTag("existing-tag");
@@ -275,7 +274,7 @@ describe("useFilterState", () => {
 
     it("adds to existing tags", () => {
       mockSearchParams.set("tags", "tag1,tag2");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.toggleTag("tag3");
@@ -286,7 +285,7 @@ describe("useFilterState", () => {
 
     it("removes from existing tags", () => {
       mockSearchParams.set("tags", "tag1,tag2,tag3");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.toggleTag("tag2");
@@ -298,7 +297,7 @@ describe("useFilterState", () => {
 
   describe("setSortBy", () => {
     it("updates URL with sort param", () => {
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setSortBy("rating");
@@ -309,7 +308,7 @@ describe("useFilterState", () => {
 
     it("removes sort param when set to default", () => {
       mockSearchParams.set("sort", "rating");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setSortBy("default");
@@ -320,7 +319,7 @@ describe("useFilterState", () => {
 
     it("preserves other params when setting sort", () => {
       mockSearchParams.set("q", "test");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setSortBy("votes");
@@ -333,7 +332,7 @@ describe("useFilterState", () => {
 
   describe("setMinRating", () => {
     it("updates URL with minRating param", () => {
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setMinRating(70);
@@ -344,7 +343,7 @@ describe("useFilterState", () => {
 
     it("removes minRating param when set to 0", () => {
       mockSearchParams.set("minRating", "70");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setMinRating(0);
@@ -355,7 +354,7 @@ describe("useFilterState", () => {
 
     it("preserves other params when setting minRating", () => {
       mockSearchParams.set("q", "test");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setMinRating(80);
@@ -372,7 +371,7 @@ describe("useFilterState", () => {
       mockSearchParams.set("category", "ideation");
       mockSearchParams.set("tags", "ai,brainstorming");
       mockSearchParams.set("sort", "rating");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.clearFilters();
@@ -382,7 +381,7 @@ describe("useFilterState", () => {
     });
 
     it("works when no filters are active", () => {
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.clearFilters();
@@ -393,7 +392,7 @@ describe("useFilterState", () => {
 
     it("uses current pathname", () => {
       mockPathname = "/prompts";
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.clearFilters();
@@ -405,28 +404,28 @@ describe("useFilterState", () => {
 
   describe("hasActiveFilters", () => {
     it("returns false when no filters are active", () => {
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.hasActiveFilters).toBe(false);
     });
 
     it("returns true when query is set", () => {
       mockSearchParams.set("q", "wizard");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.hasActiveFilters).toBe(true);
     });
 
     it("returns true when category is set", () => {
       mockSearchParams.set("category", "ideation");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.hasActiveFilters).toBe(true);
     });
 
     it("returns true when tags are set", () => {
       mockSearchParams.set("tags", "ai");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.hasActiveFilters).toBe(true);
     });
@@ -435,21 +434,21 @@ describe("useFilterState", () => {
       mockSearchParams.set("q", "test");
       mockSearchParams.set("category", "automation");
       mockSearchParams.set("tags", "cli,agent");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.hasActiveFilters).toBe(true);
     });
 
     it("returns true when minRating is set", () => {
       mockSearchParams.set("minRating", "70");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.hasActiveFilters).toBe(true);
     });
 
     it("returns true when sort order is set away from default", () => {
       mockSearchParams.set("sort", "rating");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.hasActiveFilters).toBe(true);
     });
@@ -458,7 +457,7 @@ describe("useFilterState", () => {
   describe("URL pathname handling", () => {
     it("preserves pathname when updating filters", () => {
       mockPathname = "/prompts/featured";
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setQuery("test");
@@ -470,7 +469,7 @@ describe("useFilterState", () => {
     it("removes query string but keeps pathname when clearing filters", () => {
       mockPathname = "/custom-page";
       mockSearchParams.set("q", "test");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.clearFilters();
@@ -483,7 +482,7 @@ describe("useFilterState", () => {
   describe("edge cases", () => {
     it("handles empty string category gracefully", () => {
       mockSearchParams.set("category", "");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       // Empty string is not a valid category, so it should be treated as null
       expect(result.current.filters.category).toBeNull();
@@ -491,13 +490,13 @@ describe("useFilterState", () => {
 
     it("filters out empty tag values", () => {
       mockSearchParams.set("tags", "valid,,another,");
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       expect(result.current.filters.tags).toEqual(["valid", "another"]);
     });
 
     it("does not scroll on navigation", () => {
-      const { result } = renderHook(() => useFilterState());
+      const { result } = renderHook(() => useFilterState(mockSearchParams));
 
       act(() => {
         result.current.setQuery("test");

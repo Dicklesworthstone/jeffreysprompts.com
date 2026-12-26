@@ -1,4 +1,5 @@
 import { test, expect } from "../lib/playwright-logger";
+import { waitUntilUsable } from "../pages/HomePage";
 
 /**
  * SpotlightSearch E2E Tests
@@ -15,7 +16,7 @@ test.describe("SpotlightSearch", () => {
   test.beforeEach(async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
   });
 
@@ -139,7 +140,7 @@ test.describe("SpotlightSearch", () => {
     await logger.step("search and select", async () => {
       const searchInput = dialog.getByRole("combobox");
       await searchInput.fill("idea wizard");
-      await page.waitForTimeout(300);
+      await expect(dialog.getByRole("option", { name: /The Idea Wizard/ }).first()).toBeVisible();
       await page.keyboard.press("Enter");
     });
 
@@ -192,7 +193,7 @@ test.describe("SpotlightSearch Accessibility", () => {
   test("has proper ARIA attributes", async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
 
     await logger.step("open spotlight", async () => {
@@ -213,7 +214,7 @@ test.describe("SpotlightSearch Accessibility", () => {
   test("listbox has proper structure", async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
 
     await logger.step("open spotlight", async () => {
@@ -224,15 +225,12 @@ test.describe("SpotlightSearch Accessibility", () => {
     await logger.step("search for wizard", async () => {
       const searchInput = dialog.getByRole("combobox");
       await searchInput.fill("wizard");
-      await page.waitForTimeout(300);
     });
 
     await logger.step("verify listbox options", async () => {
       const listbox = dialog.getByRole("listbox");
       await expect(listbox).toBeVisible();
-      const options = dialog.locator('[role="option"]');
-      const count = await options.count();
-      expect(count).toBeGreaterThan(0);
+      await expect(listbox.getByRole("option").first()).toBeVisible();
     });
   });
 });

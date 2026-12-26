@@ -171,7 +171,7 @@ describe("PromptContent compiled exports", () => {
     });
     const prompt = getPrompt("idea-wizard")!;
     expect(await generateMetadata({ params: Promise.resolve({ id: prompt.id }) })).toMatchObject({
-      title: `${prompt.title} | JeffreysPrompts`,
+      title: prompt.title,
       description: prompt.description.slice(0, 160),
       openGraph: { title: prompt.title, url: `https://jeffreysprompts.com/prompts/${prompt.id}` },
     });

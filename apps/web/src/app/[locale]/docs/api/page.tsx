@@ -3,7 +3,7 @@ import { DocsPageLayout } from "@/components/docs/DocsPageLayout";
 import { CodeBlock, CodeTabs } from "@/components/docs/CodeBlock";
 
 export const metadata: Metadata = {
-  title: "API Documentation | JeffreysPrompts",
+  title: "API Documentation",
   description: "Complete API reference for JeffreysPrompts.com. Learn how to programmatically access prompts, download skills, and integrate with your tools.",
 };
 

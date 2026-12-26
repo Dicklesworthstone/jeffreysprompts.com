@@ -17,7 +17,7 @@ import { canAppealAction, getAppealByActionId, AppealStoreUnavailableError } fro
 import { parseUserIdCookie, USER_ID_COOKIE_NAME, UserIdConfigurationError } from "@/lib/user-id";
 
 export const metadata: Metadata = {
-  title: "Submit Appeal | JeffreysPrompts",
+  title: "Submit Appeal",
   description: "Submit an appeal for a moderation decision.",
   robots: { index: false, follow: false },
 };

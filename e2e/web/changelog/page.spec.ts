@@ -22,7 +22,7 @@ test.describe("Changelog Page Load", () => {
 
   test("page loads with correct title", async ({ page, logger }) => {
     await logger.step("verify page title", async () => {
-      await expect(page).toHaveTitle(/Changelog.*JeffreysPrompts/i);
+      await expect(page).toHaveTitle("Changelog | Jeffrey's Prompts");
     });
 
     await logger.step("verify no console errors", async () => {

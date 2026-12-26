@@ -11,9 +11,9 @@ async function fetchPromptSelections(type: typeof HOME_FEATURE_TYPES[number], si
     `/api/featured?type=${type}&resourceType=prompt&limit=50`,
     { signal },
   );
-  if (!response.ok) throw new Error("Featured prompts are unavailable");
-
+  // Read error replies too: one that is never read keeps its request open.
   const body: unknown = await response.json();
+  if (!response.ok) throw new Error("Featured prompts are unavailable");
   if (!body || typeof body !== "object" || !("success" in body) || body.success !== true ||
       !("data" in body) || !Array.isArray(body.data)) {
     throw new Error("Invalid featured prompts response");

@@ -143,10 +143,9 @@ async function fetchRemoteHistory(options: {
       },
     });
 
-    if (!response.ok) return [];
-
+    // Read error replies too: one that is never read keeps its request open.
     const payload = (await response.json()) as { items?: unknown };
-    return normalizeHistoryEntries(payload.items);
+    return response.ok ? normalizeHistoryEntries(payload.items) : [];
   } catch {
     return [];
   }
@@ -178,6 +177,7 @@ async function sendMutation(method: "POST" | "DELETE", payload?: Record<string, 
       headers: payload ? { "Content-Type": "application/json" } : undefined,
       body: payload ? JSON.stringify(payload) : undefined,
     });
+    await response.arrayBuffer();
     return response.ok;
   } catch {
     return false;

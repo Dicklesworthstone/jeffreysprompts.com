@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = {
-  title: "Pricing | JeffreysPrompts",
+  title: "Pricing",
   description:
     "Simple, transparent pricing for the prompt library built for AI power users.",
 };

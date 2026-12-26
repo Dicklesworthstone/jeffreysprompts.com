@@ -4,7 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 
 export const metadata: Metadata = {
-  title: "Changelog | JeffreysPrompts",
+  title: "Changelog",
   description:
     "Stay up to date with the latest features, improvements, and fixes to JeffreysPrompts.",
 };

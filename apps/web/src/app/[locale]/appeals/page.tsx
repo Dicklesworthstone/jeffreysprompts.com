@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 export const metadata: Metadata = {
-  title: "Moderation Appeals | JeffreysPrompts",
+  title: "Moderation Appeals",
   description: "Submit or check the status of a moderation appeal.",
 };
 

@@ -1,4 +1,5 @@
 import { test, expect } from "../lib/playwright-logger";
+import { waitUntilUsable } from "../pages/HomePage";
 
 /**
  * Advanced Filters E2E Tests
@@ -11,7 +12,7 @@ test.describe("Advanced Filtering", () => {
   test.beforeEach(async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await page.waitForLoadState("networkidle");
+      await waitUntilUsable(page);
     });
   });
 
@@ -22,7 +23,7 @@ test.describe("Advanced Filtering", () => {
     });
 
     await logger.step("search for 'wizard'", async () => {
-      const searchInput = page.getByPlaceholder("Search prompts...");
+      const searchInput = page.getByRole("textbox", { name: "Search prompts" });
       await searchInput.fill("wizard");
       // Wait for debounce and URL update
       await page.waitForURL(/q=wizard/);

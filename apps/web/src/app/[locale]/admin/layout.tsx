@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
 import { getServerAdminRole } from "@/lib/admin/permissions";
 
 export const metadata: Metadata = {
-  title: "Admin Dashboard | JeffreysPrompts",
+  title: "Admin Dashboard",
   description: "Platform administration and user management.",
   robots: { index: false, follow: false },
 };

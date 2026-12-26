@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Workflow Builder | Jeffrey's Prompts",
+  title: "Workflow Builder",
   description: "Chain prompts together into powerful multi-step workflows. Build custom workflows or use curated templates. Export as markdown for any AI assistant.",
   openGraph: {
     title: "Workflow Builder",

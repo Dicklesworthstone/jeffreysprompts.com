@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { VisitorStatus } from "@/components/moderation/visitor-status";
 
 export const metadata: Metadata = {
-  title: "Community Status | JeffreysPrompts",
+  title: "Community Status",
   description: "Check your community contribution status and request a moderation review.",
   robots: { index: false, follow: false },
 };

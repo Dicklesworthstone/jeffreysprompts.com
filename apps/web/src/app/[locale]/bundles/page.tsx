@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { BundleGrid } from "@/components/BundleCard";
 
 export const metadata: Metadata = {
-  title: "Prompt Bundles | Jeffrey's Prompts",
+  title: "Prompt Bundles",
   description: "Curated collections of related prompts for common workflows. Install all prompts in a bundle with a single command.",
   openGraph: {
     title: "Prompt Bundles",

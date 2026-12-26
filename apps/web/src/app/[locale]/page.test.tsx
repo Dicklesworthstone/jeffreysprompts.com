@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { prompts } from "@jeffreysprompts/core/prompts/registry";
@@ -8,12 +9,15 @@ import Home from "./page";
 
 const ratings = vi.hoisted(() => ({ summaries: {} as Record<string, RatingSummary> }));
 const navigation = vi.hoisted(() => ({
-  params: new URLSearchParams("q=quasarlattice"),
+  params: new URLSearchParams("q=quasarlattice") as URLSearchParams | null,
   router: { push: vi.fn(), replace: vi.fn() },
 }));
 
 vi.mock("next/navigation", () => ({
-  useSearchParams: () => navigation.params,
+  useSearchParams: () => {
+    if (!navigation.params) throw new Error("There is no address while the page is being built");
+    return navigation.params;
+  },
   usePathname: () => "/",
   useRouter: () => navigation.router,
 }));
@@ -42,6 +46,18 @@ afterEach(() => {
   navigation.params = new URLSearchParams("q=quasarlattice");
   ratings.summaries = {};
   vi.unstubAllGlobals();
+});
+
+describe("Home as it is built", () => {
+  it("holds the prompts, not an empty placeholder, before the address is known", () => {
+    navigation.params = null;
+    const page = document.createElement("div");
+    page.innerHTML = renderToString(<RegistryProvider><Home /></RegistryProvider>);
+
+    expect(within(page).getByRole("heading", { level: 2 })).toHaveTextContent("Browse All Prompts");
+    const shown = within(page).getAllByRole("listitem").map((item) => item.textContent);
+    expect(new Set(shown)).toEqual(new Set(prompts.map((prompt) => prompt.title)));
+  });
 });
 
 describe("Home catalog refresh", () => {

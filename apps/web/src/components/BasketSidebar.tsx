@@ -279,8 +279,9 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
               </div>
               <Button 
                 variant="ghost" 
-                size="icon" 
-                onClick={onClose} 
+                size="icon"
+                onClick={onClose}
+                aria-label="Close basket"
                 className="h-10 w-10 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
               >
                 <X className="h-5 w-5" aria-hidden="true" />

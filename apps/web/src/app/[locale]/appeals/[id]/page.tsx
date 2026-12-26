@@ -13,7 +13,7 @@ import {
 import { getModerationAction, ModerationStoreUnavailableError, ModerationInputError } from "@/lib/moderation/action-repository";
 
 export const metadata: Metadata = {
-  title: "Appeal Status | JeffreysPrompts",
+  title: "Appeal Status",
   description: "Check the status of your moderation appeal.",
   robots: { index: false, follow: false },
 };

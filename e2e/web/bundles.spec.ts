@@ -21,7 +21,7 @@ test.describe("Bundles Page Load", () => {
 
   test("page loads with correct title", async ({ page, logger }) => {
     await logger.step("verify page title", async () => {
-      await expect(page).toHaveTitle(/Bundles.*JeffreysPrompts/i);
+      await expect(page).toHaveTitle("Prompt Bundles | Jeffrey's Prompts");
     });
 
     await logger.step("verify main heading", async () => {
@@ -77,12 +77,12 @@ test.describe("Bundle Card Display", () => {
     });
 
     await logger.step("verify prompt count badge", async () => {
-      const promptCountBadge = page.locator("text=/\\d+ prompts/").first();
+      const promptCountBadge = page.getByText(/\d+ prompts/i).first();
       await expect(promptCountBadge).toBeVisible();
     });
 
     await logger.step("verify version number", async () => {
-      await expect(page.getByText(/v\d+\.\d+\.\d+/).first()).toBeVisible();
+      await expect(page.getByText(/Version \d+\.\d+\.\d+/).first()).toBeVisible();
     });
   });
 
@@ -228,14 +228,14 @@ test.describe("Bundle Detail Page", () => {
 
     await logger.step("verify prompt cards are displayed", async () => {
       // Should show The Idea Wizard, The README Reviser, The Robot-Mode Maker
-      await expect(page.getByText("The Idea Wizard")).toBeVisible();
-      await expect(page.getByText("The README Reviser")).toBeVisible();
-      await expect(page.getByText("The Robot-Mode Maker")).toBeVisible();
+      await expect(page.getByRole("heading", { name: "The Idea Wizard", exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "The README Reviser", exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "The Robot-Mode Maker", exact: true })).toBeVisible();
     });
 
     await logger.step("verify prompt descriptions visible", async () => {
       // Each prompt card should have its description
-      await expect(page.getByText(/Generate 30 improvement ideas/i)).toBeVisible();
+      await expect(page.getByText(/Generate 30 improvement ideas/i).first()).toBeVisible();
     });
 
     await logger.step("verify prompt categories displayed", async () => {
@@ -273,12 +273,12 @@ test.describe("Bundle Detail Page - Sidebar", () => {
 
   test("displays Download as SKILL.md button", async ({ page, logger }) => {
     await logger.step("verify SKILL.md download link", async () => {
-      const downloadLink = page.getByRole("link", { name: /download as skill\.md/i });
+      const downloadLink = page.getByRole("link", { name: /download original skill\.md/i });
       await expect(downloadLink).toBeVisible();
     });
 
     await logger.step("verify download link has correct attributes", async () => {
-      const downloadLink = page.getByRole("link", { name: /download as skill\.md/i });
+      const downloadLink = page.getByRole("link", { name: /download original skill\.md/i });
       // Should have download attribute and data: href
       await expect(downloadLink).toHaveAttribute("download", /getting-started.*\.SKILL\.md/);
       await expect(downloadLink).toHaveAttribute("href", /^data:text\/markdown/);
@@ -425,17 +425,16 @@ test.describe("Responsive Bundle Layout", () => {
   });
 });
 
-test.describe("Bundle 404 Handling", () => {
-  test("shows 404 for non-existent bundle", async ({ page, logger }) => {
+test.describe("Unknown bundle", () => {
+  test("says so and stays out of search engines", async ({ page, logger }) => {
+    // Not a 404: the visitor's catalog can be newer than the server's build.
     await logger.step("navigate to non-existent bundle", async () => {
-      const response = await page.goto("/bundles/this-bundle-does-not-exist");
-      // Should return 404 status
-      expect(response?.status()).toBe(404);
+      await page.goto("/bundles/this-bundle-does-not-exist");
+      await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
     });
 
-    await logger.step("verify 404 page content", async () => {
-      // Next.js shows "404" heading and "This page could not be found" text
-      await expect(page.getByRole("heading", { name: "404" })).toBeVisible();
+    await logger.step("verify the message", async () => {
+      await expect(page.getByRole("main").getByText(/unavailable|not found/i).first()).toBeVisible();
     });
   });
 });

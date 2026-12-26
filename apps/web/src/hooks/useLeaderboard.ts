@@ -39,10 +39,11 @@ export function useLeaderboard(options: UseLeaderboardOptions = {}): UseLeaderbo
       params.set("minVotes", String(minVotes));
 
       const res = await fetch(`/api/ratings/leaderboard?${params.toString()}`, { signal });
-      if (!res.ok) {
+      // Read error replies too: one that is never read keeps its request open.
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !Array.isArray(data?.entries)) {
         throw new Error("Failed to fetch leaderboard");
       }
-      const data = await res.json();
       if (mountedRef.current) {
         setState({
           entries: data.entries,

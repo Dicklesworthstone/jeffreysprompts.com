@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
 import processedTranscriptData from "@/data/processed-transcript.json";
 
 export const metadata: Metadata = {
-  title: "How It Was Made | JeffreysPrompts.com",
+  title: "How It Was Made",
   description:
     "The complete, unedited Claude Code session transcript that designed, planned, and built JeffreysPrompts.com in a single day.",
   openGraph: {

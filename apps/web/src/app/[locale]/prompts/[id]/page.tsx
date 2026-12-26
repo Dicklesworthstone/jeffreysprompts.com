@@ -28,16 +28,15 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 
   if (!prompt) {
     return {
-      title: "Prompt | JeffreysPrompts",
+      title: "Prompt",
       robots: { index: false, follow: true },
     };
   }
 
   const description = prompt.description.slice(0, 160);
-  const title = `${prompt.title} | JeffreysPrompts`;
 
   return {
-    title,
+    title: prompt.title,
     description,
     keywords: [prompt.category, ...prompt.tags].join(", "),
     authors: [{ name: prompt.author }],

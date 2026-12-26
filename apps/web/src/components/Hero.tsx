@@ -11,7 +11,7 @@
  * - Staggered entrance animations for visual flow
  */
 
-import { useState, useCallback, useMemo, useRef, useEffect, useEffectEvent } from "react";
+import { useState, useCallback, useMemo, useRef, useEffect, useEffectEvent, useSyncExternalStore } from "react";
 import { Search, Sparkles, LayoutGrid, Zap, Star } from "lucide-react";
 import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
@@ -31,6 +31,9 @@ interface HeroProps {
   onCategorySelect?: (category: PromptCategory | null) => void;
   selectedCategory?: PromptCategory | null;
 }
+
+const neverChanges = () => () => {};
+const browserModifierKey = () => (navigator.platform?.includes("Mac") ? "⌘" : "Ctrl");
 
 export function Hero({
   promptCount,
@@ -63,12 +66,7 @@ export function Hero({
     return handlers;
   }, [categories, onCategorySelect]);
 
-  const modifierKey =
-    typeof navigator === "undefined"
-      ? ""
-      : navigator.platform?.includes("Mac")
-        ? "⌘"
-        : "Ctrl";
+  const modifierKey = useSyncExternalStore(neverChanges, browserModifierKey, () => "Ctrl");
 
   // Only typed text may start a search. Reacting to a new onSearch as well
   // brought cleared searches back, since every filter change creates one.
@@ -223,7 +221,6 @@ export function Hero({
               />
               <div
                 className="absolute right-5 top-1/2 -translate-y-1/2 hidden sm:flex items-center gap-1 text-xs text-neutral-400"
-                suppressHydrationWarning
               >
                 <kbd className="px-2 py-1 rounded bg-neutral-100/80 dark:bg-neutral-700/80 border border-neutral-200 dark:border-neutral-600 font-mono shadow-sm">
                   {modifierKey}

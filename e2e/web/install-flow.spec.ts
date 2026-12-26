@@ -88,22 +88,20 @@ test.describe("Install Skill Flow", () => {
       }
 
       if (spyText) {
-        expect(spyText).toContain("curl");
-        expect(spyText).toContain("install.sh");
-        expect(spyText).toContain("idea-wizard");
+        expect(spyText).toContain('dir="$HOME/.config/claude/skills/idea-wizard"');
       } else {
         // Spy wasn't triggered — try reading clipboard directly
         let clipboardText = "";
         for (let i = 0; i < 6; i++) {
           try {
             clipboardText = await page.evaluate(() => navigator.clipboard.readText());
-            if (clipboardText.includes("curl")) break;
+            if (clipboardText.includes("idea-wizard")) break;
           } catch {
             // Context destroyed
           }
           await page.waitForTimeout(500);
         }
-        expect(clipboardText).toContain("curl");
+        expect(clipboardText).toContain('dir="$HOME/.config/claude/skills/idea-wizard"');
       }
     });
 

@@ -12,7 +12,7 @@ import { test, expect } from "../lib/playwright-logger";
  *
  * Note: Uses aria-label selectors for basket buttons:
  * - "Add to basket" - when not in basket
- * - "Already in basket" - when in basket (button is disabled)
+ * - "Added to basket" - when in basket (button is disabled)
  */
 
 test.describe("Basket Export - Markdown Download", () => {
@@ -30,17 +30,17 @@ test.describe("Basket Export - Markdown Download", () => {
       await expect(page.getByRole("heading", { name: "The Idea Wizard" }).first()).toBeVisible({ timeout: 10000 });
       const basketButton = page.getByRole("button", { name: /add to basket/i }).first();
       await basketButton.click();
-      await expect(page.getByRole("button", { name: /already in basket/i }).first()).toBeVisible();
+      await expect(page.getByRole("button", { name: /added to basket/i }).first()).toBeVisible();
     });
 
     await logger.step("open basket sidebar", async () => {
       const basketButton = page.getByRole("button", { name: /open basket/i });
       await basketButton.click();
-      await expect(page.getByRole("complementary")).toBeVisible();
+      await expect(page.getByRole("dialog", { name: "Shopping basket" })).toBeVisible();
     });
 
     await logger.step("click download as markdown", async () => {
-      const downloadButton = page.getByRole("button", { name: /download as markdown/i });
+      const downloadButton = page.getByRole("button", { name: "MD Files" });
       await expect(downloadButton).toBeVisible();
 
       const [download] = await Promise.all([
@@ -73,11 +73,11 @@ test.describe("Basket Export - Markdown Download", () => {
     await logger.step("open basket sidebar", async () => {
       const basketButton = page.getByRole("button", { name: /open basket/i });
       await basketButton.click();
-      await expect(page.getByRole("complementary")).toBeVisible();
+      await expect(page.getByRole("dialog", { name: "Shopping basket" })).toBeVisible();
     });
 
     await logger.step("click download as markdown", async () => {
-      const downloadButton = page.getByRole("button", { name: /download as markdown/i });
+      const downloadButton = page.getByRole("button", { name: "MD Files" });
       await expect(downloadButton).toBeVisible();
 
       const [download] = await Promise.all([
@@ -110,17 +110,17 @@ test.describe("Basket Export - Skills ZIP Download", () => {
       await expect(page.getByRole("heading", { name: "The Idea Wizard" }).first()).toBeVisible({ timeout: 10000 });
       const basketButton = page.getByRole("button", { name: /add to basket/i }).first();
       await basketButton.click();
-      await expect(page.getByRole("button", { name: /already in basket/i }).first()).toBeVisible();
+      await expect(page.getByRole("button", { name: /added to basket/i }).first()).toBeVisible();
     });
 
     await logger.step("open basket sidebar", async () => {
       const basketButton = page.getByRole("button", { name: /open basket/i });
       await basketButton.click();
-      await expect(page.getByRole("complementary")).toBeVisible();
+      await expect(page.getByRole("dialog", { name: "Shopping basket" })).toBeVisible();
     });
 
     await logger.step("click download as skills", async () => {
-      const downloadButton = page.getByRole("button", { name: /download as skills/i });
+      const downloadButton = page.getByRole("button", { name: "Skills ZIP" });
       await expect(downloadButton).toBeVisible();
 
       const [download] = await Promise.all([
@@ -157,13 +157,13 @@ test.describe("Basket Export - Copy Install Command", () => {
       await expect(page.getByRole("heading", { name: "The Idea Wizard" }).first()).toBeVisible({ timeout: 10000 });
       const basketButton = page.getByRole("button", { name: /add to basket/i }).first();
       await basketButton.click();
-      await expect(page.getByRole("button", { name: /already in basket/i }).first()).toBeVisible();
+      await expect(page.getByRole("button", { name: /added to basket/i }).first()).toBeVisible();
     });
 
     await logger.step("open basket sidebar", async () => {
       const basketButton = page.getByRole("button", { name: /open basket/i });
       await basketButton.click();
-      await expect(page.getByRole("complementary")).toBeVisible();
+      await expect(page.getByRole("dialog", { name: "Shopping basket" })).toBeVisible();
     });
 
     await logger.step("click copy install command", async () => {
@@ -176,11 +176,11 @@ test.describe("Basket Export - Copy Install Command", () => {
       await expect(page.getByText(/copied/i).first()).toBeVisible({ timeout: 3000 });
     });
 
-    await logger.step("verify clipboard contains install.sh command", async () => {
+    await logger.step("verify clipboard contains the installer", async () => {
       const clipboardText = await page.evaluate(() => navigator.clipboard.readText());
-      expect(clipboardText).toMatch(/^curl -fsSL /);
-      expect(clipboardText).toContain("install.sh");
-      expect(clipboardText).toContain("idea-wizard");
+      expect(clipboardText).toMatch(/^#!\/usr\/bin\/env bash\n/);
+      expect(clipboardText.match(/^mkdir -p "\$SKILLS_DIR\//gm)).toHaveLength(1);
+      expect(clipboardText).toContain("Installed 1 skill(s)");
     });
   });
 
@@ -204,13 +204,8 @@ test.describe("Basket Export - Copy Install Command", () => {
 
     await logger.step("verify clipboard contains multiple IDs", async () => {
       const clipboardText = await page.evaluate(() => navigator.clipboard.readText());
-      expect(clipboardText).toMatch(/^curl -fsSL /);
-      const urlMatch = clipboardText.match(/curl -fsSL "([^"]+)"/);
-      expect(urlMatch).not.toBeNull();
-      const url = new URL(urlMatch![1]);
-      const idsParam = url.searchParams.get("ids") ?? "";
-      const ids = idsParam.split(",").filter(Boolean);
-      expect(ids.length).toBeGreaterThanOrEqual(2);
+      const folders = clipboardText.match(/^mkdir -p "\$SKILLS_DIR\/[^"]+"/gm) ?? [];
+      expect(new Set(folders).size).toBe(2);
     });
   });
 });
@@ -238,22 +233,22 @@ test.describe("Basket Export - Clear Basket", () => {
     await logger.step("open basket sidebar", async () => {
       const basketButton = page.getByRole("button", { name: /open basket/i });
       await basketButton.click();
-      await expect(page.getByRole("complementary")).toBeVisible();
+      await expect(page.getByRole("dialog", { name: "Shopping basket" })).toBeVisible();
     });
 
     await logger.step("verify basket has items", async () => {
       // Count should show in basket header
-      await expect(page.getByRole("complementary").getByText(/\(2\)/)).toBeVisible();
+      await expect(page.getByRole("dialog", { name: "Shopping basket" }).getByText("2 Items")).toBeVisible();
     });
 
     await logger.step("click clear basket", async () => {
-      const clearButton = page.getByRole("button", { name: /clear basket/i });
+      const clearButton = page.getByRole("button", { name: "Clear All", exact: true });
       await expect(clearButton).toBeVisible();
       await clearButton.click();
     });
 
     await logger.step("verify basket is empty", async () => {
-      await expect(page.getByText(/your basket is empty/i)).toBeVisible({ timeout: 3000 });
+      await expect(page.getByRole("heading", { name: "Empty Basket" })).toBeVisible({ timeout: 3000 });
     });
 
     await logger.step("verify clear toast shown", async () => {
@@ -274,19 +269,19 @@ test.describe("Basket Export - Clear Basket", () => {
     });
 
     await logger.step("verify export buttons are visible", async () => {
-      await expect(page.getByRole("button", { name: /download as markdown/i })).toBeVisible();
-      await expect(page.getByRole("button", { name: /download as skills/i })).toBeVisible();
+      await expect(page.getByRole("button", { name: "MD Files" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Skills ZIP" })).toBeVisible();
       await expect(page.getByRole("button", { name: /copy install command/i })).toBeVisible();
     });
 
     await logger.step("clear basket", async () => {
-      const clearButton = page.getByRole("button", { name: /clear basket/i });
+      const clearButton = page.getByRole("button", { name: "Clear All", exact: true });
       await clearButton.click();
     });
 
     await logger.step("verify export buttons are hidden", async () => {
-      await expect(page.getByRole("button", { name: /download as markdown/i })).not.toBeVisible();
-      await expect(page.getByRole("button", { name: /download as skills/i })).not.toBeVisible();
+      await expect(page.getByRole("button", { name: "MD Files" })).not.toBeVisible();
+      await expect(page.getByRole("button", { name: "Skills ZIP" })).not.toBeVisible();
       await expect(page.getByRole("button", { name: /copy install command/i })).not.toBeVisible();
     });
   });
@@ -312,22 +307,22 @@ test.describe("Basket Export - Remove Individual Items", () => {
     await logger.step("open basket sidebar", async () => {
       const basketButton = page.getByRole("button", { name: /open basket/i });
       await basketButton.click();
-      await expect(page.getByRole("complementary")).toBeVisible();
+      await expect(page.getByRole("dialog", { name: "Shopping basket" })).toBeVisible();
     });
 
     await logger.step("verify item in basket", async () => {
-      await expect(page.getByRole("complementary").getByText("The Idea Wizard")).toBeVisible();
+      await expect(page.getByRole("dialog", { name: "Shopping basket" }).getByText("The Idea Wizard")).toBeVisible();
     });
 
     await logger.step("remove item via X button", async () => {
       // Find the remove button in the basket item row (has aria-label with "Remove")
-      const basketSidebar = page.getByRole("complementary");
+      const basketSidebar = page.getByRole("dialog", { name: "Shopping basket" });
       const removeButton = basketSidebar.getByRole("button", { name: /remove/i }).first();
       await removeButton.click();
     });
 
     await logger.step("verify basket is now empty", async () => {
-      await expect(page.getByText(/your basket is empty/i)).toBeVisible({ timeout: 3000 });
+      await expect(page.getByRole("heading", { name: "Empty Basket" })).toBeVisible({ timeout: 3000 });
     });
   });
 });
@@ -353,7 +348,7 @@ test.describe("Basket Export - Sidebar Interaction", () => {
     });
 
     await logger.step("verify basket is open", async () => {
-      await expect(page.getByRole("complementary")).toBeVisible();
+      await expect(page.getByRole("dialog", { name: "Shopping basket" })).toBeVisible();
     });
 
     await logger.step("close basket with close button", async () => {
@@ -363,9 +358,7 @@ test.describe("Basket Export - Sidebar Interaction", () => {
     });
 
     await logger.step("verify basket is closed", async () => {
-      // Basket should slide off-screen (translate-x-full class)
-      const sidebar = page.getByRole("complementary");
-      await expect(sidebar).toHaveClass(/translate-x-full/, { timeout: 2000 });
+      await expect(page.getByRole("dialog", { name: "Shopping basket" })).toHaveCount(0);
     });
   });
 
@@ -382,8 +375,7 @@ test.describe("Basket Export - Sidebar Interaction", () => {
     await logger.step("open basket and verify count shows 1", async () => {
       const openBasketButton = page.getByRole("button", { name: /open basket/i });
       await openBasketButton.click();
-      // Count should show (1) in basket header
-      await expect(page.getByRole("complementary").getByText(/\(1\)/)).toBeVisible({ timeout: 2000 });
+      await expect(page.getByRole("dialog", { name: "Shopping basket" }).getByText("1 Item")).toBeVisible({ timeout: 2000 });
     });
   });
 });

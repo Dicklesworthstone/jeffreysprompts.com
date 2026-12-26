@@ -80,10 +80,11 @@ export function useAllRatings({ contentType = "prompt", fresh = false }: UseAllR
     }));
     try {
       const res = await fetch(url, { signal: controller.signal, cache: "no-store" });
+      // Read error replies too: one that is never read keeps its request open.
+      const data = await res.json().catch(() => null);
       if (!res.ok) {
         throw new Error("Failed to fetch ratings");
       }
-      const data = await res.json();
       if (!data || typeof data !== "object" || Array.isArray(data)
         || typeof data.generated_at !== "string" || !Number.isFinite(Date.parse(data.generated_at))) {
         throw new Error("Ratings could not be loaded. Please try again.");

@@ -41,6 +41,13 @@ async function gotoHomepage(page: Page) {
   }
 }
 
+test("the page's HTML holds the headline and prompts before any script runs", async ({ request }) => {
+  const html = await (await request.get("/")).text();
+  expect(html).toContain("<h1");
+  expect(html).toContain("Browse All Prompts");
+  expect(html).toContain("The Idea Wizard");
+});
+
 test.describe("Homepage Load", () => {
   test.beforeEach(async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {

@@ -90,7 +90,7 @@ describe("ReferralLandingPage", () => {
       params: Promise.resolve({ locale: "en", code: "missing123" }),
     });
 
-    expect(metadata.title).toBe("Referral Link Unavailable - JeffreysPrompts");
+    expect(metadata.title).toBe("Referral Link Unavailable");
   });
 
   it("accepts a valid referral code even after the in-memory store is cleared", async () => {

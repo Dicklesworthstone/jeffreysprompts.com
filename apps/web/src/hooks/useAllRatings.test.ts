@@ -62,12 +62,15 @@ describe("useAllRatings", () => {
   });
 
   it("handles fetch error", async () => {
-    setFetchMock(vi.fn().mockResolvedValue({ ok: false, status: 500 }));
+    const reply = Response.json({ error: "Ratings are unavailable" }, { status: 503 });
+    setFetchMock(vi.fn().mockResolvedValue(reply));
 
     const { result } = renderHook(() => useAllRatings());
 
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.error).toBe("Failed to fetch ratings");
+    // An unread reply would keep its request open for as long as the page is.
+    expect(reply.bodyUsed).toBe(true);
   });
 
   it("handles network error", async () => {

@@ -26,7 +26,7 @@ export async function generateMetadata({ params }: ReferralLandingPageProps): Pr
 
   if (!referralCode) {
     return {
-      title: "Referral Link Unavailable - JeffreysPrompts",
+      title: "Referral Link Unavailable",
       description: unavailable
         ? "Referrals are temporarily unavailable. You can still explore the free JeffreysPrompts library."
         : "This referral link is invalid or has expired. You can still explore the free JeffreysPrompts library.",
@@ -34,7 +34,7 @@ export async function generateMetadata({ params }: ReferralLandingPageProps): Pr
   }
 
   return {
-    title: "You've Been Invited! - JeffreysPrompts",
+    title: "You've Been Invited!",
     description: `Get a ${REFERRAL_CONSTANTS.REFEREE_EXTENDED_TRIAL_DAYS}-day trial or ${REFERRAL_CONSTANTS.REFEREE_DISCOUNT_PERCENT}% off your first month of JeffreysPrompts Premium.`,
     openGraph: {
       title: "You've Been Invited to JeffreysPrompts!",

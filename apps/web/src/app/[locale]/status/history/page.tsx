@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 
 export const metadata: Metadata = {
-  title: "Incident History | System Status | JeffreysPrompts",
+  title: "Incident History",
   description: "View the history of past incidents and outages on JeffreysPrompts.",
 };
 

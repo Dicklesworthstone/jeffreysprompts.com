@@ -1,4 +1,5 @@
 import { test, expect } from "../lib/playwright-logger";
+import { waitUntilUsable } from "../pages/HomePage";
 
 /**
  * Filter E2E Tests
@@ -16,7 +17,7 @@ test.describe("Multi-Tag Filter Combinations", () => {
   test.beforeEach(async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
   });
 
@@ -149,7 +150,7 @@ test.describe("Category Filter Selection", () => {
   test.beforeEach(async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
   });
 
@@ -204,7 +205,7 @@ test.describe("Category Filter Selection", () => {
     await logger.step("navigate with category selected", async () => {
       // Start with a category already selected via URL
       await page.goto("/?category=ideation");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
 
     await logger.step("verify category is selected", async () => {
@@ -251,7 +252,7 @@ test.describe("Combined Category and Tag Filtering", () => {
   test.beforeEach(async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
   });
 
@@ -290,7 +291,7 @@ test.describe("Filter State via URL", () => {
   test("loads filters from URL query params", async ({ page, logger }) => {
     await logger.step("navigate with query params", async () => {
       await page.goto("/?category=ideation&tags=brainstorming");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
 
     await logger.step("verify category is selected", async () => {
@@ -307,7 +308,7 @@ test.describe("Filter State via URL", () => {
   test("loads multiple tags from URL", async ({ page, logger }) => {
     await logger.step("navigate with multiple tags", async () => {
       await page.goto("/?tags=brainstorming,improvement");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
 
     await logger.step("verify both tags are selected", async () => {
@@ -319,7 +320,7 @@ test.describe("Filter State via URL", () => {
   test("filter changes update browser history", async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
 
     await logger.step("select a tag", async () => {
@@ -348,7 +349,7 @@ test.describe("Filter with Search", () => {
   test("can combine search with filters", async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
 
     await logger.step("wait for prompts to load", async () => {
@@ -373,6 +374,7 @@ test.describe("Filter with Search", () => {
 
   test("a cleared search stays cleared", async ({ page }) => {
     await page.goto("/");
+    await waitUntilUsable(page);
     const searchInput = page.getByRole("textbox", { name: "Search prompts" });
     await searchInput.fill("robot");
     await expect(page).toHaveURL(/q=robot/);
@@ -400,7 +402,7 @@ test.describe("Active Filter Chips", () => {
   test.beforeEach(async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
   });
 
@@ -445,7 +447,7 @@ test.describe("Active Filter Chips", () => {
   test("clicking X on chip removes the filter", async ({ page, logger }) => {
     await logger.step("navigate with category filter", async () => {
       await page.goto("/?category=ideation");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
 
     await logger.step("verify filter chip is visible", async () => {
@@ -468,7 +470,7 @@ test.describe("Active Filter Chips", () => {
   test("Clear all link removes all filters", async ({ page, logger }) => {
     await logger.step("navigate with multiple filters", async () => {
       await page.goto("/?category=ideation&tags=brainstorming");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
 
     await logger.step("verify multiple chips visible", async () => {
@@ -492,7 +494,7 @@ test.describe("Filter Performance", () => {
   test("filter operations complete within 200ms", async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
 
     await logger.step("wait for page to load", async () => {
@@ -520,7 +522,7 @@ test.describe("Filter Accessibility", () => {
   test("filter buttons are keyboard accessible", async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
 
     await logger.step("wait for page to load", async () => {
@@ -543,7 +545,7 @@ test.describe("Filter Accessibility", () => {
   test("clear filters button has proper aria-label", async ({ page, logger }) => {
     await logger.step("navigate with filters", async () => {
       await page.goto("/?category=ideation&tags=brainstorming");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
 
     await logger.step("verify clear filters button has accessible label", async () => {
@@ -555,7 +557,7 @@ test.describe("Filter Accessibility", () => {
   test("filter chips have proper aria-labels for removal", async ({ page, logger }) => {
     await logger.step("navigate with category filter", async () => {
       await page.goto("/?category=ideation");
-      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
+      await waitUntilUsable(page);
     });
 
     await logger.step("verify remove button has accessible label", async () => {

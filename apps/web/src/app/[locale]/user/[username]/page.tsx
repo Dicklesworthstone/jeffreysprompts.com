@@ -41,7 +41,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   }
 
   const description = user.bio ?? `View ${user.displayName}'s prompts and collections on JeffreysPrompts.`;
-  const title = `${user.displayName} (@${user.username}) | JeffreysPrompts`;
+  const title = `${user.displayName} (@${user.username})`;
 
   return {
     title,
