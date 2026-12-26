@@ -46,7 +46,7 @@ export type GaEvent =
   | "swapmeet_prompt_save"
   | "swapmeet_prompt_rate";
 
-const SEARCH_PROPERTIES = new Set(["queryLength", "resultCount", "source", "semantic"]);
+const SEARCH_PROPERTIES = new Set(["queryLength", "resultCount", "source"]);
 
 function sanitizeProps(name: GaEvent, props?: AnalyticsProps): AnalyticsProps | undefined {
   if (!props) return undefined;

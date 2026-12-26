@@ -24,7 +24,6 @@ export const seedFeatures: FeatureRequest[] = [
     useCase:
       "When iterating on prompts, it's helpful to see what changed and roll back if needed.",
     status: "in_progress",
-    plannedQuarter: "Q1 2026",
     voteCount: 0,
     commentCount: 0,
     createdAt: "2025-12-01T00:00:00Z",
@@ -38,7 +37,6 @@ export const seedFeatures: FeatureRequest[] = [
     useCase:
       "Power users have many prompts and need better organization than a flat list.",
     status: "planned",
-    plannedQuarter: "Q2 2026",
     voteCount: 0,
     commentCount: 0,
     createdAt: "2025-12-10T00:00:00Z",
@@ -65,7 +63,6 @@ export const seedFeatures: FeatureRequest[] = [
     useCase:
       "New users often don't know where to start - templates would help onboarding.",
     status: "planned",
-    plannedQuarter: "Q1 2026",
     voteCount: 0,
     commentCount: 0,
     createdAt: "2025-11-20T00:00:00Z",
@@ -79,7 +76,6 @@ export const seedFeatures: FeatureRequest[] = [
     useCase:
       "Developers want to integrate prompts into their CI/CD pipelines and tooling.",
     status: "planned",
-    plannedQuarter: "Q2 2026",
     voteCount: 0,
     commentCount: 0,
     createdAt: "2025-11-25T00:00:00Z",
@@ -118,8 +114,7 @@ export const seedFeatures: FeatureRequest[] = [
       "Support for non-English UI and prompt content in multiple languages.",
     useCase:
       "Global audience - many users are not native English speakers.",
-    status: "in_progress",
-    plannedQuarter: "Q1 2026",
+    status: "under_review",
     voteCount: 0,
     commentCount: 0,
     createdAt: "2025-11-10T00:00:00Z",
@@ -133,7 +128,6 @@ export const seedFeatures: FeatureRequest[] = [
     useCase:
       "Users want to backup their prompts or migrate from other tools.",
     status: "planned",
-    plannedQuarter: "Q1 2026",
     voteCount: 0,
     commentCount: 0,
     createdAt: "2025-12-20T00:00:00Z",

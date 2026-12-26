@@ -65,7 +65,7 @@ test.describe("Changelog Entries Display", () => {
     });
 
     await logger.step("verify first entry is marked as latest", async () => {
-      await expect(page.getByText("Latest")).toBeVisible();
+      await expect(page.getByText("Latest", { exact: true })).toBeVisible();
     });
 
     await logger.step("verify entries have titles", async () => {
@@ -203,24 +203,11 @@ test.describe("Changelog Navigation", () => {
   test("changelog is accessible from main site", async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await page.waitForLoadState("networkidle");
     });
 
-    await logger.step("scroll to footer", async () => {
-      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-    });
-
-    await logger.step("find and click changelog link", async () => {
-      // Changelog should be linked from footer or nav
-      const changelogLink = page.getByRole("link", { name: /changelog/i }).first();
-      if (await changelogLink.isVisible()) {
-        await changelogLink.click();
-        await page.waitForLoadState("networkidle");
-        expect(page.url()).toContain("/changelog");
-      } else {
-        // If no link visible, navigate directly (acceptable fallback)
-        await page.goto("/changelog");
-      }
+    await logger.step("follow the footer link", async () => {
+      await page.getByRole("contentinfo").getByRole("link", { name: "Changelog" }).click();
+      await expect(page).toHaveURL(/\/changelog$/);
     });
 
     await logger.step("verify changelog page loaded", async () => {

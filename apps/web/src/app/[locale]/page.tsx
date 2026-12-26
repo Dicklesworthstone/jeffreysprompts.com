@@ -265,6 +265,7 @@ function HomeContent() {
         promptCount={prompts.length}
         categoryCount={categories.length}
         categories={categories}
+        query={filters.query}
         onSearch={handleSearch}
         onCategorySelect={handleCategorySelect}
         selectedCategory={filters.category}

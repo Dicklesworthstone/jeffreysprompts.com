@@ -5,6 +5,7 @@
  * category pills, search callback with debounce, form submit.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { StrictMode } from "react";
 import { render, screen, fireEvent, act } from "@testing-library/react";
 import { Hero } from "./Hero";
 import type { PromptCategory } from "@jeffreysprompts/core/prompts/types";
@@ -198,6 +199,49 @@ describe("Hero", () => {
     });
 
     expect(defaultProps.onSearch).toHaveBeenCalledWith("test query");
+  });
+
+  it("shows the applied search and leaves it alone when other filters change", () => {
+    const { rerender } = render(<Hero {...defaultProps} query="plan" />, { wrapper: StrictMode });
+    expect(screen.getByLabelText("Search prompts")).toHaveValue("plan");
+
+    const nextOnSearch = vi.fn();
+    rerender(<Hero {...defaultProps} query="plan" onSearch={nextOnSearch} />);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+
+    expect(defaultProps.onSearch).not.toHaveBeenCalled();
+    expect(nextOnSearch).not.toHaveBeenCalled();
+  });
+
+  it("stays empty after the search is cleared elsewhere", () => {
+    const { rerender } = render(<Hero {...defaultProps} query="robot" />);
+    const nextOnSearch = vi.fn();
+    rerender(<Hero {...defaultProps} query="" onSearch={nextOnSearch} />);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+
+    expect(screen.getByLabelText("Search prompts")).toHaveValue("");
+    expect(nextOnSearch).not.toHaveBeenCalled();
+  });
+
+  it("keeps newer typing when an earlier search is applied, and uses the latest handler", () => {
+    const { rerender } = render(<Hero {...defaultProps} query="" />);
+    const input = screen.getByLabelText("Search prompts");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "robots" } });
+
+    const nextOnSearch = vi.fn();
+    rerender(<Hero {...defaultProps} query="robot" onSearch={nextOnSearch} />);
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+
+    expect(input).toHaveValue("robots");
+    expect(defaultProps.onSearch).not.toHaveBeenCalled();
+    expect(nextOnSearch).toHaveBeenCalledExactlyOnceWith("robots");
   });
 
   it("calls onSearch immediately on form submit", () => {

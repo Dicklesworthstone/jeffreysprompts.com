@@ -11,7 +11,6 @@ import { motion, AnimatePresence } from "framer-motion"
 import { cn } from "@/lib/utils"
 import { trackEvent } from "@/lib/analytics"
 import { buildSpotlightDestinations, searchSpotlight, type SpotlightResult } from "@/lib/spotlight-catalog"
-import { semanticRerank, type RankedResult } from "@jeffreysprompts/core/search/semantic"
 import { useRegistry } from "@/contexts/registry-context"
 import type { Prompt, PromptCategory } from "@jeffreysprompts/core/prompts/types"
 import { Badge } from "./ui/badge"
@@ -25,7 +24,6 @@ import { useWorkflowLibrary } from "@/lib/workflow-library"
 import { SAVED_WORKFLOW_LINK_EVENT } from "@/lib/workflow-handoff"
 import { usePersonalPromptLibrary } from "@/lib/personal-prompt-library"
 import { PERSONAL_PROMPT_LINK_EVENT } from "@/lib/personal-prompt-link"
-import { AgenticScan } from "./AgenticScan"
 
 const PromptDetailModal = dynamic(
   () => import("./PromptDetailModal").then((module) => module.PromptDetailModal),
@@ -81,12 +79,6 @@ const CommandIcon = ({ className }: { className?: string }) => (
   </svg>
 )
 
-const SparklesIcon = ({ className }: { className?: string }) => (
-  <svg className={cn("size-4", className)} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09zM18.259 8.715L18 9.75l-.259-1.035a3.375 3.375 0 00-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 002.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 002.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 00-2.456 2.456zM16.894 20.567L16.5 21.75l-.394-1.183a2.25 2.25 0 00-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 001.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 001.423 1.423l1.183.394-1.183.394a2.25 2.25 0 00-1.423 1.423z" />
-  </svg>
-)
-
 const StarIcon = ({ className }: { className?: string }) => (
   <svg className={cn("size-4", className)} viewBox="0 0 24 24" fill="currentColor">
     <path fillRule="evenodd" d="M10.788 3.21c.448-1.077 1.976-1.077 2.424 0l2.082 5.006 5.404.434c1.164.093 1.636 1.545.749 2.305l-4.117 3.527 1.257 5.273c.271 1.136-.964 2.033-1.96 1.425L12 18.354 7.373 21.18c-.996.608-2.231-.29-1.96-1.425l1.257-5.273-4.117-3.527c-.887-.76-.415-2.212.749-2.305l5.404-.434 2.082-5.005Z" clipRule="evenodd" />
@@ -121,7 +113,7 @@ const XIcon = ({ className }: { className?: string }) => (
 // Skeleton Component
 // ============================================================================
 
-/** Skeleton placeholder for search results during semantic reranking */
+/** Skeleton placeholder for search results */
 function SearchResultSkeleton({ index }: { index: number }) {
   return (
     <div
@@ -191,13 +183,11 @@ export function SpotlightSearch({
     prompt: Prompt
     returnFocusTo: HTMLElement | null
   } | null>(null)
-  const [isReranking, setIsReranking] = React.useState(false)
   const [selectedCategory, setSelectedCategory] = React.useState<PromptCategory | null>(null)
   const isMobile = useIsSmallScreen()
   const { success, error } = useToast()
 
-  // Persist semantic mode preference and recent searches
-  const [semanticMode, setSemanticMode] = useLocalStorage("jfp-semantic-search", false)
+  // Persist recent searches
   const [recentSearches, setRecentSearches] = useLocalStorage<string[]>("jfp-recent-searches", [])
 
   const inputRef = React.useRef<HTMLInputElement>(null)
@@ -236,126 +226,27 @@ export function SpotlightSearch({
 
   // Search when query changes
   React.useEffect(() => {
-    const searchGeneration = { cancelled: false };
-
-    async function performSearch() {
-      setSelectedKey(null);
-      // Closing clears the results before the debounce timer catches up. A
-      // quick reopen with the same query must start a fresh search even when
-      // the debounced text never changed.
-      if (!isOpen || isSearching) {
-        setResults([]);
-        setIsReranking(false);
-        return;
-      }
-      if (!debouncedQuery.trim() && !selectedCategory) {
-        if (searchGeneration.cancelled) return;
-        setResults([]);
-        setIsReranking(false);
-        return;
-      }
-
-      const text = debouncedQuery.trim();
-      const searchResults = searchSpotlight(text, {
-        limit: semanticMode ? 20 : 10,
-        promptsMap, scorerIndex, destinations,
-        category: selectedCategory ?? undefined,
-      });
-      if (!text) {
-        setResults(searchResults);
-        setIsReranking(false);
-        trackEvent("search", { queryLength: 0, resultCount: searchResults.length, source: "spotlight", semantic: false });
-        return;
-      }
-      if (searchGeneration.cancelled) return;
-
-      if (semanticMode && searchResults.length > 0) {
-        setIsReranking(true);
-        setResults(searchResults.slice(0, 10)); // Show lexical results while reranking
-
-        let timeoutId: ReturnType<typeof setTimeout> | undefined;
-        try {
-          // Convert to RankedResult format
-          const rankedResults: RankedResult[] = searchResults.map((r) => ({
-            id: r.key,
-            score: r.score,
-            text: `${r.item.title} ${r.item.description} ${r.item.tags.join(" ")}`,
-          }));
-
-          // Apply semantic reranking with hash fallback and a safety timeout
-          const rerankPromise = semanticRerank(debouncedQuery, rankedResults, {
-            topN: 20,
-            fallback: "hash",
-          });
-
-          const timeoutPromise = new Promise<RankedResult[]>((_, reject) => {
-            timeoutId = setTimeout(() => reject(new Error("rerank_timeout")), 2000);
-          });
-
-          const reranked = await Promise.race([rerankPromise, timeoutPromise]);
-          if (timeoutId) clearTimeout(timeoutId);
-
-          if (searchGeneration.cancelled) return;
-
-          // Map back to SearchResult format
-          const rerankedIds = reranked.map((r) => r.id);
-          const resultById = new Map(searchResults.map((r) => [r.key, r]));
-
-          const rerankedResults = rerankedIds
-            .map((id, idx) => {
-              const original = resultById.get(id);
-              if (!original) return null;
-              return { ...original, score: reranked[idx].score };
-            })
-            .filter((r): r is SpotlightResult => r !== null)
-            .slice(0, 10);
-          
-          if (searchGeneration.cancelled) return;
-          setResults(rerankedResults);
-          trackEvent("search", {
-            queryLength: debouncedQuery.length,
-            resultCount: rerankedResults.length,
-            source: "spotlight",
-            semantic: true,
-          });
-        } catch (err) {
-          console.warn("[SpotlightSearch] Semantic rerank failed, using BM25:", err);
-          if (searchGeneration.cancelled) return;
-          // Limit to 10 results on failure (same as non-semantic mode)
-          const fallbackResults = searchResults.slice(0, 10);
-          setResults(fallbackResults);
-          trackEvent("search", {
-            queryLength: debouncedQuery.length,
-            resultCount: fallbackResults.length,
-            source: "spotlight",
-            semantic: false, // Fell back to BM25
-          });
-        } finally {
-          if (timeoutId) clearTimeout(timeoutId);
-          if (!searchGeneration.cancelled) setIsReranking(false);
-        }
-      } else {
-        setIsReranking(false);
-        const nextResults = searchResults.slice(0, 10);
-        if (searchGeneration.cancelled) return;
-        setResults(nextResults);
-        trackEvent("search", {
-          queryLength: debouncedQuery.length,
-          resultCount: nextResults.length,
-          source: "spotlight",
-          semantic: semanticMode,
-        });
-      }
-
+    setSelectedKey(null);
+    const text = debouncedQuery.trim();
+    // Closing clears the results before the debounce timer catches up. A
+    // quick reopen with the same query must start a fresh search even when
+    // the debounced text never changed.
+    if (!isOpen || isSearching || (!text && !selectedCategory)) {
+      setResults([]);
+      return;
     }
-
-    performSearch();
-
-    return () => {
-      searchGeneration.cancelled = true;
-      setIsReranking(false);
-    };
-  }, [isOpen, isSearching, debouncedQuery, semanticMode, selectedCategory, destinations, promptsMap, scorerIndex]);
+    const nextResults = searchSpotlight(text, {
+      limit: 10,
+      promptsMap, scorerIndex, destinations,
+      category: selectedCategory ?? undefined,
+    });
+    setResults(nextResults);
+    trackEvent("search", {
+      queryLength: text ? debouncedQuery.length : 0,
+      resultCount: nextResults.length,
+      source: "spotlight",
+    });
+  }, [isOpen, isSearching, debouncedQuery, selectedCategory, destinations, promptsMap, scorerIndex]);
 
   // Global keyboard shortcut (Cmd+K / Ctrl+K)
   React.useEffect(() => {
@@ -556,44 +447,11 @@ export function SpotlightSearch({
             exit={isMobile ? { opacity: 0, y: 30 } : { opacity: 0, scale: 0.95, x: "-50%", y: -20 }}
             transition={{ type: "spring", stiffness: 400, damping: 35 }}
           >
-            <AnimatePresence>
-              {isReranking && (
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.3 }}
-                >
-                  <AgenticScan />
-                </motion.div>
-              )}
-            </AnimatePresence>
-            
             {/* Search Input */}
             <div className={cn(
               "relative flex items-center gap-3 px-4 border-b border-border/50 overflow-hidden",
               isMobile ? "py-4" : "py-3.5"
             )}>
-              {/* Scanning bar for semantic search */}
-              <AnimatePresence>
-                {isReranking && (
-                  <motion.div
-                    initial={{ x: "-100%" }}
-                    animate={{ x: "100%" }}
-                    exit={{ opacity: 0 }}
-                    transition={{
-                      duration: 1.5,
-                      repeat: Infinity,
-                      ease: "linear",
-                    }}
-                    className="absolute inset-0 z-0 pointer-events-none opacity-20 dark:opacity-10"
-                    style={{
-                      background: "linear-gradient(90deg, transparent, var(--primary), transparent)",
-                    }}
-                  />
-                )}
-              </AnimatePresence>
-
               <SearchIcon className="text-muted-foreground/70 shrink-0 relative z-10" aria-hidden="true" />
               <input
                 ref={inputRef}
@@ -615,37 +473,6 @@ export function SpotlightSearch({
                 aria-activedescendant={results[selectedIndex] ? `spotlight-result-${results[selectedIndex].key}` : undefined}
                 aria-autocomplete="list"
               />
-              {/* Semantic mode toggle */}
-              <button
-                type="button"
-                onClick={() => setSemanticMode(!semanticMode)}
-                title={semanticMode ? "Semantic search enabled" : "Enable semantic search"}
-                className={cn(
-                  "relative shrink-0 size-10 rounded-lg flex items-center justify-center transition-all duration-300 touch-manipulation z-10",
-                  semanticMode
-                    ? "text-amber-500"
-                    : "text-muted-foreground hover:text-foreground hover:bg-muted"
-                )}
-                aria-pressed={semanticMode}
-                aria-label="Toggle semantic search"
-              >
-                {semanticMode && (
-                  <motion.div
-                    layoutId="semantic-glow"
-                    className="absolute inset-0 rounded-lg bg-amber-500/10 blur-sm"
-                    animate={{
-                      scale: [1, 1.2, 1],
-                      opacity: [0.5, 0.8, 0.5],
-                    }}
-                    transition={{
-                      duration: 2,
-                      repeat: Infinity,
-                      ease: "easeInOut",
-                    }}
-                  />
-                )}
-                <SparklesIcon className={cn("size-4 relative z-10", isReranking && "animate-pulse")} />
-              </button>
               {/* Mobile: close button / Desktop: esc hint */}
               {isMobile ? (
                 <button
@@ -753,15 +580,15 @@ export function SpotlightSearch({
               )}
 
               {/* No results state */}
-              {results.length === 0 && query && !isSearching && !isReranking && (
+              {results.length === 0 && query && !isSearching && (
                 <div className="px-4 py-10 text-center" role="status">
                   <p className="text-muted-foreground">No results for &quot;{query}&quot;</p>
-                  <p className="text-sm text-muted-foreground/60 mt-1">Try different keywords or enable semantic search</p>
+                  <p className="text-sm text-muted-foreground/60 mt-1">Try different keywords</p>
                 </div>
               )}
 
-              {/* Skeleton loading state during search or semantic reranking */}
-              {results.length === 0 && (isSearching || isReranking) && query.trim() !== "" && (
+              {/* Skeleton loading state during search */}
+              {results.length === 0 && isSearching && query.trim() !== "" && (
                 <div className="py-2" role="status" aria-label="Loading search results">
                   {Array.from({ length: 5 }).map((_, i) => (
                     <SearchResultSkeleton key={i} index={i} />
@@ -834,8 +661,7 @@ export function SpotlightSearch({
                       index === selectedIndex
                         ? "bg-neutral-100 dark:bg-neutral-800/50"
                         : "hover:bg-muted/50",
-                      !("href" in result.item) && copied === result.item.id && "bg-emerald-500/10",
-                      isReranking && "opacity-70"
+                      !("href" in result.item) && copied === result.item.id && "bg-emerald-500/10"
                     ),
                   }
                   const content = <>
@@ -932,12 +758,6 @@ export function SpotlightSearch({
                 </span>
               </div>
               <div className="flex items-center gap-3">
-                {semanticMode && (
-                  <span className="flex items-center gap-1.5 text-amber-500">
-                    <SparklesIcon className={cn("size-3", isReranking && "animate-pulse")} aria-hidden="true" />
-                    {isReranking ? "Improving..." : "Semantic"}
-                  </span>
-                )}
                 <span className="hidden sm:flex items-center gap-1">
                   <CommandIcon className="size-3" aria-hidden="true" />
                   <span>K</span>

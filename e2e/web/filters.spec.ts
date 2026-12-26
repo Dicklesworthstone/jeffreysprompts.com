@@ -16,7 +16,7 @@ test.describe("Multi-Tag Filter Combinations", () => {
   test.beforeEach(async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await page.waitForLoadState("networkidle");
+      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
     });
   });
 
@@ -149,7 +149,7 @@ test.describe("Category Filter Selection", () => {
   test.beforeEach(async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await page.waitForLoadState("networkidle");
+      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
     });
   });
 
@@ -204,7 +204,7 @@ test.describe("Category Filter Selection", () => {
     await logger.step("navigate with category selected", async () => {
       // Start with a category already selected via URL
       await page.goto("/?category=ideation");
-      await page.waitForLoadState("networkidle");
+      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
     });
 
     await logger.step("verify category is selected", async () => {
@@ -251,7 +251,7 @@ test.describe("Combined Category and Tag Filtering", () => {
   test.beforeEach(async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await page.waitForLoadState("networkidle");
+      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
     });
   });
 
@@ -290,7 +290,7 @@ test.describe("Filter State via URL", () => {
   test("loads filters from URL query params", async ({ page, logger }) => {
     await logger.step("navigate with query params", async () => {
       await page.goto("/?category=ideation&tags=brainstorming");
-      await page.waitForLoadState("networkidle");
+      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
     });
 
     await logger.step("verify category is selected", async () => {
@@ -307,7 +307,7 @@ test.describe("Filter State via URL", () => {
   test("loads multiple tags from URL", async ({ page, logger }) => {
     await logger.step("navigate with multiple tags", async () => {
       await page.goto("/?tags=brainstorming,improvement");
-      await page.waitForLoadState("networkidle");
+      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
     });
 
     await logger.step("verify both tags are selected", async () => {
@@ -319,7 +319,7 @@ test.describe("Filter State via URL", () => {
   test("filter changes update browser history", async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await page.waitForLoadState("networkidle");
+      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
     });
 
     await logger.step("select a tag", async () => {
@@ -348,7 +348,7 @@ test.describe("Filter with Search", () => {
   test("can combine search with filters", async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await page.waitForLoadState("networkidle");
+      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
     });
 
     await logger.step("wait for prompts to load", async () => {
@@ -356,8 +356,8 @@ test.describe("Filter with Search", () => {
     });
 
     await logger.step("enter search query", async () => {
-      const searchInput = page.getByPlaceholder(/search/i);
-      await searchInput.fill("idea");
+      await page.getByRole("textbox", { name: "Search prompts" }).fill("idea");
+      await expect(page).toHaveURL(/q=idea/);
     });
 
     await logger.step("select a tag", async () => {
@@ -370,13 +370,37 @@ test.describe("Filter with Search", () => {
       await expect(page).toHaveURL(/tags=brainstorming/);
     });
   });
+
+  test("a cleared search stays cleared", async ({ page }) => {
+    await page.goto("/");
+    const searchInput = page.getByRole("textbox", { name: "Search prompts" });
+    await searchInput.fill("robot");
+    await expect(page).toHaveURL(/q=robot/);
+
+    await page.getByRole("button", { name: /^Clear all \d+ active filters/ }).click();
+    await expect(searchInput).toHaveValue("");
+    // The search used to come back on its own after 300 ms.
+    await page.waitForTimeout(1000);
+    await expect(page).not.toHaveURL(/q=/);
+    await expect(searchInput).toHaveValue("");
+  });
+
+  test("a linked search survives picking a category", async ({ page }) => {
+    await page.goto("/?q=plan");
+    await expect(page.getByRole("textbox", { name: "Search prompts" })).toHaveValue("plan");
+
+    await page.getByRole("group", { name: "Filter by category" }).first().getByRole("button", { name: /documentation/i }).click();
+    await expect(page).toHaveURL(/category=documentation/);
+    await page.waitForTimeout(1000);
+    await expect(page).toHaveURL(/q=plan/);
+  });
 });
 
 test.describe("Active Filter Chips", () => {
   test.beforeEach(async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await page.waitForLoadState("networkidle");
+      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
     });
   });
 
@@ -421,7 +445,7 @@ test.describe("Active Filter Chips", () => {
   test("clicking X on chip removes the filter", async ({ page, logger }) => {
     await logger.step("navigate with category filter", async () => {
       await page.goto("/?category=ideation");
-      await page.waitForLoadState("networkidle");
+      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
     });
 
     await logger.step("verify filter chip is visible", async () => {
@@ -444,7 +468,7 @@ test.describe("Active Filter Chips", () => {
   test("Clear all link removes all filters", async ({ page, logger }) => {
     await logger.step("navigate with multiple filters", async () => {
       await page.goto("/?category=ideation&tags=brainstorming");
-      await page.waitForLoadState("networkidle");
+      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
     });
 
     await logger.step("verify multiple chips visible", async () => {
@@ -468,7 +492,7 @@ test.describe("Filter Performance", () => {
   test("filter operations complete within 200ms", async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await page.waitForLoadState("networkidle");
+      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
     });
 
     await logger.step("wait for page to load", async () => {
@@ -496,7 +520,7 @@ test.describe("Filter Accessibility", () => {
   test("filter buttons are keyboard accessible", async ({ page, logger }) => {
     await logger.step("navigate to homepage", async () => {
       await page.goto("/");
-      await page.waitForLoadState("networkidle");
+      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
     });
 
     await logger.step("wait for page to load", async () => {
@@ -519,21 +543,19 @@ test.describe("Filter Accessibility", () => {
   test("clear filters button has proper aria-label", async ({ page, logger }) => {
     await logger.step("navigate with filters", async () => {
       await page.goto("/?category=ideation&tags=brainstorming");
-      await page.waitForLoadState("networkidle");
+      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
     });
 
     await logger.step("verify clear filters button has accessible label", async () => {
-      const clearButton = page.getByRole("button", { name: /clear.*filter/i });
-      await expect(clearButton).toBeVisible();
-      // The aria-label should include the count
-      await expect(clearButton).toHaveAttribute("aria-label", /clear all.*active filter/i);
+      // The label includes the count
+      await expect(page.getByRole("button", { name: "Clear all 2 active filters" })).toBeVisible();
     });
   });
 
   test("filter chips have proper aria-labels for removal", async ({ page, logger }) => {
     await logger.step("navigate with category filter", async () => {
       await page.goto("/?category=ideation");
-      await page.waitForLoadState("networkidle");
+      await expect(page.getByRole("heading", { name: "The Idea Wizard" })).toBeVisible({ timeout: 15000 });
     });
 
     await logger.step("verify remove button has accessible label", async () => {

@@ -19,6 +19,7 @@ const resourceLinks = [
   { href: "/help", label: "Help Center" },
   { href: "/contact", label: "Contact Support" },
   { href: "/how_it_was_made", label: "How It Was Made" },
+  { href: "/changelog", label: "Changelog" },
   { href: "/docs/api", label: "API" },
   { href: "https://github.com/Dicklesworthstone/jeffreysprompts.com", label: "Documentation", external: true },
 ];

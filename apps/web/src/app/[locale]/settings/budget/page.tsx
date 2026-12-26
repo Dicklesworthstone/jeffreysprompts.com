@@ -23,7 +23,6 @@ type BudgetSettings = {
   monthlyCapUsd: number | null;
   perRunCapUsd: number | null;
   alertsEnabled: boolean;
-  hardStopEnabled: boolean;
   updatedAt: string | null;
 };
 
@@ -44,7 +43,6 @@ const DEFAULT_SETTINGS: BudgetSettings = {
   monthlyCapUsd: null,
   perRunCapUsd: null,
   alertsEnabled: true,
-  hardStopEnabled: false,
   updatedAt: null,
 };
 
@@ -202,7 +200,6 @@ export default function BudgetSettingsPage() {
   const [monthlyCapInput, setMonthlyCapInput] = useState("");
   const [perRunCapInput, setPerRunCapInput] = useState("");
   const [alertsEnabled, setAlertsEnabled] = useState(true);
-  const [hardStopEnabled, setHardStopEnabled] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [alertLog, setAlertLog] = useState<BudgetAlertEntry[]>([]);
@@ -215,7 +212,6 @@ export default function BudgetSettingsPage() {
     setMonthlyCapInput(formatCurrency(settings.monthlyCapUsd));
     setPerRunCapInput(formatCurrency(settings.perRunCapUsd));
     setAlertsEnabled(settings.alertsEnabled);
-    setHardStopEnabled(settings.hardStopEnabled);
     setLastUpdated(settings.updatedAt);
     setAlertLog(loadAlertLog());
     setLoaded(true);
@@ -272,9 +268,8 @@ export default function BudgetSettingsPage() {
       `jfp config set budgets.monthlyCapUsd ${monthlyValue ?? "null"}`,
       `jfp config set budgets.perRunCapUsd ${perRunValue ?? "null"}`,
       `jfp config set budgets.alertsEnabled ${alertsEnabled}`,
-      `jfp config set budgets.hardStopEnabled ${hardStopEnabled}`,
     ];
-  }, [monthlyCapValue, perRunCapValue, alertsEnabled, hardStopEnabled]);
+  }, [monthlyCapValue, perRunCapValue, alertsEnabled]);
 
   const handleSave = () => {
     if (!canSave) {
@@ -286,7 +281,6 @@ export default function BudgetSettingsPage() {
       monthlyCapUsd: monthlyCapValue ?? null,
       perRunCapUsd: perRunCapValue ?? null,
       alertsEnabled,
-      hardStopEnabled,
       updatedAt: new Date().toISOString(),
     };
 
@@ -300,7 +294,6 @@ export default function BudgetSettingsPage() {
     setMonthlyCapInput("");
     setPerRunCapInput("");
     setAlertsEnabled(DEFAULT_SETTINGS.alertsEnabled);
-    setHardStopEnabled(DEFAULT_SETTINGS.hardStopEnabled);
     setLastUpdated(null);
     success("Budget settings cleared", "Local overrides removed.");
   };
@@ -355,13 +348,13 @@ export default function BudgetSettingsPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <Info className="h-4 w-4 text-sky-500" />
-              Local-only preview
+              Kept in this browser
             </CardTitle>
           </CardHeader>
           <CardContent className="text-sm text-muted-foreground">
-            These settings are stored locally in your browser until the Pro backend is ready.
-            You can already use them alongside <span className="font-mono">jfp cost</span> to
-            estimate usage.
+            These settings stay on this device. To have{" "}
+            <span className="font-mono">jfp cost</span> warn you about them, which needs a Pro
+            account, run the commands under &ldquo;Sync to CLI&rdquo;.
           </CardContent>
         </Card>
 
@@ -417,15 +410,6 @@ export default function BudgetSettingsPage() {
                 </p>
               </div>
               <Switch checked={alertsEnabled} onCheckedChange={setAlertsEnabled} />
-            </div>
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <p className="font-medium text-foreground">Hard stop on overage</p>
-                <p className="text-sm text-muted-foreground">
-                  Block runs when you hit the monthly cap (backend required).
-                </p>
-              </div>
-              <Switch checked={hardStopEnabled} onCheckedChange={setHardStopEnabled} />
             </div>
           </CardContent>
         </Card>

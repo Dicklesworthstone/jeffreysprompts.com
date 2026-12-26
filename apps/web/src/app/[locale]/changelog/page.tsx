@@ -25,6 +25,39 @@ interface ChangelogEntry {
 
 const changelog: ChangelogEntry[] = [
   {
+    version: "1.1.0",
+    date: "December 2026",
+    title: "Premium Library in the Terminal",
+    description: "Pro subscribers using jfp 1.0.4 should update: several Premium commands fail there.",
+    changes: [
+      { type: "fixed", text: "jfp list, search, save, notes and collections reach your Premium library again" },
+      { type: "fixed", text: "jfp logout --revoke ends the session on the server, and says so only when it has" },
+      { type: "new", text: "jfp workflows lists, fills in and exports ordered prompt chains" },
+      { type: "new", text: "Synced prompts can be listed and searched offline" },
+      { type: "new", text: "jfp unsave, plus personal labels and ratings on saved prompts" },
+      { type: "improved", text: "jfp update-cli tries the downloaded program before replacing the running one" },
+    ],
+  },
+  {
+    version: "1.0.4",
+    date: "November 2026",
+    title: "Reliable Output in Pipes",
+    changes: [
+      { type: "fixed", text: "Long output from show, export and render is no longer cut off in a pipe" },
+      { type: "fixed", text: "jfp sync reports prompts that were removed" },
+      { type: "fixed", text: "The macOS download runs on Apple Silicon without a signing error" },
+    ],
+  },
+  {
+    version: "1.0.3",
+    date: "July 2026",
+    title: "Browser Sign-in Works Again",
+    changes: [
+      { type: "fixed", text: "jfp login completes in the browser again" },
+      { type: "improved", text: "The sign-in answer is checked, so another page cannot fake it" },
+    ],
+  },
+  {
     version: "0.9.0",
     date: "January 2026",
     title: "Admin Dashboard & Enhanced CLI",

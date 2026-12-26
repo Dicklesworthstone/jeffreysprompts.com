@@ -11,7 +11,7 @@
  * - Staggered entrance animations for visual flow
  */
 
-import { useState, useCallback, useMemo, useRef, useEffect } from "react";
+import { useState, useCallback, useMemo, useRef, useEffect, useEffectEvent } from "react";
 import { Search, Sparkles, LayoutGrid, Zap, Star } from "lucide-react";
 import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
@@ -25,6 +25,8 @@ interface HeroProps {
   promptCount: number;
   categoryCount: number;
   categories: PromptCategory[];
+  /** The search currently applied to the page */
+  query?: string;
   onSearch?: (query: string) => void;
   onCategorySelect?: (category: PromptCategory | null) => void;
   selectedCategory?: PromptCategory | null;
@@ -34,14 +36,22 @@ export function Hero({
   promptCount,
   categoryCount,
   categories,
+  query = "",
   onSearch,
   onCategorySelect,
   selectedCategory,
 }: HeroProps) {
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(query);
+  const [appliedQuery, setAppliedQuery] = useState(query);
   const [isSearchFocused, setIsSearchFocused] = useState(false);
   const searchDebounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const hasMounted = useRef(false);
+
+  // Follow a search that was cleared or changed elsewhere, but never replace
+  // text while it is being typed.
+  if (query !== appliedQuery) {
+    setAppliedQuery(query);
+    if (!isSearchFocused) setSearchQuery(query);
+  }
 
   // Stable callbacks for category pills - avoids new function per pill per render
   const categoryClickHandlers = useMemo(() => {
@@ -60,27 +70,21 @@ export function Hero({
         ? "⌘"
         : "Ctrl";
 
+  // Only typed text may start a search. Reacting to a new onSearch as well
+  // brought cleared searches back, since every filter change creates one.
+  const applyTypedQuery = useEffectEvent(() => {
+    if (searchQuery !== query) onSearch?.(searchQuery);
+  });
+
   useEffect(() => {
-    if (!onSearch) return;
-    if (!hasMounted.current) {
-      hasMounted.current = true;
-      return;
-    }
-
-    if (searchDebounceTimer.current) {
-      clearTimeout(searchDebounceTimer.current);
-    }
-
-    searchDebounceTimer.current = setTimeout(() => {
-      onSearch(searchQuery);
-    }, 300);
+    searchDebounceTimer.current = setTimeout(() => applyTypedQuery(), 300);
 
     return () => {
       if (searchDebounceTimer.current) {
         clearTimeout(searchDebounceTimer.current);
       }
     };
-  }, [searchQuery, onSearch]);
+  }, [searchQuery]);
 
   const handleSearchSubmit = useCallback(
     (e: React.FormEvent) => {

@@ -141,7 +141,7 @@ describe("SpotlightSearch", () => {
     });
   });
 
-  it("has semantic mode toggle button", async () => {
+  it("offers no semantic switch, since no model runs in the browser", async () => {
     render(<SpotlightSearch />);
 
     await act(async () => {
@@ -158,8 +158,7 @@ describe("SpotlightSearch", () => {
       expect(screen.getByRole("dialog")).toBeInTheDocument();
     });
 
-    // Check for semantic toggle
-    expect(screen.getByRole("button", { name: /toggle semantic search/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /semantic/i })).not.toBeInTheDocument();
   });
 });
 
@@ -236,7 +235,8 @@ describe("Spotlight template copying from the live catalog", () => {
     const { user, trigger } = await openCatalogSearch(catalogTemplate);
     await navigator.clipboard.writeText("Keep previous clipboard");
     await user.click(screen.getByRole("button", { name: `Copy "${catalogTemplate.title}" to clipboard` }));
-    const dialog = await screen.findByRole("dialog", { name: catalogTemplate.title });
+    // The editor is a separate download, so allow for a slow machine.
+    const dialog = await screen.findByRole("dialog", { name: catalogTemplate.title }, { timeout: 10000 });
     expect(screen.queryByRole("dialog", { name: "Search prompts" })).not.toBeInTheDocument();
     expect(await navigator.clipboard.readText()).toBe("Keep previous clipboard");
     fireEvent.change(within(dialog).getByLabelText(/Project/), { target: { value: "Filled project" } });
