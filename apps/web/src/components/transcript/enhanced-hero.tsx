@@ -166,12 +166,7 @@ export function EnhancedHero({
         className="relative z-10 max-w-5xl mx-auto px-4 sm:px-6 text-center"
       >
         {/* Badge */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={inView ? { opacity: 1, y: 0 } : {}}
-          transition={{ delay: 0.1 }}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-violet-100 dark:bg-violet-900/30 mb-8"
-        >
+        <div className="animate-fade-in-up inline-flex items-center gap-2 px-4 py-2 rounded-full bg-violet-100 dark:bg-violet-900/30 mb-8">
           <motion.div
             animate={{ rotate: [0, 360] }}
             transition={{ duration: 4, repeat: Infinity, ease: "linear" }}
@@ -181,15 +176,10 @@ export function EnhancedHero({
           <span className="text-sm font-medium text-violet-700 dark:text-violet-300">
             Complete Development Session
           </span>
-        </motion.div>
+        </div>
 
         {/* Main headline */}
-        <motion.h1
-          initial={{ opacity: 0, y: 30 }}
-          animate={inView ? { opacity: 1, y: 0 } : {}}
-          transition={{ delay: 0.2, duration: 0.6 }}
-          className="text-4xl sm:text-5xl md:text-6xl lg:text-7xl font-bold tracking-tight mb-6"
-        >
+        <h1 className="animate-fade-in-up stagger-2 text-4xl sm:text-5xl md:text-6xl lg:text-7xl font-bold tracking-tight mb-6">
           <span className="text-neutral-900 dark:text-neutral-100">Built in a </span>
           <span className="relative">
             <span className="relative z-10 text-transparent bg-clip-text bg-gradient-to-r from-violet-600 via-purple-600 to-blue-600 dark:from-violet-400 dark:via-purple-400 dark:to-blue-400">
@@ -203,18 +193,13 @@ export function EnhancedHero({
               className="absolute -bottom-1 left-0 right-0 h-3 bg-violet-200/60 dark:bg-violet-800/30 -z-0 origin-left"
             />
           </span>
-        </motion.h1>
+        </h1>
 
         {/* Subheadline */}
-        <motion.p
-          initial={{ opacity: 0, y: 20 }}
-          animate={inView ? { opacity: 1, y: 0 } : {}}
-          transition={{ delay: 0.4 }}
-          className="text-lg sm:text-xl md:text-2xl text-neutral-600 dark:text-neutral-400 max-w-3xl mx-auto mb-10 leading-relaxed"
-        >
+        <p className="animate-fade-in-up stagger-4 text-lg sm:text-xl md:text-2xl text-neutral-600 dark:text-neutral-400 max-w-3xl mx-auto mb-10 leading-relaxed">
           The complete, unedited Claude Code session that designed, planned, and
           shipped this entire platform—from first prompt to production deploy.
-        </motion.p>
+        </p>
 
         {/* Duration badge - large */}
         <motion.div

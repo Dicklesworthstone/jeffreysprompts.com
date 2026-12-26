@@ -330,7 +330,7 @@ function PromptDetails({ prompt }: { prompt: Prompt }) {
         <div className="flex items-center gap-2 mb-2">
           <Badge variant="secondary">{prompt.category}</Badge>
           {prompt.featured && (
-            <Badge className="bg-amber-500/20 text-amber-600">
+            <Badge className="bg-amber-500/20 text-amber-800 dark:text-amber-400">
               <Sparkles className="h-3 w-3 mr-1" />
               Featured
             </Badge>

@@ -129,15 +129,9 @@ export function CommunityPromptCard({
   }, [prompt, onClick]);
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{
-        duration: 0.3,
-        delay: prefersReducedMotion ? 0 : Math.min(index * 0.03, 0.15),
-        ease: [0.25, 0.1, 0.25, 1],
-      }}
-      className="h-full"
+    <div
+      style={{ animationDelay: `${Math.min(index * 30, 150)}ms` }}
+      className="animate-fade-in-up h-full"
     >
       <Card
         data-testid="community-prompt-card"
@@ -216,13 +210,13 @@ export function CommunityPromptCard({
             {prompt.tags.slice(0, 2).map((tag) => (
               <span
                 key={tag}
-                className="text-xs font-medium text-neutral-500 dark:text-neutral-500 bg-neutral-100 dark:bg-neutral-800/70 px-2 py-0.5 rounded-md"
+                className="text-xs font-medium text-neutral-600 dark:text-neutral-400 bg-neutral-100 dark:bg-neutral-800/70 px-2 py-0.5 rounded-md"
               >
                 {tag}
               </span>
             ))}
             {prompt.tags.length > 2 && (
-              <span className="text-xs text-neutral-400 dark:text-neutral-500 px-1.5 py-0.5">
+              <span className="text-xs text-neutral-500 dark:text-neutral-400 px-1.5 py-0.5">
                 +{prompt.tags.length - 2}
               </span>
             )}
@@ -251,7 +245,7 @@ export function CommunityPromptCard({
 
             {/* Actions Row */}
             <div className="flex items-center justify-between">
-              <span className="text-xs text-neutral-400">
+              <span className="text-xs text-neutral-500 dark:text-neutral-400">
                 {hasMounted ? formatDateRelative(prompt.createdAt) : formatDateAbsolute(prompt.createdAt)}
               </span>
 
@@ -311,7 +305,7 @@ export function CommunityPromptCard({
           </div>
         </CardFooter>
       </Card>
-    </motion.div>
+    </div>
   );
 }
 

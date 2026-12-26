@@ -94,6 +94,10 @@ html.theme-transitioning *::after {
   to { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes letter-drop {
+  from { opacity: 0; transform: translateY(40px) rotateX(-90deg); }
+}
+
 /* --- SLIDE --- */
 @keyframes slide-in-up {
   from { transform: translateY(100%); }
@@ -903,7 +907,12 @@ html.theme-transitioning *::after {
   }
 
   .animate-fade-in-up {
-    animation: fade-in-up var(--duration-normal) var(--ease-out) both;
+    /* Not "forwards": a kept transform would trap menus opened inside the element. */
+    animation: fade-in-up var(--duration-normal) var(--ease-out) backwards;
+  }
+
+  .animate-letter-drop {
+    animation: letter-drop 450ms cubic-bezier(0.34, 1.3, 0.64, 1) backwards;
   }
 
   /* --- Slide --- */
@@ -3358,7 +3367,8 @@ html.theme-transitioning *::after {
   }
 
   .stagger-1, .stagger-2, .stagger-3, .stagger-4,
-  .stagger-5, .stagger-6, .stagger-7, .stagger-8 {
+  .stagger-5, .stagger-6, .stagger-7, .stagger-8,
+  .animate-fade-in-up, .animate-letter-drop {
     animation-delay: 0ms !important;
   }
 

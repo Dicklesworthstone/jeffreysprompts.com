@@ -135,7 +135,7 @@ test.describe("Network Failures - Static Asset Handling", () => {
 
     await logger.step("verify core UI is functional", async () => {
       // Navigation should still work
-      const nav = page.locator("nav");
+      const nav = page.locator("nav").first();
       await expect(nav).toBeVisible({ timeout: 10000 });
 
       // Main content area should render

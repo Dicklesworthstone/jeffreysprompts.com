@@ -77,19 +77,19 @@ const difficultyConfig: Record<
   beginner: {
     label: "Beginner",
     icon: BookOpen,
-    color: "text-emerald-600 dark:text-emerald-400",
+    color: "text-emerald-700 dark:text-emerald-400",
     bgColor: "bg-emerald-50 dark:bg-emerald-950/30",
   },
   intermediate: {
     label: "Intermediate",
     icon: GraduationCap,
-    color: "text-amber-600 dark:text-amber-400",
+    color: "text-amber-700 dark:text-amber-400",
     bgColor: "bg-amber-50 dark:bg-amber-950/30",
   },
   advanced: {
     label: "Advanced",
     icon: Rocket,
-    color: "text-rose-600 dark:text-rose-400",
+    color: "text-rose-700 dark:text-rose-400",
     bgColor: "bg-rose-50 dark:bg-rose-950/30",
   },
 };
@@ -338,13 +338,13 @@ export const PromptCardPure = memo(function PromptCardPure({
                 <motion.span
                   key={tag}
                   whileHover={enableTilt ? { scale: 1.05 } : undefined}
-                  className="text-xs font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-500 bg-neutral-100/80 dark:bg-neutral-800/80 px-2 py-1 rounded-md border border-neutral-200/30 dark:border-neutral-700/30"
+                  className="text-xs font-bold uppercase tracking-wider text-neutral-600 dark:text-neutral-400 bg-neutral-100/80 dark:bg-neutral-800/80 px-2 py-1 rounded-md border border-neutral-200/30 dark:border-neutral-700/30"
                 >
                   {tag}
                 </motion.span>
               ))}
               {hiddenTagCount > 0 && (
-                <span className="text-xs font-bold text-neutral-400 dark:text-neutral-500 px-1 py-1">
+                <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400 px-1 py-1">
                   +{hiddenTagCount}
                 </span>
               )}
@@ -365,7 +365,7 @@ export const PromptCardPure = memo(function PromptCardPure({
               </div>
 
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-4 text-xs font-medium text-neutral-400 dark:text-neutral-500">
+                <div className="flex items-center gap-4 text-xs font-medium text-neutral-500 dark:text-neutral-400">
                   {prompt.estimatedTokens && (
                     <div className="flex items-center gap-1.5 group/stat">
                       <Zap className="w-3.5 h-3.5 text-amber-500 group-hover/stat:scale-110 transition-transform" />

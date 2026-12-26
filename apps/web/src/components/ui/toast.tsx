@@ -415,6 +415,7 @@ function ToastContainer({ toasts, removeToast }: { toasts: Toast[]; removeToast:
         "flex flex-col items-end gap-2",
         "max-h-[calc(100vh-2rem)]"
       )}
+      role="region"
       aria-live="polite"
       aria-label="Notifications"
     >

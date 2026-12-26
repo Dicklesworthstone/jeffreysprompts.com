@@ -14,54 +14,8 @@ import type { PromptCategory } from "@jeffreysprompts/core/prompts/types";
 // Mocks
 // ---------------------------------------------------------------------------
 
-vi.mock("framer-motion", () => ({
-  motion: {
-    div: ({ children, ...props }: Record<string, unknown>) => {
-      const {
-        initial,
-        animate,
-        exit,
-        transition,
-        whileInView,
-        viewport,
-        whileHover,
-        whileTap,
-        ...rest
-      } = props;
-      return <div {...rest}>{children as React.ReactNode}</div>;
-    },
-    p: ({ children, ...props }: Record<string, unknown>) => {
-      const { initial, animate, transition, ...rest } = props;
-      return <p {...rest}>{children as React.ReactNode}</p>;
-    },
-    form: ({
-      children,
-      onSubmit,
-      ...props
-    }: Record<string, unknown> & { onSubmit?: (e: React.FormEvent) => void }) => {
-      const { initial, animate, transition, ...rest } = props;
-      return (
-        <form onSubmit={onSubmit} {...rest}>
-          {children as React.ReactNode}
-        </form>
-      );
-    },
-  },
-  AnimatePresence: ({ children }: { children: React.ReactNode }) => (
-    <>{children}</>
-  ),
-}));
-
 vi.mock("./HeroBackground", () => ({
   HeroBackground: () => <div data-testid="hero-bg" />,
-}));
-
-vi.mock("./CharacterReveal", () => ({
-  CharacterReveal: ({ text }: { text: string }) => <span>{text}</span>,
-}));
-
-vi.mock("./AnimatedCounter", () => ({
-  AnimatedCounter: ({ value }: { value: number }) => <span>{value}</span>,
 }));
 
 vi.mock("./MagneticButton", () => ({

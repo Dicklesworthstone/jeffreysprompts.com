@@ -129,16 +129,10 @@ export function BundleCard({ bundle, index = 0, unavailable = false }: BundleCar
   );
 
   return (
-    <motion.div
+    <div
       ref={cardRef}
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{
-        duration: 0.5,
-        delay: prefersReducedMotion ? 0 : Math.min(index * 0.05, 0.25),
-        ease: [0.23, 1, 0.32, 1],
-      }}
-      className="h-full perspective-1000"
+      style={{ animationDelay: `${Math.min(index * 50, 250)}ms` }}
+      className="animate-fade-in-up h-full perspective-1000"
       onMouseEnter={enableTilt ? () => setIsHovered(true) : undefined}
       onMouseLeave={enableTilt ? () => {
         setIsHovered(false);
@@ -210,7 +204,7 @@ export function BundleCard({ bundle, index = 0, unavailable = false }: BundleCar
                 <motion.span
                   key={id}
                   whileHover={{ scale: 1.05 }}
-                  className="text-xs font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-500 bg-neutral-100 dark:bg-neutral-800 px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-700"
+                  className="text-xs font-bold uppercase tracking-wider text-neutral-600 dark:text-neutral-400 bg-neutral-100 dark:bg-neutral-800 px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-700"
                 >
                   {id}
                 </motion.span>
@@ -276,7 +270,7 @@ export function BundleCard({ bundle, index = 0, unavailable = false }: BundleCar
           </CardFooter>
         </Card>
       </motion.div>
-    </motion.div>
+    </div>
   );
 }
 

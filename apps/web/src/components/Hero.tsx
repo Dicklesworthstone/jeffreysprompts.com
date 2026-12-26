@@ -6,19 +6,16 @@
  * Design principles:
  * - GPU-accelerated animated background (HeroBackground)
  * - Dramatic text reveal (CharacterReveal)
- * - Life-like animated statistics (AnimatedCounter)
  * - Highly interactive magnetic elements (MagneticButton)
- * - Staggered entrance animations for visual flow
+ * - Staggered entrance animations in CSS, so nothing waits for the scripts to load
  */
 
 import { useState, useCallback, useMemo, useRef, useEffect, useEffectEvent, useSyncExternalStore } from "react";
 import { Search, Sparkles, LayoutGrid, Zap, Star } from "lucide-react";
-import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import type { PromptCategory } from "@jeffreysprompts/core/prompts/types";
 import { HeroBackground } from "./HeroBackground";
 import { CharacterReveal } from "./CharacterReveal";
-import { AnimatedCounter } from "./AnimatedCounter";
 import { MagneticButton } from "./MagneticButton";
 
 interface HeroProps {
@@ -102,55 +99,33 @@ export function Hero({
       <div className="container-wide px-4 sm:px-6 lg:px-8 relative z-10">
         <div className="text-center max-w-full sm:max-w-4xl mx-auto">
           {/* Enhanced Badge */}
-          <motion.div
-            initial={{ opacity: 0, scale: 0.9 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 0.5, ease: "easeOut" }}
-            className="inline-flex items-center gap-2 px-4 py-2 mb-8 rounded-full bg-white/40 dark:bg-neutral-800/40 backdrop-blur-md border border-neutral-200/50 dark:border-neutral-700/50 shadow-sm"
-          >
+          <div className="animate-fade-in-up inline-flex items-center gap-2 px-4 py-2 mb-8 rounded-full bg-white/40 dark:bg-neutral-800/40 backdrop-blur-md border border-neutral-200/50 dark:border-neutral-700/50 shadow-sm">
             <Sparkles className="w-4 h-4 text-amber-500 animate-pulse" />
             <span className="text-sm font-medium text-neutral-600 dark:text-neutral-300">
               Curated prompts for agentic excellence
             </span>
-          </motion.div>
+          </div>
 
           {/* Main headline - dramatic reveal */}
           <h1 className="text-3xl sm:text-5xl md:text-6xl lg:text-7xl font-bold tracking-tight text-neutral-900 dark:text-white mb-6 leading-[1.1]">
-            <CharacterReveal
-              text="Jeffrey's Prompts"
-              preset="cascade"
-              stagger={0.04}
-              className="justify-center"
-            />
+            <CharacterReveal text="Jeffrey's Prompts" />
           </h1>
 
           {/* Tagline - smooth fade in */}
-          <motion.p
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6, delay: 0.6 }}
-            className="text-lg sm:text-2xl text-neutral-600 dark:text-neutral-400 mb-12 max-w-full sm:max-w-2xl mx-auto leading-relaxed"
-          >
+          <p className="animate-fade-in-up stagger-1 text-lg sm:text-2xl text-neutral-600 dark:text-neutral-400 mb-12 max-w-full sm:max-w-2xl mx-auto leading-relaxed">
             Battle-tested patterns for Claude, GPT, and the next generation of AI coding assistants.
-          </motion.p>
+          </p>
 
-          {/* Stats - animated numbers with icons */}
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6, delay: 0.8 }}
-            className="flex flex-wrap items-center justify-center gap-8 sm:gap-16 mb-12"
-          >
+          {/* Stats */}
+          <div className="animate-fade-in-up stagger-3 flex flex-wrap items-center justify-center gap-8 sm:gap-16 mb-12">
             <div className="flex flex-col items-center gap-1 group">
               <div className="flex items-center gap-2">
                 <LayoutGrid className="w-5 h-5 text-indigo-500 group-hover:scale-110 transition-transform" />
-                <AnimatedCounter
-                  value={promptCount}
-                  className="text-3xl sm:text-4xl font-bold text-neutral-900 dark:text-white"
-                  delay={1}
-                />
+                <div className="text-3xl sm:text-4xl font-bold text-neutral-900 dark:text-white">
+                  {promptCount}
+                </div>
               </div>
-              <div className="text-sm font-medium text-neutral-500 dark:text-neutral-500 uppercase tracking-widest">
+              <div className="text-sm font-medium text-neutral-500 dark:text-neutral-400 uppercase tracking-widest">
                 Prompts
               </div>
             </div>
@@ -160,13 +135,11 @@ export function Hero({
             <div className="flex flex-col items-center gap-1 group">
               <div className="flex items-center gap-2">
                 <Zap className="w-5 h-5 text-amber-500 group-hover:scale-110 transition-transform" />
-                <AnimatedCounter
-                  value={categoryCount}
-                  className="text-3xl sm:text-4xl font-bold text-neutral-900 dark:text-white"
-                  delay={1.2}
-                />
+                <div className="text-3xl sm:text-4xl font-bold text-neutral-900 dark:text-white">
+                  {categoryCount}
+                </div>
               </div>
-              <div className="text-sm font-medium text-neutral-500 dark:text-neutral-500 uppercase tracking-widest">
+              <div className="text-sm font-medium text-neutral-500 dark:text-neutral-400 uppercase tracking-widest">
                 Categories
               </div>
             </div>
@@ -180,19 +153,16 @@ export function Hero({
                   Free
                 </div>
               </div>
-              <div className="text-sm font-medium text-neutral-500 dark:text-neutral-500 uppercase tracking-widest">
+              <div className="text-sm font-medium text-neutral-500 dark:text-neutral-400 uppercase tracking-widest">
                 Forever
               </div>
             </div>
-          </motion.div>
+          </div>
 
           {/* Search bar - refined with focus effects */}
-          <motion.form
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6, delay: 1 }}
+          <form
             onSubmit={handleSearchSubmit}
-            className="max-w-full sm:max-w-2xl mx-auto mb-12"
+            className="animate-fade-in-up stagger-5 max-w-full sm:max-w-2xl mx-auto mb-12"
           >
             <div className="relative group">
               <Search className={cn(
@@ -220,7 +190,7 @@ export function Hero({
                 )}
               />
               <div
-                className="absolute right-5 top-1/2 -translate-y-1/2 hidden sm:flex items-center gap-1 text-xs text-neutral-400"
+                className="absolute right-5 top-1/2 -translate-y-1/2 hidden sm:flex items-center gap-1 text-xs text-neutral-600 dark:text-neutral-300"
               >
                 <kbd className="px-2 py-1 rounded bg-neutral-100/80 dark:bg-neutral-700/80 border border-neutral-200 dark:border-neutral-600 font-mono shadow-sm">
                   {modifierKey}
@@ -230,15 +200,10 @@ export function Hero({
                 </kbd>
               </div>
             </div>
-          </motion.form>
+          </form>
 
           {/* Category pills - using MagneticButton for premium feel */}
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 1, delay: 1.2 }}
-            className="overflow-x-auto scrollbar-hide -mx-4 px-4 pb-4"
-          >
+          <div className="animate-fade-in stagger-7 overflow-x-auto scrollbar-hide -mx-4 px-4 pb-4">
             <div
               role="group"
               aria-label="Filter by category"
@@ -279,23 +244,14 @@ export function Hero({
                 </MagneticButton>
               ))}
             </div>
-          </motion.div>
+          </div>
         </div>
       </div>
 
       {/* Subtle indicator for more content */}
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ delay: 2, duration: 1 }}
-        className="absolute bottom-8 left-1/2 -translate-x-1/2 hidden lg:block"
-      >
-        <motion.div
-          animate={{ y: [0, 8, 0] }}
-          transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
-          className="w-1 h-12 rounded-full bg-gradient-to-b from-indigo-500/50 to-transparent"
-        />
-      </motion.div>
+      <div className="animate-fade-in stagger-8 absolute bottom-8 left-1/2 -translate-x-1/2 hidden lg:block">
+        <div className="animate-bounce-subtle w-1 h-12 rounded-full bg-gradient-to-b from-indigo-500/50 to-transparent" />
+      </div>
     </section>
   );
 }

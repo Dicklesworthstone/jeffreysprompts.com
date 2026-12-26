@@ -133,12 +133,7 @@ export default function SwapMeetPage() {
       <section className="relative overflow-hidden border-b border-neutral-200 dark:border-neutral-800">
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-violet-100/50 via-transparent to-transparent dark:from-violet-900/20" />
         <div className="relative mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5 }}
-            className="text-center"
-          >
+          <div className="animate-fade-in-up text-center">
             <div className="mb-4 inline-flex items-center gap-2 rounded-full bg-violet-100 px-4 py-1.5 text-sm font-medium text-violet-700 dark:bg-violet-900/30 dark:text-violet-300">
               <Users className="h-4 w-4" />
               Sample templates
@@ -149,15 +144,10 @@ export default function SwapMeetPage() {
             <p className="mx-auto max-w-2xl text-lg text-neutral-600 dark:text-neutral-400">
               A place to swap prompts. It starts with these samples from us; send in your own from the Contribute page.
             </p>
-          </motion.div>
+          </div>
 
           {/* Search Bar */}
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.1 }}
-            className="mx-auto mt-8 max-w-2xl"
-          >
+          <div className="animate-fade-in-up stagger-2 mx-auto mt-8 max-w-2xl">
             <div className="relative">
               <Search className="pointer-events-none absolute left-4 top-1/2 z-10 h-5 w-5 -translate-y-1/2 text-neutral-400" />
               <Input
@@ -168,20 +158,15 @@ export default function SwapMeetPage() {
                 className="h-14 w-full rounded-xl border-neutral-200 bg-white pl-12 pr-4 text-lg shadow-sm dark:border-neutral-700 dark:bg-neutral-800"
               />
             </div>
-          </motion.div>
+          </div>
 
           {/* Quick Stats */}
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.2 }}
-            className="mt-8 flex flex-wrap items-center justify-center gap-6 text-sm text-neutral-600 dark:text-neutral-400"
-          >
+          <div className="animate-fade-in-up stagger-4 mt-8 flex flex-wrap items-center justify-center gap-6 text-sm text-neutral-600 dark:text-neutral-400">
             <div className="flex items-center gap-2">
               <span className="font-semibold text-neutral-900 dark:text-white">{communityPrompts.length}</span>
               Templates
             </div>
-          </motion.div>
+          </div>
         </div>
       </section>
 

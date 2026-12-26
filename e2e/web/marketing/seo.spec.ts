@@ -43,8 +43,11 @@ test.describe("Homepage SEO", () => {
 
   test("page has canonical URL", async ({ page, logger }) => {
     await logger.step("verify canonical link exists", async () => {
-      const canonical = page.locator('link[rel="canonical"]');
-      await expect(canonical).toHaveAttribute("href", /jeffreysprompts\.com/);
+      const canonical = page.locator('head link[rel="canonical"]');
+      await expect(canonical).toHaveAttribute("href", "https://jeffreysprompts.com/");
+
+      await page.goto("/bundles?utm_source=test");
+      await expect(canonical).toHaveAttribute("href", "https://jeffreysprompts.com/bundles");
     });
   });
 
@@ -213,7 +216,7 @@ test.describe("Sitemap and Robots", () => {
     await logger.step("verify robots.txt allows crawling", async () => {
       const content = await page.content();
       // Should allow crawling of main content
-      expect(content).toContain("User-agent:");
+      expect(content).toMatch(/User-agent:/i);
     });
   });
 

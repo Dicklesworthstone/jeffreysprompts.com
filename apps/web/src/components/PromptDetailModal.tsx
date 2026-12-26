@@ -277,7 +277,7 @@ export function PromptDetailModal({
             {prompt.category}
           </Badge>
           {prompt.featured && (
-            <Badge className="gap-2 text-xs font-bold bg-gradient-to-r from-amber-500/20 to-orange-500/20 text-amber-600 dark:text-amber-400 border-amber-400/30 dark:border-amber-500/30 px-3 py-1">
+            <Badge className="gap-2 text-xs font-bold bg-gradient-to-r from-amber-500/20 to-orange-500/20 text-amber-800 dark:text-amber-400 border-amber-400/30 dark:border-amber-500/30 px-3 py-1">
               <Sparkles className="w-3.5 h-3.5" />
               Featured
             </Badge>
@@ -304,7 +304,7 @@ export function PromptDetailModal({
           {prompt.tags.map((tag) => (
             <span
               key={tag}
-              className="text-xs uppercase tracking-widest font-bold text-neutral-500 dark:text-neutral-500 bg-neutral-100 dark:bg-neutral-800 px-2.5 py-1 rounded-md border border-neutral-200 dark:border-neutral-700"
+              className="text-xs uppercase tracking-widest font-bold text-neutral-600 dark:text-neutral-400 bg-neutral-100 dark:bg-neutral-800 px-2.5 py-1 rounded-md border border-neutral-200 dark:border-neutral-700"
             >
               {tag}
             </span>

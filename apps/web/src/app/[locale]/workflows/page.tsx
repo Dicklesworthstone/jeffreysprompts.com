@@ -117,11 +117,7 @@ export default function WorkflowsPage() {
     <main className="min-h-screen py-16 px-4">
       <div className="max-w-4xl mx-auto">
         {/* Header */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="text-center mb-12"
-        >
+        <div className="animate-fade-in-up text-center mb-12">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-violet-500/10 text-violet-600 dark:text-violet-400 text-sm mb-4">
             <Sparkles className="w-4 h-4" />
             Multi-Step Workflows
@@ -131,7 +127,7 @@ export default function WorkflowsPage() {
             Chain prompts together into powerful workflows. Add steps, customize handoff notes,
             and download markdown or SKILL.md for use with your AI assistant.
           </p>
-        </motion.div>
+        </div>
 
         {/* Tab Switcher */}
         <div className="flex justify-center mb-8">
@@ -190,18 +186,16 @@ export default function WorkflowsPage() {
         {/* Content */}
         {/* Keep the editor mounted while browsing the library so session inputs
             and unfinished edits survive tab changes. */}
-          <motion.div
+          <div
             hidden={activeTab !== "builder"}
             role="region"
             aria-label="Workflow editor"
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.1 }}
+            className="animate-fade-in-up stagger-2"
           >
             <Card className="p-6">
               <WorkflowBuilder ref={builder} />
             </Card>
-          </motion.div>
+          </div>
         {activeTab === "saved" && (
           <div className="space-y-4" role="region" aria-label="Saved workflows">
             <p className="text-sm text-muted-foreground">

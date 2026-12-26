@@ -500,13 +500,13 @@ function HomeContent({ address }: { address: URLSearchParams | null }) {
           </div>
 
           {/* Copyright */}
-          <div className="mt-6 pt-6 border-t border-neutral-200 dark:border-neutral-800 text-center text-xs text-neutral-500 dark:text-neutral-500">
+          <div className="mt-6 pt-6 border-t border-neutral-200 dark:border-neutral-800 text-center text-xs text-neutral-500 dark:text-neutral-400">
             Free and open-source. Made by{" "}
             <a
               href="https://twitter.com/doodlestein"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-indigo-600 dark:text-indigo-400 hover:underline"
+              className="text-indigo-600 dark:text-indigo-400 underline"
             >
               @doodlestein
             </a>

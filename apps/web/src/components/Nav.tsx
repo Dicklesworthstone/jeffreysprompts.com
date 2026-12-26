@@ -132,6 +132,9 @@ export function Nav() {
           : "translate-y-0"
       )}
     >
+      {/* Searches, filters and tracking codes all belong to the page without them. React puts
+          this in the head; as page metadata it would carry the hidden "/en". */}
+      <link rel="canonical" href={`https://jeffreysprompts.com${normalizedPathname}`} />
       <nav className="container mx-auto flex h-14 w-full max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
         {/* Logo */}
         <ViewTransitionLink
@@ -163,7 +166,7 @@ export function Nav() {
                   "relative px-4 py-2 text-sm font-semibold transition-colors duration-300 rounded-full",
                   isActive
                     ? "text-indigo-600 dark:text-indigo-400"
-                    : "text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100"
+                    : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100"
                 )}
               >
                 <span className="relative z-10">{link.label}</span>
@@ -184,7 +187,7 @@ export function Nav() {
           {/* Pro links - desktop only */}
           <a
             href={`${PRO_URL}/sign-in`}
-            className="hidden lg:inline-flex text-sm font-semibold text-neutral-500 transition-colors hover:text-neutral-900 dark:hover:text-neutral-100 px-3 py-2"
+            className="hidden lg:inline-flex text-sm font-semibold text-neutral-500 dark:text-neutral-400 transition-colors hover:text-neutral-900 dark:hover:text-neutral-100 px-3 py-2"
             rel="noopener noreferrer"
           >
             Login

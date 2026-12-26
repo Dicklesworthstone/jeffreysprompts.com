@@ -57,7 +57,7 @@ test.describe("Slow Network - Loading States", () => {
 
     await logger.step("verify navigation is still interactive", async () => {
       // Navigation should be clickable even while content is loading
-      const nav = page.locator("nav");
+      const nav = page.locator("nav").first();
       await expect(nav).toBeVisible({ timeout: 5000 });
 
       // Check if nav links are clickable
@@ -66,6 +66,34 @@ test.describe("Slow Network - Loading States", () => {
       logger.info("Navigation interactivity during load", { isEnabled });
     });
   });
+});
+
+test.describe("Slow Network - Before the scripts have loaded", () => {
+  const mainText = {
+    "/": /Battle-tested patterns/,
+    "/bundles": /Getting Started/,
+    "/workflows": /Chain prompts together/,
+    "/swap-meet": /A place to swap prompts/,
+    "/swap-meet/comm-2": /Write a creative short story/,
+    "/how_it_was_made": /The complete, unedited/,
+  };
+
+  for (const [address, text] of Object.entries(mainText)) {
+    test(`${address} already shows its text`, async ({ page }) => {
+      await page.route("**/*.js*", (route) => route.abort());
+      await page.goto(address);
+      // toBeVisible() is content with text at opacity 0.
+      await expect
+        .poll(() =>
+          page
+            .getByRole("main")
+            .getByText(text)
+            .first()
+            .evaluate((element) => element.checkVisibility({ opacityProperty: true }))
+        )
+        .toBe(true);
+    });
+  }
 });
 
 test.describe("Slow Network - Search Behavior", () => {

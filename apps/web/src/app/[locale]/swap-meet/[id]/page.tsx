@@ -10,7 +10,6 @@ import { useState, useCallback, useEffect, useMemo } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { useLocale } from "next-intl";
-import { motion } from "framer-motion";
 import Image from "next/image";
 import {
   ArrowLeft,
@@ -160,11 +159,7 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
       </div>
 
       <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6 lg:px-8">
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5 }}
-        >
+        <div className="animate-fade-in-up">
           {/* Title Section */}
           <div className="mb-8">
             <div className="flex flex-wrap items-start justify-between gap-4">
@@ -425,7 +420,7 @@ function CommunityPromptDetail({ promptId }: { promptId: string }) {
               </div>
             </section>
           )}
-        </motion.div>
+        </div>
       </div>
     </div>
   );
