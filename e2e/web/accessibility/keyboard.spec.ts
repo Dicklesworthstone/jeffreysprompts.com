@@ -60,6 +60,17 @@ test.describe("Keyboard Navigation", () => {
     await expect(dialog).not.toBeVisible();
   });
 
+  test("escape closes the spotlight search from a category", async ({ page }) => {
+    await page.keyboard.press("Control+k");
+    const dialog = page.getByRole("dialog", { name: "Search prompts" });
+    await dialog.getByRole("button", { name: "Filter by ideation" }).click();
+    await expect(dialog.getByRole("option").first()).toBeVisible();
+
+    await page.keyboard.press("Escape");
+
+    await expect(dialog).not.toBeVisible();
+  });
+
   test("arrow keys navigate search results", async ({ page }) => {
     // Open spotlight search
     await page.keyboard.press("Control+k");

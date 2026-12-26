@@ -261,6 +261,21 @@ export function SpotlightSearch({
     return () => document.removeEventListener("keydown", handleKeyDown)
   }, [openSearch])
 
+  // Escape closes the search wherever the focus is: on a category, on a
+  // result, or not yet in the text field. A layout effect, so that it is heard
+  // from the moment the dialog can be seen.
+  React.useLayoutEffect(() => {
+    if (!isOpen) return
+    function handleEscape(e: KeyboardEvent) {
+      if (e.key !== "Escape" || e.isComposing) return
+      e.preventDefault()
+      setIsOpen(false)
+    }
+
+    document.addEventListener("keydown", handleEscape)
+    return () => document.removeEventListener("keydown", handleEscape)
+  }, [isOpen])
+
   // Allow other components to open SpotlightSearch
   React.useEffect(() => {
     const handleOpen = () => openSearch()
@@ -380,10 +395,6 @@ export function SpotlightSearch({
           if (!isSearching && results[selectedIndex]) {
             document.getElementById(`spotlight-result-${results[selectedIndex].key}`)?.click()
           }
-          break
-        case "Escape":
-          e.preventDefault()
-          setIsOpen(false)
           break
       }
     },
@@ -536,8 +547,9 @@ export function SpotlightSearch({
             <div
               ref={listRef}
               id="spotlight-results"
-              role="listbox"
-              aria-label="Search results"
+              // Recent searches and featured prompts are plain buttons, not options.
+              role={results.length > 0 ? "listbox" : "group"}
+              aria-label={results.length > 0 ? "Search results" : "Suggestions"}
               className={cn(
                 "overflow-y-auto overscroll-contain",
                 isMobile ? "flex-1" : "max-h-[60vh]"

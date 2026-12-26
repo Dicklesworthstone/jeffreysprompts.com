@@ -166,7 +166,7 @@ export function Hero({
           >
             <div className="relative group">
               <Search className={cn(
-                "absolute left-5 top-1/2 -translate-y-1/2 w-5 h-5 transition-colors duration-300",
+                "pointer-events-none absolute left-5 top-1/2 z-10 -translate-y-1/2 w-5 h-5 transition-colors duration-300",
                 isSearchFocused ? "text-indigo-500" : "text-neutral-400 group-hover:text-neutral-500"
               )} />
               <input

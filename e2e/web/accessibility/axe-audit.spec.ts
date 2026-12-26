@@ -6,6 +6,9 @@ import AxeBuilder from "@axe-core/playwright";
  */
 
 test.describe("Accessibility Audit (axe-core)", () => {
+  // Half faded-in text has a contrast nobody is meant to read.
+  test.use({ contextOptions: { reducedMotion: "reduce" } });
+
   test("homepage has no critical accessibility violations", async ({ page }) => {
     await page.goto("/");
     await page.waitForLoadState("networkidle");

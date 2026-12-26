@@ -131,34 +131,19 @@ test.describe("Production Smoke - Search", () => {
     });
 
     await logger.step("open search (Cmd+K)", async () => {
-      // Try clicking the search bar or using keyboard shortcut
-      const searchTrigger = page.locator(
-        '[data-testid="search-trigger"], [data-testid="search-bar"], input[placeholder*="Search"], button:has-text("Search")'
-      );
-      if (await searchTrigger.first().isVisible({ timeout: 5000 }).catch(() => false)) {
-        await searchTrigger.first().click();
-      } else {
+      // The shortcut works once the page's scripts have started.
+      await expect(async () => {
         await page.keyboard.press("Meta+k");
-      }
+        await expect(page.getByRole("combobox", { name: /search prompts/i })).toBeVisible({ timeout: 1000 });
+      }).toPass({ timeout: 15000 });
     });
 
     await logger.step("type search query", async () => {
-      // Find the search input (in spotlight/command palette or search bar)
-      const searchInput = page.locator(
-        'input[type="search"], input[placeholder*="Search"], input[role="combobox"], [data-testid="search-input"]'
-      );
-      await searchInput.first().waitFor({ state: "visible", timeout: 5000 });
-      await searchInput.first().fill("idea");
+      await page.getByRole("combobox", { name: /search prompts/i }).fill("idea");
     });
 
     await logger.step("verify search results appear", async () => {
-      // Wait for results to appear
-      await page.waitForTimeout(1000);
-      const results = page.locator(
-        '[data-testid="search-result"], [data-testid="prompt-card"], [role="option"]'
-      );
-      const count = await results.count();
-      expect(count).toBeGreaterThan(0);
+      await expect(page.getByRole("option", { name: /The Idea Wizard/ })).toBeVisible();
     }, { data: { query: "idea" } });
   });
 

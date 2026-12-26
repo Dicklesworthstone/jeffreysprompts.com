@@ -211,7 +211,7 @@ test.describe("ARIA Widget Patterns", () => {
     const dialog = page.locator('[role="dialog"]');
     await expect(dialog).toBeVisible({ timeout: 5000 });
 
-    const combobox = page.locator('[role="combobox"]');
+    const combobox = dialog.locator('[role="combobox"]');
     const hasCombobox = (await combobox.count()) > 0;
 
     if (hasCombobox) {

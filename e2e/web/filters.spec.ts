@@ -379,7 +379,7 @@ test.describe("Filter with Search", () => {
     await searchInput.fill("robot");
     await expect(page).toHaveURL(/q=robot/);
 
-    await page.getByRole("button", { name: /^Clear all \d+ active filters/ }).click();
+    await page.getByRole("button", { name: /^Clear filters \(\d+ active\)/ }).click();
     await expect(searchInput).toHaveValue("");
     // The search used to come back on its own after 300 ms.
     await page.waitForTimeout(1000);
@@ -550,7 +550,7 @@ test.describe("Filter Accessibility", () => {
 
     await logger.step("verify clear filters button has accessible label", async () => {
       // The label includes the count
-      await expect(page.getByRole("button", { name: "Clear all 2 active filters" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Clear filters (2 active)" })).toBeVisible();
     });
   });
 

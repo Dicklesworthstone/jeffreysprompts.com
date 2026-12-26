@@ -20,9 +20,9 @@ test.describe("SpotlightSearch", () => {
     });
   });
 
-  test("opens with Cmd+K keyboard shortcut", async ({ page, logger }) => {
+  test("opens with the shortcut of this system (Cmd+K or Ctrl+K)", async ({ page, logger }) => {
     await logger.step("open spotlight", async () => {
-      await page.keyboard.press("Meta+k");
+      await page.keyboard.press("ControlOrMeta+k");
     });
 
     await logger.step("verify dialog and focus", async () => {
@@ -46,7 +46,7 @@ test.describe("SpotlightSearch", () => {
 
   test("closes with Escape key", async ({ page, logger }) => {
     await logger.step("open spotlight", async () => {
-      await page.keyboard.press("Meta+k");
+      await page.keyboard.press("ControlOrMeta+k");
     });
 
     const dialog = page.getByRole("dialog", { name: /search prompts/i });
@@ -67,7 +67,7 @@ test.describe("SpotlightSearch", () => {
 
   test("closes when clicking backdrop", async ({ page, logger }) => {
     await logger.step("open spotlight", async () => {
-      await page.keyboard.press("Meta+k");
+      await page.keyboard.press("ControlOrMeta+k");
     });
 
     const dialog = page.getByRole("dialog", { name: /search prompts/i });
@@ -86,7 +86,7 @@ test.describe("SpotlightSearch", () => {
 
   test("typing shows search results", async ({ page, logger }) => {
     await logger.step("open spotlight", async () => {
-      await page.keyboard.press("Meta+k");
+      await page.keyboard.press("ControlOrMeta+k");
     });
 
     const dialog = page.getByRole("dialog", { name: /search prompts/i });
@@ -109,7 +109,7 @@ test.describe("SpotlightSearch", () => {
 
   test("arrow keys navigate results", async ({ page, logger }) => {
     await logger.step("open spotlight", async () => {
-      await page.keyboard.press("Meta+k");
+      await page.keyboard.press("ControlOrMeta+k");
     });
 
     const dialog = page.getByRole("dialog", { name: /search prompts/i });
@@ -133,7 +133,7 @@ test.describe("SpotlightSearch", () => {
     });
 
     await logger.step("open spotlight", async () => {
-      await page.keyboard.press("Meta+k");
+      await page.keyboard.press("ControlOrMeta+k");
     });
 
     const dialog = page.getByRole("dialog", { name: /search prompts/i });
@@ -151,7 +151,7 @@ test.describe("SpotlightSearch", () => {
 
   test("shows 'No results' for empty search", async ({ page, logger }) => {
     await logger.step("open spotlight", async () => {
-      await page.keyboard.press("Meta+k");
+      await page.keyboard.press("ControlOrMeta+k");
     });
 
     const dialog = page.getByRole("dialog", { name: /search prompts/i });
@@ -172,7 +172,7 @@ test.describe("SpotlightSearch", () => {
     });
 
     await logger.step("open spotlight", async () => {
-      await page.keyboard.press("Meta+k");
+      await page.keyboard.press("ControlOrMeta+k");
     });
 
     const dialog = page.getByRole("dialog", { name: /search prompts/i });
@@ -197,7 +197,7 @@ test.describe("SpotlightSearch Accessibility", () => {
     });
 
     await logger.step("open spotlight", async () => {
-      await page.keyboard.press("Meta+k");
+      await page.keyboard.press("ControlOrMeta+k");
     });
 
     await logger.step("verify dialog attributes", async () => {
@@ -218,7 +218,7 @@ test.describe("SpotlightSearch Accessibility", () => {
     });
 
     await logger.step("open spotlight", async () => {
-      await page.keyboard.press("Meta+k");
+      await page.keyboard.press("ControlOrMeta+k");
     });
 
     const dialog = page.getByRole("dialog", { name: /search prompts/i });

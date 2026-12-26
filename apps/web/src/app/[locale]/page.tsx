@@ -350,7 +350,7 @@ function HomeContent({ address }: { address: URLSearchParams | null }) {
                 size="sm"
                 onClick={clearFilters}
                 disabled={!hasActiveFilters}
-                aria-label={hasActiveFilters ? `Clear all ${filterCount} active filters` : "No active filters to clear"}
+                aria-label={hasActiveFilters ? `Clear filters (${filterCount} active)` : undefined}
                 className={
                   hasActiveFilters
                     ? "h-8 px-3 text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white"
