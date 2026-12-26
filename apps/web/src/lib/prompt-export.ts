@@ -1,4 +1,3 @@
-import JSZip from "jszip";
 import { getPrompt } from "@jeffreysprompts/core/prompts/registry";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { generatePromptMarkdown } from "@jeffreysprompts/core/export/markdown";
@@ -6,6 +5,14 @@ import { generateSkillMd } from "@jeffreysprompts/core/export/skill-document";
 import { compileExport, ExportError, MAX_EXPORT_IDS, safeExportId } from "./export-request";
 
 export type PromptExportFormat = "md" | "skill" | "install";
+
+/**
+ * Only downloads of several files need this, so pages don't load it. Call it when such a
+ * download is first offered: later the reader may be offline.
+ */
+export async function loadZip() {
+  return (await import("jszip")).default;
+}
 
 /** Compile locally so drafts stay private and exports also work offline. */
 export async function exportPrompt(
@@ -49,7 +56,7 @@ export async function exportPromptCollection(
     };
   }
 
-  const zip = new JSZip();
+  const zip = new (await loadZip())();
   for (const prompt of prompts) {
     const id = await safeExportId(prompt.id);
     zip.file(format === "skill" ? `${id}/SKILL.md` : `${id}.md`,

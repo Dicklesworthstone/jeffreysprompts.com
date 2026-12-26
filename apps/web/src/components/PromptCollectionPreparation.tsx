@@ -1,7 +1,6 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
-import JSZip from "jszip";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Copy, Download, Package } from "lucide-react";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import type { Workflow } from "@jeffreysprompts/core/prompts/workflows";
@@ -13,6 +12,7 @@ import { useToast } from "@/components/ui/toast";
 import { WorkflowStepInputs, useWorkflowPreparation } from "@/components/workflow-step-inputs";
 import { copyToClipboard } from "@/lib/clipboard";
 import { MAX_EXPORT_IDS, safeExportId } from "@/lib/export-request";
+import { loadZip } from "@/lib/prompt-export";
 
 export interface PromptCollectionPreparationProps {
   promptIds: readonly string[];
@@ -71,6 +71,10 @@ function PreparedCollection({
       ? "The bundle selection has changed. Reload it before preparing a download."
       : null;
   const canExport = preparation.canExport && !selectionError;
+  const offersZip = promptIds.length > 1;
+  useEffect(() => {
+    if (offersZip) loadZip().catch(() => {});
+  }, [offersZip]);
   const unavailable = promptIds.filter((id) => !promptsMap.has(id));
 
   const markdown = () => single
@@ -97,7 +101,7 @@ function PreparedCollection({
     try {
       const id = await safeExportId(exportId ?? bundle?.id ?? (single ? prepared[0].id : "prompt-collection"));
       if (format === "md-files" || format === "skill-files") {
-        const zip = new JSZip();
+        const zip = new (await loadZip())();
         // Number entries in selection order so repeats and sanitized names never collide.
         const width = String(prepared.length).length;
         for (const [index, prompt] of prepared.entries()) {

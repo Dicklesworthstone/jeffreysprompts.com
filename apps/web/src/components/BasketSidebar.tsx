@@ -28,7 +28,7 @@ import { trackEvent } from "@/lib/analytics";
 import { copyToClipboard } from "@/lib/clipboard";
 import { useRegistry } from "@/contexts/registry-context";
 import { generateInstallScript } from "@jeffreysprompts/core/export/skill-document";
-import { exportPromptCollection } from "@/lib/prompt-export";
+import { exportPromptCollection, loadZip } from "@/lib/prompt-export";
 import type { Prompt } from "@jeffreysprompts/core/prompts/types";
 import { ShareDialog, type ShareLink } from "./sharing/ShareDialog";
 import { siteHasStorage } from "@/lib/redis-command";
@@ -81,6 +81,10 @@ export function BasketSidebar({ isOpen, onClose }: BasketSidebarProps) {
   useEffect(() => {
     setIsMounted(true);
   }, []);
+
+  useEffect(() => {
+    if (isOpen) loadZip().catch(() => {});
+  }, [isOpen]);
 
   const basketPrompts = useMemo(
     () => items.map((id) => promptsMap.get(id)).filter((p): p is Prompt => p !== undefined),

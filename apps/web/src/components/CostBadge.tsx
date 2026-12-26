@@ -14,7 +14,7 @@ import {
   DEFAULT_MODEL,
   DEFAULT_PRICING_TABLE,
   type CurrencyCode,
-} from "@jeffreysprompts/core";
+} from "@jeffreysprompts/core/cost";
 
 interface CostBadgeProps {
   /** Estimated input tokens */

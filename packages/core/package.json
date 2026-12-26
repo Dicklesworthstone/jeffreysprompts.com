@@ -10,6 +10,10 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./cost": {
+      "types": "./src/cost.ts",
+      "import": "./src/cost.ts"
+    },
     "./prompts": {
       "types": "./src/prompts/index.ts",
       "import": "./src/prompts/index.ts"

@@ -175,7 +175,7 @@ test.describe("Prompt Detail Modal - Actions", () => {
     await logger.step("click download button", async () => {
       const dialog = page.getByRole("dialog");
       await expect(dialog).toBeVisible();
-      const downloadButton = dialog.getByRole("button", { name: /download/i });
+      const downloadButton = dialog.getByRole("button", { name: "Save .md File" });
       await expect(downloadButton).toBeVisible();
 
       // Listen for download event
@@ -307,7 +307,7 @@ test.describe("Prompt Detail Page - Direct Navigation", () => {
     });
 
     await logger.step("verify copy button exists", async () => {
-      const copyButton = page.getByRole("button", { name: /copy/i });
+      const copyButton = page.getByRole("button", { name: /copy/i }).first();
       await expect(copyButton).toBeVisible();
     });
   });
@@ -324,8 +324,8 @@ test.describe("Prompt Detail Page - Direct Navigation", () => {
       const relatedSection = page.locator("section", { hasText: "Related Prompts" });
       await expect(relatedSection.getByRole("heading", { name: "Related Prompts" })).toBeVisible({ timeout: 10000 });
 
-      const relatedLink = relatedSection.getByRole("link").first();
-      relatedTitle = (await relatedLink.locator("h3").first().innerText()).trim();
+      const relatedLink = relatedSection.getByRole("link", { name: /^View / }).first();
+      relatedTitle = (await relatedSection.locator("h3").first().innerText()).trim();
 
       await Promise.all([
         page.waitForURL((url) => url.pathname.startsWith("/prompts/") && url.pathname !== "/prompts/idea-wizard"),
@@ -362,7 +362,7 @@ test.describe("Prompt Detail Page - Direct Navigation", () => {
     });
 
     await logger.step("verify 404 message", async () => {
-      await expect(page.getByText(/not found/i).first()).toBeVisible({ timeout: 5000 });
+      await expect(page.getByText(/unavailable in the current catalog/i)).toBeVisible();
     });
   });
 });
